@@ -6,6 +6,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.15] - 前回の指摘の解消確認を、今回の指摘として数えないようにする / Keep resolved previous findings from counting as new ones
+
 ### 直したこと / Fixed
 - 前回が `NEEDS_FIX` の再レビューで、レビュー役が前回の指摘の解消確認を `1. **[P2] …** — 解消済み` のように行頭に重大度の印を付けて書くと、
   判定がそれを今回の指摘として数え、本文が `VERDICT: CLEAN` でも `NEEDS_FIX` になっていた。前回の指摘を引き継ぐ指示に、
