@@ -185,7 +185,7 @@ for rel in generated + inputs:
         f.write("v1\n")
 genv = {**env, "LANES_CHECK_CMD": "true"}
 def gstate():
-    r = subprocess.run(["python3", "-", gwt, out, cache, lanes_dir, "4173", generated_def, *output_names],
+    r = subprocess.run([py_pinned, "-I", "-", gwt, out, cache, lanes_dir, "4173", generated_def, *output_names],
                        input=py_code, text=True, capture_output=True, env=genv, errors="replace")
     assert r.returncode == 0, r.stderr
     st = dict(line.split("=", 1) for line in r.stdout.strip().splitlines())
