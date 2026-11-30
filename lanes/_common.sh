@@ -396,29 +396,46 @@ lanes_gemini_auth_state() {
 # 端末の道具をサンドボックスの中だけにした（toolPermission）ので、作業場所の外を読むには承認が要る。ヘッドレスでは承認を聞けず、
 # agy はそこで応答なしに終わる。利用者が入れたスキル（~/.gemini/antigravity-cli/skills の直下）だけは読めるようにする。
 # - 許可は symlink をたどった実体の場所で判定されるので、実体のフォルダを read_file(<フォルダ>) で書く（その中だけに効く。agy 1.5.20 で確かめた）
-# - 入れるのは、実体がフォルダで、直下に SKILL.md があるものだけ。実体が / ・ホーム・その上、またはホーム・~/.gemini・作業ツリーを
-#   中に含むもの（広すぎる）と、名前に ( ) , や制御文字があるもの（許可の書き方を壊す）は入れない。多くても 200 個
+# - 入れるのは、実体がフォルダで、直下に SKILL.md があるものだけ。実体が / ・ホーム・agy の設定のフォルダ・スキルのフォルダ・作業ツリーを
+#   中に含むもの（広すぎる）、~/.gemini の中でスキルのフォルダの下ではないもの、名前に ( ) , や制御文字があるもの（許可の書き方を壊す）は
+#   入れない。比べるのは実体の本当の名前で、大文字・小文字は区別しない（外す側に倒す）。多くても 200 個
 # - スキルのフォルダが無い・読めないときは空の配列（今までどおり）
 lanes_gemini_read_allow() {
   "$LANES_PY" -I - "$HOME" "${1:-}" <<'PY' || print -r -- '[]'
-import json, os, sys
-home = os.path.realpath(sys.argv[1]); wt = os.path.realpath(sys.argv[2]) if sys.argv[2] else ""
-gem = os.path.realpath(os.path.join(home, ".gemini"))
+import fcntl, json, os, sys
+def canon(p):   # 実体の本当の名前（macOS では大文字・小文字も実体どおり）。聞けなければ realpath
+    try:
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
+        finally:
+            os.close(fd)
+    except (OSError, AttributeError, ValueError):
+        return os.path.realpath(p)
+def under(child, parent):   # child が parent と同じか、その中か（大文字・小文字は区別しない = 外す側に倒す）
+    c, q = child.casefold(), parent.casefold().rstrip(os.sep)
+    return c == q or c.startswith(q + os.sep)
+home = canon(sys.argv[1]); wt = canon(sys.argv[2]) if sys.argv[2] else ""
+gem = canon(os.path.join(home, ".gemini"))
+agy = canon(os.path.join(home, ".gemini", "antigravity-cli"))
 skills = os.path.join(home, ".gemini", "antigravity-cli", "skills")
-def under(child, parent):   # child が parent と同じか、その中か
-    return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
+skills_real = canon(skills)
 rules = []
 try:
     names = sorted(os.listdir(skills))
 except OSError:
     names = []
 for name in names:
-    real = os.path.realpath(os.path.join(skills, name))
+    real = canon(os.path.join(skills, name))
     if not os.path.isdir(real) or not os.path.isfile(os.path.join(real, "SKILL.md")):
         continue
     if any(c in real for c in "(),") or any(ord(c) < 32 or ord(c) == 127 for c in real):
         continue
-    if real == os.sep or under(home, real) or under(gem, real) or (wt and under(wt, real)):
+    # 広すぎるもの（/・ホーム・agy の設定のフォルダ・スキルのフォルダ・作業ツリーを含む）と、
+    # ~/.gemini の中でスキルのフォルダの下ではないもの（ログインの情報などがある）は入れない
+    if real == os.sep or under(home, real) or under(agy, real) or under(skills_real, real) or (wt and under(wt, real)):
+        continue
+    if under(real, gem) and not under(real, skills_real):
         continue
     rule = f"read_file({real})"
     if rule not in rules:

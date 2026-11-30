@@ -176,8 +176,11 @@ for item in sys.argv[1].split(","):
 deny = list(dict.fromkeys(BASE + extra))
 # 端末の道具の許可の扱い（toolPermission）も、利用者の設定に任せずここで固定する（端末のコマンドはサンドボックスの中でだけ進める）
 # 作業場所の外は、利用者が入れたスキルのフォルダだけを読むだけ許す（_common.sh の lanes_gemini_read_allow）
-allow = json.loads(sys.argv[2]) if len(sys.argv) > 2 else []
-if not isinstance(allow, list) or not all(isinstance(a, str) and a.startswith("read_file(") for a in allow):
+try:
+    allow = json.loads(sys.argv[2]) if len(sys.argv) > 2 else []
+except ValueError:
+    allow = []   # 読めなければ足さない（今までどおり。外を読む許可を広げる側には倒さない）
+if not isinstance(allow, list) or not all(isinstance(a, str) and a.startswith("read_file(/") and a.endswith(")") for a in allow):
     allow = []
 print(json.dumps({"permissions": {"deny": deny, "allow": allow}, "allowNonWorkspaceAccess": False, "enableTerminalSandbox": True,
                   "toolPermission": "proceed-in-sandbox", "modelProvider": "", "useG1Credits": False},

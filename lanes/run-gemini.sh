@@ -375,6 +375,7 @@ srcs = sys.argv[6:]
 wt = os.path.realpath(wt); scr = os.path.realpath(scr)
 status, body, error, turns, usage, asks = "NONE", "", "", 0, {}, 0
 denied = []   # 道具の許可で断られた操作の名前（agy の result.denied_actions）
+resp = ""     # 応答の本文だけ（error は混ぜない。空の判定に使う）
 outside, suspect, writes, invalid = [], [], set(), []
 WRITE_HINT = ("write", "replace", "edit", "delete", "move", "rename", "create", "append", "copy", "patch")
 GONE_HINT = ("delete", "move", "rename")   # 消す・動かす系は「外に無い」こと自体が書き込みの証拠なので実在を問わない
@@ -413,8 +414,11 @@ for src in srcs:
             results += 1
             status = r.get("status", "?"); body = r.get("response", "") or r.get("error", "")
             error = r.get("error", "") or ""; turns = r.get("num_turns", 0); usage = r.get("usage", {})
-            da = r.get("denied_actions", [])
+            resp = r.get("response", "") or ""
+            da = r.get("denied_actions")
             denied = []
+            if da is not None and not isinstance(da, list):
+                invalid.append('断られた操作の記録の形式が不正'); continue
             if isinstance(da, list):
                 for x in da:
                     a = x.get("action") if isinstance(x, dict) else None
@@ -473,7 +477,7 @@ with new_file(out) as f:
     for o in sorted(set(outside)): f.write(f"outside={o}\n")
     for s in sorted(set(suspect)): f.write(f"suspect={s}\n")
     f.write(f"denied={','.join(dict.fromkeys(denied))}\n")
-    f.write(f"empty_response={int(not (body or '').strip())}\n")
+    f.write(f"empty_response={int(not resp.strip())}\n")
     f.write(f"audit_errors={len(invalid)}\n")
     f.write(f"audit_ok={int(not invalid)}\n")
 PY
