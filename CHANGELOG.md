@@ -6,6 +6,19 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 変えたこと / Changed
+- Gemini のランチャ（`run-gemini.sh`・`run-gemini-review.sh`）が `agy` に渡す設定に、端末の道具の許可の扱い（`toolPermission`）を足して固定した。
+  利用者の agy の設定に左右されず、端末のコマンドはサンドボックスの中でだけ進む（agy 1.5.20 で確かめた）。Gemini のレビューは、渡す設定が再利用の条件に入っているので、更新後の最初の 1 回は full で回る。
+  / The Gemini launchers (`run-gemini.sh`, `run-gemini-review.sh`) now pin the terminal tool permission setting (`toolPermission`) in the settings passed to `agy`,
+  so terminal commands proceed only inside the sandbox regardless of the user's own agy settings (verified with agy 1.5.20). Because the settings are part of the Gemini review reuse key, the first review after updating runs in full.
+- 説明: 閉じ込めたレーン（Gemini の実装・Gemini のレビュー・Codex のレビュー）の中からは、手元の DB（`127.0.0.1` の番号・Unix ソケット）にもつながらないことと、
+  DB を使うテストの回し方（Gemini の実装は `--verify`、レビューは親の `chk-run.sh` の記録の使い回し、DB で赤を確かめたい票は Claude の実装レーン）を
+  `lanes/README.md`・`docs/roles.md` に書いた（agy 1.5.20・codex-cli 0.172.0 で確かめた。どちらにも「手元の決まった番号だけを通す」指定は無い）。
+  Gemini の実装の前置き（`lanes/templates/gemini-impl-preamble.md`）にも、DB につなごう・回避しようとせず、DB を使うテストは `--verify` に任せる 1 行を足した。手元の DB への通信について、閉じ込めはゆるめていない。
+  / Docs: lanes confined by a sandbox (Gemini implementation, Gemini review, Codex review) cannot reach a local database (TCP ports on `127.0.0.1` or Unix sockets).
+  Documented how to run database tests instead (`--verify` for Gemini implementation, the parent `chk-run.sh` record for reviews, and a Claude implementation lane for tickets that need a failing database test first),
+  verified with agy 1.5.20 and codex-cli 0.172.0 (neither offers a way to allow a single local port). The Gemini implementation preamble now says not to try to reach or work around this. The sandbox was not loosened for local database access.
+
 ## [0.1.12] - レーンを tmux のセッションとして見えるようにする（`detach-run.sh --tmux`） / Show a lane as a tmux session (`detach-run.sh --tmux`)
 
 ### 足したこと / Added

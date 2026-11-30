@@ -140,8 +140,14 @@ tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=wt, text
 # LANES_CHK_ENV_LOADED=1: chk-run.sh が lanes.env を読み直さないようにし、指紋を先に計算したときと同じ環境で動かす
 env = {**os.environ, "CHK_CACHE": cache, "LANES_CHECK_CMD": "./node_modules/.bin/cli", "CHK_CHECK_SRC": "LANES_CHECK_CMD", "LANES_CHK_ENV_LOADED": "1"}
 output_names = ["fetch.log", "merge.log", "check.log", "check-state.json"]
+# 指紋は chk-run.sh と同じ python3（_common.sh の lanes_python_pin が固定する実体）で計算する。
+# PATH の python3 をそのまま呼ぶと、入口のプログラム（macOS の /usr/bin/python3 など）が環境変数を足して、指紋が chk-run.sh の計算と食い違う
+py_pinned = subprocess.check_output(
+    ["zsh", "-fc", 'source "$LANES_DIR/_common.sh" && lanes_python_pin "$1" && print -r -- "$LANES_PY"', "chk-run", wt],
+    env={**os.environ, "LANES_DIR": lanes_dir}, text=True, stderr=subprocess.DEVNULL).strip()
+assert py_pinned.startswith("/"), "chk-run.sh と同じ python3 を決められない"
 r_fp = subprocess.run(
-    ["python3", "-", wt, out, cache, lanes_dir, "4173", generated_def, *output_names],
+    [py_pinned, "-I", "-", wt, out, cache, lanes_dir, "4173", generated_def, *output_names],
     input=py_code, text=True, capture_output=True, env=env, errors="replace"
 )
 assert r_fp.returncode == 0, r_fp.stderr
@@ -179,7 +185,7 @@ for rel in generated + inputs:
         f.write("v1\n")
 genv = {**env, "LANES_CHECK_CMD": "true"}
 def gstate():
-    r = subprocess.run(["python3", "-", gwt, out, cache, lanes_dir, "4173", generated_def, *output_names],
+    r = subprocess.run([py_pinned, "-I", "-", gwt, out, cache, lanes_dir, "4173", generated_def, *output_names],
                        input=py_code, text=True, capture_output=True, env=genv, errors="replace")
     assert r.returncode == 0, r.stderr
     st = dict(line.split("=", 1) for line in r.stdout.strip().splitlines())
