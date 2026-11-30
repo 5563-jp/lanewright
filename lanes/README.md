@@ -116,6 +116,8 @@ Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS �
 - 開始時に未保存の変更があれば拒否します。commit はランチャが担当し、今回の `$LANES_SCRATCH/COMMIT_MSG.txt` と許可範囲の差分だけを検証成功後に保存します（古いメッセージは開始・再試行の前に退避）。
 - `agy` には `--sandbox`・`--settings`（`mcp(*)` の呼び出し拒否と、端末の道具の許可の扱い `toolPermission` の固定など。利用者の agy の設定に左右されません）・`ANTIGRAVITY_HEADLESS=true` を強制します。書けるのは worktree と scratch だけで、Git の管理領域（`.git` 本体・フック・設定）は渡しません。
   **なぜ**: `.git/hooks` に書かれると、ランチャの `git commit` のときにそのコードが走ってしまうため。そのため本体 checkout（`.git` がディレクトリ）では起動せず、専用の linked worktree が前提です。`agy` の終了後、git を実行する前に worktree の `.git` ファイルが変わっていないことも確かめます（変わっていれば `EXIT:4`）。
+- 作業場所の外は、利用者が入れた agy のスキル（`~/.gemini/antigravity-cli/skills` の直下で、`SKILL.md` があるフォルダ）だけを、読むだけ許します（`--settings` の `permissions.allow` に、symlink をたどった実体のフォルダを `read_file(<フォルダ>)` で入れます）。ホーム・`~/.gemini`・作業ツリーを中に含むフォルダは入れません。
+  **なぜ**: 端末の道具の許可を固定したので、作業場所の外を読むには承認が要り、ヘッドレスでは承認を聞けないので、agy はそこで応答なしに終わるためです（agy 1.5.20 で確かめました）。それでも断られて応答なしに終わったときは、成功にせず `EXIT:3`（理由は `.done` と記録）にします。
 - 閉じ込めの中からは、手元の DB にもつながりません（`127.0.0.1` の番号・Unix ソケット・外向きのどれも `Operation not permitted`。agy 1.5.20 で確かめました）。agy の設定・引数には「手元の決まった番号だけを通す」指定が無いので、ランチャは通信を開けません。
   DB を使うテストは `--verify` に入れてください（閉じ込めの外で回ります）。直す前に DB で赤を確かめたい票（DB のふるまいが中心の票）は、手元の DB に届く Claude の実装レーン（`run-impl.sh --engine claude`）に回します。
 - `main` / `master` / 統合先 / detached HEAD（枝に乗っていない状態）では push しません。`--no-push` は通常終了時もローカル保存まで。

@@ -6,6 +6,16 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 直したこと / Fixed
+- 0.1.13 で端末の道具の許可を固定してから、Gemini のレーンが作業場所の外にあるスキル（agy のスキルのフォルダ）を読もうとすると、承認を聞けないので断られ、
+  agy が応答なしで終わっていた。Gemini のランチャ（`run-gemini.sh`・`run-gemini-review.sh`）は、スキルのフォルダ（`SKILL.md` がある実体のフォルダ）だけを、読むだけ許す
+  （`permissions.allow` の `read_file(<フォルダ>)`。そのフォルダの中だけに効く。ホーム・`~/.gemini`・作業ツリーを含むフォルダは入れない。agy 1.5.20 で確かめた）。
+  あわせて、実装のランチャは、道具の許可で断られて応答なしで終わったときを成功にせず `EXIT:3` にする（前は `EXIT:0`・変更なしになっていた）。
+  Gemini のレビューは、渡す設定が変わるので、更新後の最初の 1 回は full で回る（スキルを足した・消したときも同じ）。
+  / Since 0.1.13 pinned the terminal tool permission, a Gemini lane that tried to read an agy skill outside the workspace was denied (no one can approve in headless mode) and agy ended with an empty response.
+  The Gemini launchers now allow read-only access to the agy skill folders only (`read_file(<folder>)` in `permissions.allow`, using each skill's resolved real folder that contains `SKILL.md`; folders containing the home directory, `~/.gemini`, or the worktree are left out; verified with agy 1.5.20).
+  The implementation launcher also no longer reports success (it exits with 3) when agy ends with an empty response after a denied tool call. The first Gemini review after updating runs in full because the passed settings change.
+
 ## [0.1.13] - Gemini のレーンの端末のコマンドを、サンドボックスの中だけで進める / Keep Gemini lane terminal commands inside the sandbox
 
 ### 変えたこと / Changed
