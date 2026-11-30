@@ -6,6 +6,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.13] - Gemini のレーンの端末のコマンドを、サンドボックスの中だけで進める / Keep Gemini lane terminal commands inside the sandbox
+
 ### 変えたこと / Changed
 - Gemini のランチャ（`run-gemini.sh`・`run-gemini-review.sh`）が `agy` に渡す設定に、端末の道具の許可の扱い（`toolPermission`）を足して固定した。
   利用者の agy の設定に左右されず、端末のコマンドはサンドボックスの中でだけ進む（agy 1.5.20 で確かめた）。Gemini のレビューは、渡す設定が再利用の条件に入っているので、更新後の最初の 1 回は full で回る。
