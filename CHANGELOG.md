@@ -6,6 +6,14 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 直したこと / Fixed
+- 前回が `NEEDS_FIX` の再レビューで、レビュー役が前回の指摘の解消確認を `1. **[P2] …** — 解消済み` のように行頭に重大度の印を付けて書くと、
+  判定がそれを今回の指摘として数え、本文が `VERDICT: CLEAN` でも `NEEDS_FIX` になっていた。前回の指摘を引き継ぐ指示に、
+  解消を確かめた行の頭には印を書かないこと（未解決の指摘は今回の指摘として印を付けること）を足した。判定の数え方は変えていない（厳しい側のまま）。
+  / In a re-review after `NEEDS_FIX`, a reviewer that listed resolved previous findings with a leading severity tag (`1. **[P2] …** — resolved`)
+  had them counted as new findings, so the verdict became `NEEDS_FIX` even when the body ended with `VERDICT: CLEAN`.
+  The carried-over instructions now ask reviewers not to put a severity tag at the start of resolved lines (unresolved findings keep their tags). The counting itself is unchanged (it stays strict).
+
 ## [0.1.14] - Gemini のレーンが、スキルを読もうとして応答なしで終わらないようにする / Keep Gemini lanes from ending empty when they read a skill
 
 ### 直したこと / Fixed
