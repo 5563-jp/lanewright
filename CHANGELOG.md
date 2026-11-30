@@ -6,6 +6,15 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 変えたこと / Changed
+- 説明: 閉じ込めたレーン（Gemini の実装・Gemini のレビュー・Codex のレビュー）の中からは、手元の DB（`127.0.0.1` の番号・Unix ソケット）にもつながらないことと、
+  DB を使うテストの回し方（Gemini の実装は `--verify`、レビューは親の `chk-run.sh` の記録の使い回し、DB で赤を確かめたい票は Claude の実装レーン）を
+  `lanes/README.md`・`docs/roles.md` に書いた（agy 1.5.20・codex-cli 0.172.0 で確かめた。どちらにも「手元の決まった番号だけを通す」指定は無い）。
+  Gemini の実装の前置き（`lanes/templates/gemini-impl-preamble.md`）にも、DB につなごう・回避しようとせず、DB を使うテストは `--verify` に任せる 1 行を足した。ランチャの動き・閉じ込めは変えていない。
+  / Docs: lanes confined by a sandbox (Gemini implementation, Gemini review, Codex review) cannot reach a local database (TCP ports on `127.0.0.1` or Unix sockets).
+  Documented how to run database tests instead (`--verify` for Gemini implementation, the parent `chk-run.sh` record for reviews, and a Claude implementation lane for tickets that need a failing database test first),
+  verified with agy 1.5.20 and codex-cli 0.172.0 (neither offers a way to allow a single local port). The Gemini implementation preamble now says not to try to reach or work around this. Launcher behavior and sandboxing are unchanged.
+
 ## [0.1.12] - レーンを tmux のセッションとして見えるようにする（`detach-run.sh --tmux`） / Show a lane as a tmux session (`detach-run.sh --tmux`)
 
 ### 足したこと / Added
