@@ -47,6 +47,7 @@ assert '--sandbox' in sys.argv
 assert settings['permissions']['deny'] == ['mcp(*)']
 assert settings['allowNonWorkspaceAccess'] is False
 assert settings['enableTerminalSandbox'] is True
+assert settings['toolPermission'] == 'proceed-in-sandbox'
 assert os.environ['ANTIGRAVITY_HEADLESS'] == 'true'
 assert not any(k in os.environ for k in ('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AGY_ADC_AUTH'))
 scr = Path(os.environ['LANES_SCRATCH'])

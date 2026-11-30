@@ -173,8 +173,10 @@ for item in sys.argv[1].split(","):
         sys.exit(2)
     extra.append(s)
 deny = list(dict.fromkeys(BASE + extra))
+# 端末の道具の許可の扱い（toolPermission）も、利用者の設定に任せずここで固定する（端末のコマンドはサンドボックスの中でだけ進める）
 print(json.dumps({"permissions": {"deny": deny}, "allowNonWorkspaceAccess": False, "enableTerminalSandbox": True,
-                  "modelProvider": "", "useG1Credits": False}, ensure_ascii=False, separators=(",", ":")))
+                  "toolPermission": "proceed-in-sandbox", "modelProvider": "", "useG1Credits": False},
+                 ensure_ascii=False, separators=(",", ":")))
 PY
 )" || lanes_die "GEMINI_REVIEW_DENY に使えない値がある（カンマ区切りの道具の名前だけ。改行などの制御文字・200 文字を超える項目は書けない）"
 deny_n="$(print -r -- "$gem_settings" | "$LANES_PY" -I -c 'import json, sys; print(len(json.load(sys.stdin)["permissions"]["deny"]))')"

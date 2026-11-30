@@ -114,7 +114,7 @@ Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS �
 - `--verify`（必須）: 全体テストと build はランチャが**サンドボックス（隔離された実行環境）の外**で実行します。正常終了なら差分がなくても検証します。Gemini 本体はサンドボックス内で typecheck・lint・関係するテストだけを回します。
 - `--allow-path`（必須・複数可）: 保存してよい相対パス。ファイルは完全一致、末尾 `/` は配下全体。範囲外の変更は `EXIT:4`。
 - 開始時に未保存の変更があれば拒否します。commit はランチャが担当し、今回の `$LANES_SCRATCH/COMMIT_MSG.txt` と許可範囲の差分だけを検証成功後に保存します（古いメッセージは開始・再試行の前に退避）。
-- `agy` には `--sandbox`・`--settings`（`mcp(*)` の呼び出し拒否など）・`ANTIGRAVITY_HEADLESS=true` を強制します。書けるのは worktree と scratch だけで、Git の管理領域（`.git` 本体・フック・設定）は渡しません。
+- `agy` には `--sandbox`・`--settings`（`mcp(*)` の呼び出し拒否と、端末の道具の許可の扱い `toolPermission` の固定など。利用者の agy の設定に左右されません）・`ANTIGRAVITY_HEADLESS=true` を強制します。書けるのは worktree と scratch だけで、Git の管理領域（`.git` 本体・フック・設定）は渡しません。
   **なぜ**: `.git/hooks` に書かれると、ランチャの `git commit` のときにそのコードが走ってしまうため。そのため本体 checkout（`.git` がディレクトリ）では起動せず、専用の linked worktree が前提です。`agy` の終了後、git を実行する前に worktree の `.git` ファイルが変わっていないことも確かめます（変わっていれば `EXIT:4`）。
 - 閉じ込めの中からは、手元の DB にもつながりません（`127.0.0.1` の番号・Unix ソケット・外向きのどれも `Operation not permitted`。agy 1.5.20 で確かめました）。agy の設定・引数には「手元の決まった番号だけを通す」指定が無いので、ランチャは通信を開けません。
   DB を使うテストは `--verify` に入れてください（閉じ込めの外で回ります）。直す前に DB で赤を確かめたい票（DB のふるまいが中心の票）は、手元の DB に届く Claude の実装レーン（`run-impl.sh --engine claude`）に回します。
