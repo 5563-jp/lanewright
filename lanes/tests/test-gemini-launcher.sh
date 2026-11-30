@@ -45,6 +45,10 @@ Path(os.environ['GEM_TEST_STARTED']).write_text('started')
 settings = json.loads(sys.argv[sys.argv.index('--settings') + 1])
 assert '--sandbox' in sys.argv
 assert settings['permissions']['deny'] == ['mcp(*)']
+# 作業場所の外は、スキルのフォルダを読むだけ（read_file(<フォルダ>) の並び）。書き込み・端末の許可は足さない
+allow = settings['permissions']['allow']
+assert isinstance(allow, list) and all(isinstance(a, str) and a.startswith('read_file(/') and a.endswith(')') for a in allow), allow
+if os.environ.get('GEM_TEST_ALLOW_OUT'): Path(os.environ['GEM_TEST_ALLOW_OUT']).write_text(json.dumps(allow))
 assert settings['allowNonWorkspaceAccess'] is False
 assert settings['enableTerminalSandbox'] is True
 assert settings['toolPermission'] == 'proceed-in-sandbox'
@@ -54,7 +58,17 @@ scr = Path(os.environ['LANES_SCRATCH'])
 def event(value):
     print(json.dumps(value), flush=True)
 def result(status='SUCCESS'):
-    event({'event':'result', 'result':{'status':status, 'response':'検証用の応答'}})
+    r = {'status':status, 'response':'検証用の応答'}
+    if case == 'denied_bad_shape':
+        r['denied_actions'] = {'action':'read_file'}   # 配列でない（形がおかしい）
+    if case == 'denied_error_text':
+        # 応答は空・error に文字がある・断られた操作あり（error で「空でない」と見なさない）
+        r['response'] = ''; r['error'] = '道具の許可で断られた'; r['denied_actions'] = [{'action':'read_file'}]
+    if case in ('denied_empty', 'denied_with_response'):
+        # 道具の許可で断られた（ヘッドレスでは承認を聞けない）。denied_empty は応答なしで終わる
+        r['denied_actions'] = [{'action':'read_file', 'display_name':'ReadFile'}]
+        if case == 'denied_empty': r['response'] = ''
+    event({'event':'result', 'result':r})
 def message():
     (scr/'COMMIT_MSG.txt').write_text('fix: テスト用の変更\n\n担当ファイルを修正\n')
 def change():
@@ -250,6 +264,19 @@ setup gitlink; run 4
 [[ "$(git -C "$base" rev-parse fix/test)" == "$before" ]] || fail 'commit された'
 [[ ! -e "$scratch/verified" ]] && grep -q 'agy の実行中に変わった' "$T/gitlink.log" || fail '.git の書き換え後に検証・git へ進んだ'
 setup nochange; run 0; unchanged; [[ -f "$scratch/verified" ]] || fail '差分なしで検証を省略'
+# 道具の許可で断られて応答なしで終わったら、成功にしない（EXIT:3・検証も保存もしない）。応答があれば今までどおり
+setup denied_empty; run 3; unchanged; [[ ! -e "$scratch/verified" ]] || fail '断られて空で終わったのに検証へ進んだ'
+grep -q '道具の許可で断られて（read_file）' "$repo/logs/test.done" "$T/denied_empty.log" 2>/dev/null || fail '断られた理由が記録に無い'
+setup denied_with_response; run 0; unchanged
+setup denied_error_text; run 3; unchanged; [[ ! -e "$scratch/verified" ]] || fail 'error の文字で、応答なしを見逃した'
+setup denied_bad_shape; run 4; unchanged; [[ ! -e "$scratch/verified" ]] || fail '形のおかしい断られた操作の記録を見逃した'
+# ランチャを通して、スキルのフォルダの読むだけの許可が実際に agy へ渡る（作り物のホーム。空の配列では通らない）
+setup allow_e2e
+EH="$T/home-e2e"; mkdir -p "$EH/.gemini/antigravity-cli/skills" "$T/e2e-real/s1"; print -r -- '# スキル' > "$T/e2e-real/s1/SKILL.md"
+ln -s "$T/e2e-real/s1" "$EH/.gemini/antigravity-cli/skills/s1"
+HOME="$EH" GEM_TEST_ALLOW_OUT="$T/allow_e2e.out" run 0; unchanged
+want="[\"read_file($(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$T/e2e-real/s1"))\"]"
+[[ "$(< "$T/allow_e2e.out")" == "$want" ]] || fail "ランチャを通した読むだけの許可が違う: $(< "$T/allow_e2e.out" 2>/dev/null)（期待: $want）"
 setup nochange_verify_fail; verify_cmd='exit 9'; run 7; unchanged
 setup change; run 0; committed
 [[ "$(git -C "$repo" show --pretty= --name-only HEAD)" == owned.txt ]] || fail '無関係な変更を保存'
@@ -332,4 +359,23 @@ run 2; unchanged
 [[ ! -e "$GEM_TEST_DEPS" ]] || { cat "$GEM_TEST_DEPS" >&2; fail '外向きの packages/ で依存の導入を動かした'; }
 grep -q '依存の導入先が worktree の外' "$T/deps_outside.log" || fail '止めた理由が出ていない'
 unset GEM_TEST_DEPS
+# 読むだけの許可（lanes_gemini_read_allow）: 作り物のホームで、スキルの形をした実体のフォルダだけが入る
+H="$T/home"; SK="$H/.gemini/antigravity-cli/skills"; RL="$T/real"
+mkdir -p "$SK" "$RL/good" "$RL/nofile" "$RL/a(b)" "$H/.gemini" "$T/wtparent/wt"
+for d in "$RL/good" "$RL/a(b)" "$H" "$T/wtparent"; do print -r -- '# スキル' > "$d/SKILL.md"; done
+ln -s "$RL/good" "$SK/good"; ln -s "$RL/good" "$SK/dup"; ln -s "$RL/nofile" "$SK/nofile"; ln -s "$H" "$SK/tohome"
+ln -s / "$SK/toroot"; ln -s "$RL/a(b)" "$SK/paren"; ln -s "$H/.gemini" "$SK/togem"; ln -s "$T/wtparent" "$SK/towt"
+print -r -- '# スキル' > "$H/.gemini/SKILL.md"
+# agy の設定のフォルダ・スキルのフォルダそのもの・~/.gemini の中のスキル以外・大文字小文字を変えたホームは入れない。スキルのフォルダの中の実体のフォルダは入れる
+mkdir -p "$H/.gemini/other" "$SK/inner"
+for d in "$H/.gemini/antigravity-cli" "$SK" "$H/.gemini/other" "$SK/inner"; do print -r -- '# スキル' > "$d/SKILL.md"; done
+ln -s "$H/.gemini/antigravity-cli" "$SK/toagy"; ln -s "$SK" "$SK/toskills"; ln -s "$H/.gemini/other" "$SK/toother"
+ln -s "${H:u}" "$SK/tocase"
+got="$(HOME="$H" zsh -fc 'source "$1/_common.sh" >/dev/null 2>&1; lanes_gemini_read_allow "$2"' _ "$LANES_DIR" "$T/wtparent/wt")"
+want="[\"read_file($(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$RL/good"))\",\"read_file($(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$SK/inner"))\"]"
+[[ "$got" == "$want" ]] || { GEM_TEST_CASE=read_allow; fail "読むだけの許可が違う: $got（期待: $want）"; }
+count=$((count + 1)); print -r -- "ok $count read_allow（スキルの形の実体だけ・ホーム・/・~/.gemini・作業ツリーの親・括弧・SKILL.md なし・重なりは入れない）"
+got="$(HOME="$T/nohome" zsh -fc 'source "$1/_common.sh" >/dev/null 2>&1; lanes_gemini_read_allow ""' _ "$LANES_DIR")"
+[[ "$got" == '[]' ]] || { GEM_TEST_CASE=read_allow_none; fail "スキルのフォルダが無いのに許可がある: $got"; }
+count=$((count + 1)); print -r -- "ok $count read_allow_none（スキルのフォルダが無ければ空）"
 print -r -- "PASS: $count 件 / EXIT:0"

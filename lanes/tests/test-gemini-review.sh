@@ -162,6 +162,7 @@ argcheck "agy に読み取り専用の引数・設定・環境が渡っていな
   'set(["mcp(*)", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "notebook_edit", "notebook_execution", "delete_knowledge", "generate_image", "invoke_subagent", "define_subagent", "manage_subagents", "browser_subagent", "open_browser_url", "read_url_content", "search_web", "schedule", "run_workflow"]) <= set(s["permissions"]["deny"])' \
   's["allowNonWorkspaceAccess"] is False and s["enableTerminalSandbox"] is True and s["modelProvider"] == "" and s["useG1Credits"] is False' \
   's["toolPermission"] == "proceed-in-sandbox"' \
+  'isinstance(s["permissions"]["allow"], list) and all(isinstance(x, str) and x.startswith("read_file(/") and x.endswith(")") for x in s["permissions"]["allow"])' \
   'env["ANTIGRAVITY_HEADLESS"] == "true" and env["GIT_ALLOW_PROTOCOL"] == "lanes-no-transport" and env["GIT_OPTIONAL_LOCKS"] == "0"' \
   'env["TMPDIR"].rstrip("/") == env["LANES_SCRATCH"] and env["LANES_SCRATCH"].endswith("/work")' \
   'env["GIT_CONFIG_GLOBAL"] == env["LANES_SCRATCH"][:-len("/work")] + "/gitconfig"' \
@@ -554,6 +555,15 @@ STUB_AGY_RESPONSE="$CLEAN" grv 0 dz
 GEMINI_REVIEW_DENY=run_command STUB_AGY_RESPONSE="$CLEAN" grv 0 dz
 [[ "$(calls)" == 1 ]] || fail "拒否の一覧を変えたのに前回の CLEAN を使った"
 pass "拒否の一覧（GEMINI_REVIEW_DENY）を変えたら、同じ HEAD でも前回の結果を使わずにレビューし直す"
+# スキルを足したら、渡す設定（読むだけの許可）が変わるので、同じ HEAD でも前回の結果を使わずにレビューし直す
+mkdir -p "$H/.gemini/antigravity-cli/skills" "$T/skill-real/s1"; print -r -- '# スキル' > "$T/skill-real/s1/SKILL.md"
+ln -s "$T/skill-real/s1" "$H/.gemini/antigravity-cli/skills/s1"
+GEMINI_REVIEW_DENY=run_command STUB_AGY_RESPONSE="$CLEAN" grv 0 dz
+[[ "$(calls)" == 1 ]] || fail "スキルを足したのに前回の CLEAN を使った"
+argcheck "スキルのフォルダの読むだけの許可が agy に渡っていない" \
+  "s[\"permissions\"][\"allow\"] == [\"read_file($(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$T/skill-real/s1"))\"]"
+rm -f "$H/.gemini/antigravity-cli/skills/s1"
+pass "スキルを足したら、同じ HEAD でも前回の結果を使わずにレビューし直し、そのスキルの実体のフォルダだけを読むだけ許す"
 # 子の git は作業場所から管理フォルダを見つける。作業ツリー（.git が元の管理フォルダを指すファイル）を実際に写して確かめる:
 # そのまま写したもの（cp -R）は元の管理フォルダを指したまま。指示書に書いた写し方（dry-run の指示書からそのまま取り出す。
 # git archive HEAD を新しい空のフォルダへ展開して git init）なら、作業ルートも管理フォルダ（git rev-parse --absolute-git-dir）も

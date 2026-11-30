@@ -59,7 +59,7 @@ zsh <kit>/lanes/run-review.sh <worktree> <prompt.md> [label] [--mode auto|full|d
 
 レビュー役（codex / claude / gemini）も再利用の条件に入るので、構成やレビュー役を変えたら前回の結果は使いません。
 前回が `NEEDS_FIX` でも、役を変えた回は前回の HEAD からの差分ではなく全体を見ます（新しい役は元の変更を見ていないため。前回の指摘は引き継ぎます）。
-読み取り専用の制限の設定（Codex の `CODEX_REVIEW_SANDBOX`、Claude の `CLAUDE_REVIEW_TOOLS` と `CLAUDE_REVIEW_DENY`、Gemini に渡す拒否の一覧）も条件に入り、変えたら同じ HEAD でもレビューし直します。
+読み取り専用の制限の設定（Codex の `CODEX_REVIEW_SANDBOX`、Claude の `CLAUDE_REVIEW_TOOLS` と `CLAUDE_REVIEW_DENY`、Gemini に渡す拒否の一覧と読むだけの許可）も条件に入り、変えたら同じ HEAD でもレビューし直します（Gemini では、agy のスキルを足した・消したときも変わります）。
 親が同じ中身で `chk-run.sh` を通した記録があれば、どちらのレビューでも必須検証（typecheck / lint / unit）をレビューの中で回させません
 （`LANES_REVIEW_REUSE_CHECKS`。`lanes/README.md` の 6 章「必須検証の使い回し」）。何を確かめたことになるかは確認コマンドの中身次第です。
 
@@ -87,6 +87,7 @@ Gemini のレビュー（`run-gemini-review.sh`）は、Codex・Claude のレビ
 
 - agy に `--sandbox`（端末サンドボックス）・`--settings`（起動ごとの設定）・`--mode plan` を必ず付け、`ANTIGRAVITY_HEADLESS=true` で起動します（`agy --help` にこの 3 つが無ければ起動しません）。
   設定の `permissions.deny` で MCP・ファイルを書く道具・サブエージェント・ブラウザ・Web の検索と取得・予約・ワークフローを拒否します（固定の一覧。`GEMINI_REVIEW_DENY` で足せますが外せません）。
+  作業場所の外は、利用者が入れた agy のスキル（スキルのフォルダの直下で `SKILL.md` がある実体のフォルダ）だけを、`permissions.allow` の `read_file(<フォルダ>)` で読むだけ許します（端末の道具の許可を固定しているので、無いと外を読もうとした時点で agy が応答なしで終わります）。
 - 実行の記録（stream-json）を監査し、禁止の道具か質問の道具（`ask_*`）が 1 回でも呼ばれていれば、本文に関係なく不合格（`EXIT:4`・`VERDICT: NEEDS_FIX`）にします。名前から書き込みと分かる道具（`write`・`edit`・`delete` などを含む名前）も禁止として数えます。
 - agy は時間切れや失敗でも終了コード 0 で `status: "ERROR"` の結果を出すことがあるので、結果がちょうど 1 つで最後にあり、`status` が `SUCCESS`、本文が空でないときだけ判定します。それ以外（`ERROR`・空の応答・結果が無い・JSON の破損）は `VERDICT: NONE`（`EXIT:3`）で、エラーの本文からは `VERDICT` を拾いません。
 - 子の前後で作業ツリー・git の管理フォルダ（設定・hooks・タグ・stash）・再利用の記録を比べ、変わっていれば不合格（`EXIT:4`）。git の制御ファイル（`.git`・`config`・hooks など）が変わったら、git を 1 回も呼ばずに止めます。本体の checkout（`.git` がフォルダ）では起動しません（`run-gemini.sh` と同じく専用の worktree が前提）。

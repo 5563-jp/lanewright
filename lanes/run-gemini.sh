@@ -198,7 +198,9 @@ if (( ! dry )); then archive_message; fi
 
 # 設定は起動単位で渡す。利用者の許可設定より deny が優先され、設定ファイルを変更しない。
 # 端末の道具の許可の扱い（toolPermission）も、利用者の設定に任せずここで固定する（端末のコマンドはサンドボックスの中でだけ進める）。
-gem_settings='{"permissions":{"deny":["mcp(*)"]},"allowNonWorkspaceAccess":false,"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox","modelProvider":"","useG1Credits":false}'
+# 作業場所の外は、利用者が入れたスキルのフォルダだけを読むだけ許す（lanes_gemini_read_allow。無ければ allow は空）
+gem_allow="$(lanes_gemini_read_allow "$wt")"; [[ "$gem_allow" == \[*\] ]] || gem_allow='[]'
+gem_settings='{"permissions":{"deny":["mcp(*)"],"allow":'"$gem_allow"'},"allowNonWorkspaceAccess":false,"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox","modelProvider":"","useG1Credits":false}'
 # 環境変数の effort が設定ファイルと違う値で勝っていたら知らせる（渡す値は変えない）
 lanes_effort_override_note GEMINI_EFFORT
 cmd=("$GEMINI_BIN")
@@ -372,6 +374,8 @@ allow_incomplete = sys.argv[5] == '1'
 srcs = sys.argv[6:]
 wt = os.path.realpath(wt); scr = os.path.realpath(scr)
 status, body, error, turns, usage, asks = "NONE", "", "", 0, {}, 0
+denied = []   # 道具の許可で断られた操作の名前（agy の result.denied_actions）
+resp = ""     # 応答の本文だけ（error は混ぜない。空の判定に使う）
 outside, suspect, writes, invalid = [], [], set(), []
 WRITE_HINT = ("write", "replace", "edit", "delete", "move", "rename", "create", "append", "copy", "patch")
 GONE_HINT = ("delete", "move", "rename")   # 消す・動かす系は「外に無い」こと自体が書き込みの証拠なので実在を問わない
@@ -410,6 +414,18 @@ for src in srcs:
             results += 1
             status = r.get("status", "?"); body = r.get("response", "") or r.get("error", "")
             error = r.get("error", "") or ""; turns = r.get("num_turns", 0); usage = r.get("usage", {})
+            resp = r.get("response", "") or ""
+            da = r.get("denied_actions")
+            denied = []
+            if da is not None and not isinstance(da, list):
+                invalid.append('断られた操作の記録の形式が不正'); continue
+            if isinstance(da, list):
+                for x in da:
+                    a = x.get("action") if isinstance(x, dict) else None
+                    if isinstance(a, str) and a and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", a):
+                        denied.append(a)
+                    else:
+                        denied.append("?")
             continue
         if d['event'] != 'step_update': continue
         su = d.get("step_update")
@@ -460,6 +476,8 @@ with new_file(out) as f:
     f.write(f"status={status}\nturns={turns}\nusage={json.dumps(usage)}\nask_tools={asks}\nwrites={len(writes)}\nerror={one}\n")
     for o in sorted(set(outside)): f.write(f"outside={o}\n")
     for s in sorted(set(suspect)): f.write(f"suspect={s}\n")
+    f.write(f"denied={','.join(dict.fromkeys(denied))}\n")
+    f.write(f"empty_response={int(not resp.strip())}\n")
     f.write(f"audit_errors={len(invalid)}\n")
     f.write(f"audit_ok={int(not invalid)}\n")
 PY
@@ -531,6 +549,9 @@ elif (( outside_n > 0 || suspect_n > 0 )); then
   rc=4; note="worktree / scratch の外へ書き込み ${outside_n} 件: ${outside_paths% }（$audit）。戻していない。親が確認"
 elif (( ! scope_ok )) || [[ "$(git rev-parse HEAD)" != "$head_full_before" ]]; then
   rc=4; note="保存範囲または HEAD が開始時の前提と違う → commit しない"
+elif [[ "$(audit_get empty_response)" == 1 && -n "$(audit_get denied)" ]]; then
+  # 道具の許可で断られて、何も返さずに終わった（ヘッドレスでは承認を聞けないので、agy はそこで止まる）。成功にしない
+  rc=3; agy_err=1; note="agy が道具の許可で断られて（$(audit_get denied)）、応答なしで終わった（$gstatus）。作業場所の外を読もうとした可能性。$json"
 elif (( ! GEM_IDLE_KILLED && GEM_RC == 0 )) && [[ "$gstatus" == "SUCCESS" ]]; then
   rc=0
 else
