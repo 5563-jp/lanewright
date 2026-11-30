@@ -6,6 +6,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.14] - Gemini のレーンが、スキルを読もうとして応答なしで終わらないようにする / Keep Gemini lanes from ending empty when they read a skill
+
 ### 直したこと / Fixed
 - 0.1.13 で端末の道具の許可を固定してから、Gemini のレーンが作業場所の外にあるスキル（agy のスキルのフォルダ）を読もうとすると、承認を聞けないので断られ、
   agy が応答なしで終わっていた。Gemini のランチャ（`run-gemini.sh`・`run-gemini-review.sh`）は、スキルのフォルダ（`SKILL.md` がある実体のフォルダ）だけを、読むだけ許す
