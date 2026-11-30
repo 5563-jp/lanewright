@@ -392,6 +392,43 @@ lanes_gemini_auth_state() {
   if [[ -d "$HOME/.gemini/antigravity-cli" ]]; then print subscription; else print none; fi
 }
 
+# Gemini（agy）に渡す「読むだけの許可」（permissions.allow）を JSON の配列で出す。引数: 作業ツリー
+# 端末の道具をサンドボックスの中だけにした（toolPermission）ので、作業場所の外を読むには承認が要る。ヘッドレスでは承認を聞けず、
+# agy はそこで応答なしに終わる。利用者が入れたスキル（~/.gemini/antigravity-cli/skills の直下）だけは読めるようにする。
+# - 許可は symlink をたどった実体の場所で判定されるので、実体のフォルダを read_file(<フォルダ>) で書く（その中だけに効く。agy 1.5.20 で確かめた）
+# - 入れるのは、実体がフォルダで、直下に SKILL.md があるものだけ。実体が / ・ホーム・その上、またはホーム・~/.gemini・作業ツリーを
+#   中に含むもの（広すぎる）と、名前に ( ) , や制御文字があるもの（許可の書き方を壊す）は入れない。多くても 200 個
+# - スキルのフォルダが無い・読めないときは空の配列（今までどおり）
+lanes_gemini_read_allow() {
+  "$LANES_PY" -I - "$HOME" "${1:-}" <<'PY' || print -r -- '[]'
+import json, os, sys
+home = os.path.realpath(sys.argv[1]); wt = os.path.realpath(sys.argv[2]) if sys.argv[2] else ""
+gem = os.path.realpath(os.path.join(home, ".gemini"))
+skills = os.path.join(home, ".gemini", "antigravity-cli", "skills")
+def under(child, parent):   # child が parent と同じか、その中か
+    return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
+rules = []
+try:
+    names = sorted(os.listdir(skills))
+except OSError:
+    names = []
+for name in names:
+    real = os.path.realpath(os.path.join(skills, name))
+    if not os.path.isdir(real) or not os.path.isfile(os.path.join(real, "SKILL.md")):
+        continue
+    if any(c in real for c in "(),") or any(ord(c) < 32 or ord(c) == 127 for c in real):
+        continue
+    if real == os.sep or under(home, real) or under(gem, real) or (wt and under(wt, real)):
+        continue
+    rule = f"read_file({real})"
+    if rule not in rules:
+        rules.append(rule)
+    if len(rules) >= 200:
+        break
+print(json.dumps(rules, ensure_ascii=False, separators=(",", ":")))
+PY
+}
+
 # Codex: ChatGPT サブスクでログインしているときだけ通す
 lanes_check_codex_subscription() {
   lanes_resolve_bin CODEX_BIN codex

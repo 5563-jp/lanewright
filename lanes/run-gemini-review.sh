@@ -159,7 +159,8 @@ requested_mode="$mode"
 policy=early; (( round >= 3 )) && policy=followups
 # 起動ごとの設定（agy の --settings）。再利用の条件に入れるので、再利用の判定より前に確定する。利用者の許可設定より deny が優先され、設定ファイルを変更しない。
 # 拒否の固定の一覧 + GEMINI_REVIEW_DENY（カンマ区切り。空の項目は無視。制御文字・長すぎる項目は止める）
-gem_settings="$("$LANES_PY" -I - "${GEMINI_REVIEW_DENY:-}" <<'PY'
+gem_allow="$(lanes_gemini_read_allow "$wt")"; [[ "$gem_allow" == \[*\] ]] || gem_allow='[]'
+gem_settings="$("$LANES_PY" -I - "${GEMINI_REVIEW_DENY:-}" "$gem_allow" <<'PY'
 import json, sys
 BASE = ["mcp(*)", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "notebook_edit",
         "notebook_execution", "delete_knowledge", "generate_image", "invoke_subagent", "define_subagent", "manage_subagents",
@@ -174,7 +175,11 @@ for item in sys.argv[1].split(","):
     extra.append(s)
 deny = list(dict.fromkeys(BASE + extra))
 # 端末の道具の許可の扱い（toolPermission）も、利用者の設定に任せずここで固定する（端末のコマンドはサンドボックスの中でだけ進める）
-print(json.dumps({"permissions": {"deny": deny}, "allowNonWorkspaceAccess": False, "enableTerminalSandbox": True,
+# 作業場所の外は、利用者が入れたスキルのフォルダだけを読むだけ許す（_common.sh の lanes_gemini_read_allow）
+allow = json.loads(sys.argv[2]) if len(sys.argv) > 2 else []
+if not isinstance(allow, list) or not all(isinstance(a, str) and a.startswith("read_file(") for a in allow):
+    allow = []
+print(json.dumps({"permissions": {"deny": deny, "allow": allow}, "allowNonWorkspaceAccess": False, "enableTerminalSandbox": True,
                   "toolPermission": "proceed-in-sandbox", "modelProvider": "", "useG1Credits": False},
                  ensure_ascii=False, separators=(",", ":")))
 PY

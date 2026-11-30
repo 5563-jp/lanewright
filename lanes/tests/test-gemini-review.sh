@@ -162,6 +162,7 @@ argcheck "agy に読み取り専用の引数・設定・環境が渡っていな
   'set(["mcp(*)", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "notebook_edit", "notebook_execution", "delete_knowledge", "generate_image", "invoke_subagent", "define_subagent", "manage_subagents", "browser_subagent", "open_browser_url", "read_url_content", "search_web", "schedule", "run_workflow"]) <= set(s["permissions"]["deny"])' \
   's["allowNonWorkspaceAccess"] is False and s["enableTerminalSandbox"] is True and s["modelProvider"] == "" and s["useG1Credits"] is False' \
   's["toolPermission"] == "proceed-in-sandbox"' \
+  'isinstance(s["permissions"]["allow"], list) and all(isinstance(x, str) and x.startswith("read_file(/") and x.endswith(")") for x in s["permissions"]["allow"])' \
   'env["ANTIGRAVITY_HEADLESS"] == "true" and env["GIT_ALLOW_PROTOCOL"] == "lanes-no-transport" and env["GIT_OPTIONAL_LOCKS"] == "0"' \
   'env["TMPDIR"].rstrip("/") == env["LANES_SCRATCH"] and env["LANES_SCRATCH"].endswith("/work")' \
   'env["GIT_CONFIG_GLOBAL"] == env["LANES_SCRATCH"][:-len("/work")] + "/gitconfig"' \
