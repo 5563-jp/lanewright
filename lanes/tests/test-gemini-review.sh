@@ -647,17 +647,62 @@ GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 au2 --m
 [[ "$(calls)" == 1 ]] || fail "作者の設定を変えたのに、同じ HEAD の前回の結果を使った"
 argcheck "設定を変えた後の照合で不一致を数えない" '"commit 2 件のうち 2 件の作者が" in a[-1] and "changed@example.com" not in a[-1]'
 pass "作者の設定（user.name / user.email）を変えたら、同じ HEAD でも前回の結果を使わずに照合し直す"
-# 混入の点検が合わせる大文字・小文字の設定（対象リポの core.ignoreCase）を変えたら、同じ HEAD でも前回の結果を使わない
-# （新しい系列で見る。round 3 からは後回しの方針が変わり、それだけで条件が変わるため）
-GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 aic --mode full
+# 混入の点検が合わせる大文字・小文字の設定（対象リポの core.ignoreCase）:
+# - 未設定と明示した false は同じ false として扱い、同じ HEAD なら前回の結果を使う
+# - 値を変えたら、同じ HEAD でも前回の結果を使わず、前回 NEEDS_FIX の修正回でも delta でなく full で履歴全体を再点検する
+# - last_ignore_case の無い旧記録は最初の修正回だけ full になり、保存された次の修正回からは delta に戻る
+newrepo aicrepo; L="$wt/logs"
+print -r -- $'logs/\n*.tmp' > "$wt/.gitignore"; git -C "$wt" add .gitignore; git -C "$wt" commit -qm 'test: *.tmp を無視する'
+git -C "$wt" update-ref refs/remotes/origin/develop HEAD
+git -C "$wt" config --unset core.ignorecase 2>/dev/null || true
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 aic-r1
 [[ "$(calls)" == 1 ]] || fail "新しい系列の 1 回目で agy を起動しなかった"
-GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 aic --mode full
-[[ "$(calls)" == 0 ]] || fail "同じ HEAD・同じ core.ignoreCase なのに agy を起動した"
-[[ "$(git -C "$wt" config --bool --get core.ignoreCase 2>/dev/null)" == true ]] && ic_next=false || ic_next=true
-git -C "$wt" config core.ignoreCase "$ic_next"
-GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 aic --mode full
-[[ "$(calls)" == 1 ]] || fail "core.ignoreCase を変えたのに、同じ HEAD の前回の結果を使った"
-pass "混入の点検が合わせる core.ignoreCase を変えたら、同じ HEAD でも前回の結果を使わずに点検し直す"
+git -C "$wt" config core.ignoreCase false
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 aic-r2
+[[ "$(calls)" == 0 ]] || fail "未設定のリポで core.ignoreCase=false を明示しただけなのに agy を起動した"
+has "$L/aic-r2.done" 'skip-same-head'
+git -C "$wt" config --unset core.ignoreCase
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 aic-r2
+[[ "$(calls)" == 0 ]] || fail "明示の false を消して未設定に戻しただけなのに agy を起動した"
+git -C "$wt" config core.ignoreCase true
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 aic-r2
+[[ "$(calls)" == 1 ]] || fail "core.ignoreCase を true に変えたのに、同じ HEAD の前回の結果を使った"
+pass "core.ignoreCase の未設定と明示した false は同じ再利用の値になり（同じ HEAD は省略）、true に変えたら同じ HEAD でも点検し直す"
+newrepo aicfix; L="$wt/logs"
+print -r -- $'logs/\n*.tmp' > "$wt/.gitignore"; git -C "$wt" add .gitignore; git -C "$wt" commit -qm 'test: *.tmp を無視する'
+git -C "$wt" update-ref refs/remotes/origin/develop HEAD
+git -C "$wt" config --unset core.ignorecase 2>/dev/null || true
+print -r -- 'cached' > "$wt/UP.TMP"; git -C "$wt" add -f UP.TMP; git -C "$wt" commit -qm 'test: false の時点では当たらない UP.TMP'
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/global.gitconfig" \
+  STUB_AGY_RESPONSE=$'- [P2] a.txt:1 文言の指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icf-r1
+hasnt "$L/icf-r1.prompt.md" 'UP.TMP（その commit の .gitignore の規則'
+change 'a.txt だけ直す 1'
+git -C "$wt" config core.ignoreCase false
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/global.gitconfig" \
+  STUB_AGY_RESPONSE=$'- [P2] a.txt:1 まだ残る指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icf-r2
+has "$L/icf-r2.evidence.md" 'モード: delta'
+change 'a.txt だけ直す 2'
+git -C "$wt" config core.ignoreCase true
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/global.gitconfig" \
+  STUB_AGY_RESPONSE=$'RESOLVED_PREVIOUS_FINDINGS: YES\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN' grv 0 icf-r2
+has "$L/icf-r2.evidence.md" 'モード: full'
+has "$L/icf-r2.prompt.md" 'UP.TMP（その commit の .gitignore の規則 *.tmp（.gitignore 2 行目）で無視される'
+has "$L/icf-r2.prompt.md" 'まだ残る指摘'
+has "$L/icf-r2.done" 'VERDICT: CLEAN'
+# 旧い版の記録（last_ignore_case が無い .review-state）で続く系列は、最初の修正回だけ full で見直し、保存後は delta に戻る
+python3 -I -c 'import json, sys
+p = sys.argv[1]; d = json.load(open(p, encoding="utf-8"))
+d["last_verdict"] = "VERDICT: NEEDS_FIX"; d["last_report"] = "- [P2] a.txt:1 旧記録の指摘\nVERDICT: NEEDS_FIX"; d.pop("last_ignore_case", None)
+open(p, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=False) + "\n")' "$L/.icf.review-state"
+change '旧記録の後の修正 1'
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/global.gitconfig" \
+  STUB_AGY_RESPONSE=$'- [P2] a.txt:1 次の指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icf-r2
+has "$L/icf-r2.evidence.md" 'モード: full'
+change '旧記録の後の修正 2'
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/global.gitconfig" \
+  STUB_AGY_RESPONSE=$'RESOLVED_PREVIOUS_FINDINGS: YES\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN' grv 0 icf-r2
+has "$L/icf-r2.evidence.md" 'モード: delta'
+pass "前回 NEEDS_FIX の修正回でも core.ignoreCase が変われば full で前の commit の混入まで再点検する（未設定→false は delta、旧記録は 1 回 full のあと delta に戻る）"
 # 指示書はコマンドの形で書き換えない。親がレビュー範囲の commit の一覧（短い SHA と件名）と変更統計（git diff --stat）を埋め込み、
 # 子には履歴・作者を表示し得るコマンドを使わないよう書く。テンプレの履歴・作者の確認の項目は、固定の文言のまま埋め込みを参照する
 # 文に差し替える（full・delta とも）。案件固有の指示・前回の指摘本文にある git の呼び出し（git blame を含む）はそのまま渡して起動する
@@ -966,5 +1011,48 @@ assert "commit " + crsha + ' の A "cr\\r/x.secret"（その commit の .gitigno
 assert "見つからなかった" not in t, t
 ENDH3
 pass "親フォルダの木は末尾の / を付けて問い合わせる（通常ファイルに置き換わったフォルダの本文を取得しない・末尾が復帰文字のフォルダの規則で照合する）"
+# .gitignore の応答は、親フォルダの木が「通常ファイル」と示した本文だけを Trees.blobs に残し、
+# フォルダ（木）・リンク・サブモジュールの応答は点検中に貯め込まない（配下が変わるたびに木が増えても残らず、点検結果も変わらない）
+h5="$T/hist5"; git init -q -b main "$h5"; lanes_test_assert_repo "$h5"
+git -C "$h5" config user.name "Test User"; git -C "$h5" config user.email you@example.com; git -C "$h5" config commit.gpgSign false
+h5c() { git -C "$h5" add -f -A 2>/dev/null; git -C "$h5" commit -qm "test: $1" 2>/dev/null; }
+print -r -- 'x' > "$h5/a.txt"; h5c '起点'
+h5from="$(git -C "$h5" rev-parse HEAD)"
+mkdir -p "$h5/d_dir/.gitignore" "$h5/d_ln" "$h5/d_sub" "$h5/d_reg"
+print -r -- '*.log' > "$h5/d_dir/.gitignore/f1.txt"; print -r -- 'x' > "$h5/d_dir/a.log"
+print -r -- '*.log' > "$h5/d_ln/rules"; ln -s rules "$h5/d_ln/.gitignore"; print -r -- 'x' > "$h5/d_ln/a.log"
+print -r -- 'x' > "$h5/d_sub/a.log"
+print -r -- '*.log' > "$h5/d_reg/.gitignore"; print -r -- 'x' > "$h5/d_reg/a.log"
+git -C "$h5" add -f -A
+git -C "$h5" update-index --add --cacheinfo "160000,$h5from,d_sub/.gitignore"
+git -C "$h5" commit -qm 'test: 4 種類の .gitignore（1 回目）'
+print -r -- '*.log' > "$h5/d_dir/.gitignore/f2.txt"; print -r -- 'y' > "$h5/d_dir/b.log"
+print -r -- 'y' > "$h5/d_reg/b.log"
+h5c 'フォルダの .gitignore の配下を変え、通常ファイルの規則は同じまま変更を足す'
+python3 -I "$LANES_DIR/review-history-inspect.py" "$h5" "$h5from" "$T" > "$T/hist5.out" || fail "4 種類の .gitignore の点検処理が動かない"
+python3 -I - "$LANES_DIR/review-history-inspect.py" "$h5" "$h5from" "$T/hist5.out" <<'ENDH5' || fail "通常ファイル以外の .gitignore の本文が残っている、または点検結果が違う: $T/hist5.out"
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("rhi", sys.argv[1])
+rhi = importlib.util.module_from_spec(spec); spec.loader.exec_module(rhi)
+wt, start, out = sys.argv[2], sys.argv[3], open(sys.argv[4], encoding="utf-8").read()
+env = dict(os.environ, LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="lanes-no-transport")
+commits, head = rhi.read_changes(wt, start, env)
+targets = [ch for _, _, cs in commits for ch in cs if not ch.deleted]
+ignores = {(ch.sha, d) for ch in targets for d in rhi.dirs_of(ch.path) or []}
+trees = rhi.Trees(wt, ignores, head, [ch.path for ch in targets if ch.new], env)
+kept = [(k[1], v) for k, v in trees.blobs.items() if v is not None]
+assert len(kept) == 2 and all(d == b"d_reg/" and v[1] == b"blob" and v[2] == b"*.log\n" for d, v in kept), kept
+assert kept[0][1] is kept[1][1], "同じ通常ファイルの .gitignore 本文を共有していない"
+for c, d in sorted(ignores):
+    if d != b"d_reg/":
+        assert trees.blobs[(c, d)] is None and trees.gitignore(c, d) == (b"", ""), (d, trees.blobs[(c, d)])
+bad = out.split("- 規則に反する混入")[1].split("- 要確認候補")[0]
+assert "- 判定できなかったもの（照合に失敗した。「該当なし」ではない）: 0 件。" in out, out
+assert "d_reg/a.log（その commit の .gitignore の規則 *.log（d_reg/.gitignore 1 行目）で無視される" in bad, bad
+assert "d_reg/b.log（その commit の .gitignore の規則 *.log（d_reg/.gitignore 1 行目）で無視される" in bad, bad
+for untouched in ("d_dir/", "d_ln/", "d_sub/"):
+    assert untouched not in bad, (untouched, bad)
+ENDH5
+pass "点検は通常ファイルの .gitignore の本文だけを保持し、フォルダの木・リンク・サブモジュールの応答を残さない（点検結果は変わらない）"
 
 print -r -- "PASS: $count 件 / EXIT:0"

@@ -148,6 +148,43 @@ for tools in "claude codex" "claude"; do
   launch "$wt" launch.log run-review.sh "rev-$kind-r3" --base origin/develop --round 2 --force
   reused "$wt" "rev-$kind-r3" "[$kind] dry-run の後の本物の起動"
   pass "[$kind] dry-run の後に本物を起動しても、dry-run の表示（使い回し: yes）と証跡が同じ"
+
+  # core.ignoreCase の未設定と明示した false で同じ再利用の値になり（同じ HEAD は省略・chk-run の記録も使い回す）、
+  # 前回 NEEDS_FIX の後に core.ignoreCase を変えた修正回では chk-run の記録を使い回しつつ full に戻す
+  mkrepo "wt-ic-$kind"; wt_ic="$REPLY"
+  git -C "$wt_ic" config --unset core.ignorecase 2>/dev/null || true
+  chk "$wt_ic"
+  launch "$wt_ic" launch.log run-review.sh "rev-ic-$kind-r1" --base origin/develop --round 1
+  reused "$wt_ic" "rev-ic-$kind-r1" "[$kind] core.ignoreCase 未設定の初回"
+  git -C "$wt_ic" config core.ignoreCase false
+  [[ "$(query "$wt_ic")" == reuse=yes* ]] || fail "[$kind] core.ignoreCase=false 明示後に chk-run の問い合わせが合わない"
+  launch "$wt_ic" launch.log run-review.sh "rev-ic-$kind-r2" --base origin/develop --round 2
+  grep -q 'skip-same-head' "$wt_ic/logs/rev-ic-$kind-r2.done" \
+    || { cat "$wt_ic/logs/rev-ic-$kind-r2.done" >&2; fail "[$kind] 未設定に false を明示しただけなのに同じ HEAD を省略しない"; }
+  if [[ "$kind" == codex ]]; then
+    export STUB_CODEX_REVIEW='- [P2] src/b.ts:1 要修正'
+  else
+    export STUB_CLAUDE_RESULT=$'- [P2] src/b.ts:1 要修正\n\nVERDICT: NEEDS_FIX'
+  fi
+  chk "$wt_ic"
+  launch "$wt_ic" launch.log run-review.sh "rev-icfix-$kind-r1" --base origin/develop --round 1
+  unset STUB_CODEX_REVIEW STUB_CLAUDE_RESULT
+  grep -qx 'VERDICT: NEEDS_FIX' "$wt_ic/logs/rev-icfix-$kind-r1.done" || fail "[$kind] NEEDS_FIX の用意が誤り"
+  print -r -- 'export const c = 3' > "$wt_ic/src/c.ts"; git -C "$wt_ic" add -A
+  git -C "$wt_ic" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'fix: c を足す'
+  git -C "$wt_ic" config core.ignoreCase true
+  if [[ "$kind" == codex ]]; then
+    export STUB_CODEX_REVIEW=$'全件解消を確認\nRESOLVED_PREVIOUS_FINDINGS: YES\nNo issues found.'
+  else
+    export STUB_CLAUDE_RESULT=$'全件解消を確認\nRESOLVED_PREVIOUS_FINDINGS: YES\n\nVERDICT: CLEAN'
+  fi
+  chk "$wt_ic"
+  launch "$wt_ic" launch.log run-review.sh "rev-icfix-$kind-r2" --base origin/develop --round 2
+  unset STUB_CODEX_REVIEW STUB_CLAUDE_RESULT
+  reused "$wt_ic" "rev-icfix-$kind-r2" "[$kind] core.ignoreCase 変更後の修正回"
+  grep -q '^- モード: full /' "$wt_ic/logs/rev-icfix-$kind-r2.evidence.md" \
+    || { grep 'モード' "$wt_ic/logs/rev-icfix-$kind-r2.evidence.md" >&2 || true; fail "[$kind] core.ignoreCase 変更後の修正回が full になっていない"; }
+  pass "[$kind] core.ignoreCase 未設定→明示 false は同じ HEAD を省略し、NEEDS_FIX 後に変更した修正回は chk-run を使い回しつつ full に戻す"
 done
 
 # ---- 2. 実装レーン（Claude・Codex）が logs/ に記録を残した後でも使い回す ----

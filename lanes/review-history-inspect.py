@@ -42,6 +42,7 @@ MODE = re.compile(rb"[0-7]{6}")
 STATUS = re.compile(rb"[ACDMTUX]+")
 TREE_MODE = re.compile(rb"[0-7]{5,6}")
 GITLINK = "160000"
+REG_MODES = (0o100644, 0o100755, 0o100664)
 
 
 class Change:
@@ -237,7 +238,8 @@ class Trees:
     項目の有無と種類は、親フォルダの木で確かめる（名前で引いた「missing」は、項目が無い場合と、部分 clone で中身を
     取得できない場合を区別できないため）。ignores: .gitignore を読む (commit, フォルダ)、head・paths: HEAD に残っているかを
     確かめる新しいパス（HEAD の木を、そのパスの親フォルダごとに読む）。
-    木の応答は届いた順に読み、点検に要る項目（.gitignore と、確かめるパスの次の名前）だけを残す（木の本文・全項目を貯めない）。"""
+    木の応答は届いた順に読み、点検に要る項目（.gitignore と、確かめるパスの次の名前）だけを残す（木の本文・全項目を貯めない）。
+    .gitignore の応答も、親フォルダの木が通常ファイルと示した本文だけを残す（フォルダの木・リンク・サブモジュールは残さない）。"""
 
     def __init__(self, wt, ignores, head, paths, env):
         need = {k: {b".gitignore"} for k in ignores}
@@ -246,12 +248,18 @@ class Trees:
             for d, name, _ in steps(p) or []:
                 need.setdefault((head, d), set()).add(name)
         tq, gq = sorted(need), sorted(ignores)
-        blobs = {}
+        trees, blobs = {}, {}
 
         def keep(i, obj):
             if i < len(tq):
-                return tree_entries(obj, need[tq[i]])
-            return blobs.setdefault(obj[0], obj) if obj else obj   # 同じ .gitignore の中身は 1 つだけ持つ
+                ents = tree_entries(obj, need[tq[i]])
+                trees[tq[i]] = ents
+                return ents
+            ents = trees.get(gq[i - len(tq)])
+            e = ents.get(b".gitignore") if ents is not None else None
+            if e is not None and e[0] in REG_MODES and obj and obj[1] == b"blob" and obj[0] == e[1]:
+                return blobs.setdefault(obj[0], obj)   # 通常ファイルの同じ .gitignore の中身だけを 1 つ持つ
+            return None
 
         # フォルダは末尾の / を付けたまま問い合わせる（最上位は "<commit>:"）。HEAD で同じ名前が通常ファイルに置き換わって
         # いても、その本文を取得しない（"missing" になる）。git は問い合わせの行末の復帰文字を落とすが、/ の前の復帰文字は
@@ -274,7 +282,7 @@ class Trees:
         if e is None or e[0] in (0o40000, 0o120000, 0o160000):
             return b"", ""
         obj = self.blobs.get((c, d))
-        if e[0] not in (0o100644, 0o100755, 0o100664) or obj is None or obj[1] != b"blob" or obj[0] != e[1]:
+        if e[0] not in REG_MODES or obj is None or obj[1] != b"blob" or obj[0] != e[1]:
             return None, "その commit の時点の .gitignore の中身を取得できない（部分 clone など）"
         return obj[2], ""
 
