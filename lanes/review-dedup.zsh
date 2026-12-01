@@ -437,8 +437,7 @@ rvd_unresolved_note() {
 rvd_delta_note() {
   local wt="$1" prev="$2" round="$3" base_ref="${4:-origin/${LANES_BASE_BRANCH:-develop}}" base_label own=""
   if [[ "$base_ref" =~ '^[0-9a-f]{40}$' ]]; then base_label="${base_ref:0:12}"; else base_label="$base_ref"; fi
-  if own="$(git -C "$wt" log --no-merges --format='- %h %s' "$prev..HEAD" --not "$base_ref" 2>/dev/null)"; then
-    own="$(print -r -- "$own" | head -40)"
+  if own="$(git -C "$wt" log --no-merges --max-count=40 --format='- %h %s' "$prev..HEAD" --not "$base_ref" 2>/dev/null)"; then
     [[ -n "$own" ]] || own="- （merge だけ）"
   else
     own="- （commit 一覧を取得できない。上の範囲の差分をそのまま読む）"

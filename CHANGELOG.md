@@ -6,6 +6,15 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 直したこと / Fixed
+- `lanes/review-dedup.zsh`（`rvd_delta_note`）: delta 再レビューで指示書に載せる commit の一覧を `print -r -- "$own" | head -40` で切っていたため、
+  commit が多い長い作業枝では呼び出し元の `set -euo pipefail` の下で `print` が SIGPIPE（終了コード 141）で落ち、レビューが始まる前に止まりえた。
+  `git log --max-count=40` で取得する時点で 40 件に絞るようにした。`review-dedup.zsh` が再利用の条件に入るため、更新後の最初のレビューは前回 `CLEAN` の系列で 1 回 full になる（前回 `NEEDS_FIX` の系列は条件が揃えば delta のまま）。
+  / In `lanes/review-dedup.zsh` (`rvd_delta_note`), trimming the delta commit list with `print -r -- "$own" | head -40` could fail with SIGPIPE (exit 141) under the caller's `set -euo pipefail` on branches with many commits, stopping before the review started. It now limits the list at the source with `git log --max-count=40`. Because `review-dedup.zsh` is part of the reuse key, the first review after updating runs in full on a previously `CLEAN` series (a previously `NEEDS_FIX` series stays on delta when eligible).
+- 説明の整理（`docs/roles.md`・`skills/review-loop/SKILL.md`・`skills/lanes/SKILL.md`）: レビューのモード（`full` / `delta` / `skip-same-head`）の選び方の正本を `docs/roles.md` の表 1 つにまとめ、
+  合否の条件（`VERDICT`・前回の未解決指摘の解消確認・round 3 以降の P2/P3 の後回し）と分けて書いた。`skills/review-loop/SKILL.md` に残っていた古い記述（P2/P3 修正後の再レビューを「自動で `full`」としていた箇所など）を今の実装に合わせた。
+  / Docs (`docs/roles.md`, `skills/review-loop/SKILL.md`, `skills/lanes/SKILL.md`): consolidated the review mode selection rules (`full` / `delta` / `skip-same-head`) into a single canonical table in `docs/roles.md`, separated them from verdict and round-3+ deferral rules, and updated stale wording in `skills/review-loop/SKILL.md` to match the current delta-after-`NEEDS_FIX` behavior.
+
 ## [0.1.15] - 前回の指摘の解消確認を、今回の指摘として数えないようにする / Keep resolved previous findings from counting as new ones
 
 ### 直したこと / Fixed

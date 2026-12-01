@@ -48,14 +48,27 @@ zsh <kit>/lanes/run-review.sh <worktree> <prompt.md> [label] [--mode auto|full|d
 
 | 引数 | ①②（Codex）・③④（Claude）・①③の Gemini |
 |---|---|
-| `--mode auto`（省略時） | 前回の結果から full / delta / 省略を自動で選ぶ（初回は full、前回 CLEAN・条件一致・未保存変更なしなら前回の HEAD からの delta、同じ HEAD なら前回の結果を使う。前回 NEEDS_FIX の後も前回の HEAD からの delta で未解決指摘を引き継ぐ。delta にできなければ full） |
-| `--mode delta` | 前回レビューした HEAD からの差分（前回の記録が使えなければ full に戻す） |
-| `--base <sha\|branch>` | commit に解決できるもの。full の比較起点と再利用の条件に使う |
-| `--force` | 同じ head でもレビューし直す |
+| `--mode auto`（省略時） | 下の「モードの選び方」の表のとおり、`full` / `delta` / 省略（`skip-same-head`）を自動で選ぶ |
+| `--mode delta` | 前回レビューした HEAD からの差分（下の表で `delta` の条件を満たさなければ `full` に戻す。前回 `CLEAN` で同一 HEAD・条件一致なら `--force` なしで省略） |
+| `--mode full` | 比較起点からの全体を見る（前回 `CLEAN` で前回も同じ `--mode full` を含む条件一致・同一 HEAD なら `--force` なしで省略） |
+| `--base <sha\|branch>` | commit に解決できるもの。full の比較起点と再利用の条件に使う（省略時は `origin/<LANES_BASE_BRANCH>`） |
+| `--force` | 同じ HEAD の省略（`skip-same-head`）をせずレビューし直す |
 | `--round N` | round 3 以降の P2/P3 後回しの判定に使う（label 末尾の `-r<N>` でも可） |
-
 | `--engine codex\|gemini\|claude` | レビュー役を明示する（構成に無い道具・知らない名前は exit 2）。下の「レビュー役の振り分け」 |
 | `--impl-engine claude\|gemini\|codex` | 実装した道具のヒント（`gemini` なら Gemini でレビューしない） |
+
+#### モードの選び方（何を読むかの正本）
+
+`--mode auto`（既定）では、系列（label の末尾 `-r<N>` を外した名前）の前回の有効な結果と今回の状態から、次の表で読む範囲を決めます（`rvd_decide_mode` / `rvd_fix_mode`）。「使い回し禁止」の印（`logs/.review-reuse-blocked` 等）があるときは、前回の記録による省略も `delta` も使わず常に `full` になります。
+
+| 前回の有効な結果 | 今回の状態・条件 | 選ばれるモード（読む範囲） |
+|---|---|---|
+| なし（初回） | — | `full`（比較起点から `HEAD` までの全体） |
+| `CLEAN` | 同じ HEAD・同じ作業ツリーの指紋（`tree`）・再利用の条件（指示・比較起点・round 3 以降かの方針・設定・検証設定・必須検証の使い回し記録・レビュー役・制限設定・作者設定・`core.ignoreCase`）が一致・前後とも未保存変更なし・`--force` なし | **省略（`skip-same-head`）**（前回の `CLEAN` を使い、レビューを起動しない。`--force` 付きなら `full`） |
+| `CLEAN` | 前回の HEAD が今の HEAD の祖先で HEAD が進んだ・再利用の条件が一致・前後とも未保存変更なし | `delta`（前回レビューした HEAD からの差分だけ） |
+| `CLEAN` | 上の条件が 1 つでも欠けたとき（条件変更・前回の HEAD が祖先でない・同じ HEAD でも `tree` が変化・未保存変更・旧形式の記録） | `full` |
+| `NEEDS_FIX` | 前回の HEAD が今の HEAD の祖先で HEAD が進んだ・比較起点（`base`）が同じ・レビュー役が同じ・前後とも未保存変更なし・`tree` と `base` を持つ記録 | `delta`（前回レビューした HEAD からの差分＋前回の未解決指摘を全件引き継ぐ。解消確認には差分の外も読むが、新しい指摘は今回の差分の行と直接影響する箇所に限る） |
+| `NEEDS_FIX` | 同じ HEAD のまま再実行・前回の HEAD が祖先でない・比較起点変更・レビュー役変更または不明・未保存変更・旧形式の記録・明示の `--mode full` | `full`（比較起点からの全体＋前回の未解決指摘を全件引き継ぐ） |
 
 レビュー役（codex / claude / gemini）も再利用の条件に入るので、構成やレビュー役を変えたら前回の結果は使いません。
 前回が `NEEDS_FIX` でも、役を変えた回は前回の HEAD からの差分ではなく全体を見ます（新しい役は元の変更を見ていないため。前回の指摘は引き継ぎます）。
