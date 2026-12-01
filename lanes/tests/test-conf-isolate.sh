@@ -450,8 +450,9 @@ done
 
 # 75 バイト相当の浅い一時領域（上限 = base のバイト数 + 28）で test-scratch-cleanup.sh をソケット未指定で直接実行すると、
 # 元の浅い一時領域の下に p.XXXXX（base のバイト数 + 23 ≦ 上限）を作って PG 起動経路へ進み、上限超過時（77）は原因調査ログが消えずに残る。
-# 一時領域の名前に日本語を入れ、上限も test-scratch-cleanup.sh と同じ測り方（os.fsencode のバイト数）で求める（文字数だと上限が足りず 77 に落ちる）
-depth_base="$T/sock-深さ"
+# 一時領域の名前に日本語を入れ、上限も test-scratch-cleanup.sh と同じ測り方（os.fsencode のバイト数）で求める。日本語 4 文字は文字数とバイト数が
+# 8 バイト違い、上限の余裕（28 - 23 = 5 バイト）より大きいので、文字数で求めると上限が足りず 77 に落ちる
+depth_base="$T/sock-深い場所"
 mkdir -p "$T/pg-mock" "$depth_base"
 cat > "$T/pg-mock/initdb" <<'EOF_MOCK_INIT'
 #!/bin/zsh -f
