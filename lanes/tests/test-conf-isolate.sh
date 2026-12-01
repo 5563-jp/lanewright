@@ -6,14 +6,18 @@
 #      書込不可の TMPPREFIX を置くと、隔離なしではそれぞれが実際に読まれ・発動・失敗して結果が変わる
 #   2. 直接実行で、zsh / bash の両方とも lanes_test_conf_isolate が env -i＋一時 HOME＋TMPPREFIX で再起動し、
 #      呼び出し元に LANES_TEST_ISOLATED=1 や似せた _LANES_TEST_ISOLATED が残っていても隔離を省略せず、
+#      中身の合う証票でも隔離の親が kill -9 で落ちた後なら省略しない（親が生きている間は省略する対照つき）。
 #      子の bash（BASH_ENV）・-f 無しの子の zsh（HOME/.zshenv・ZDOTDIR/.zshenv）・zsh のヒアドキュメント（TMPPREFIX）・
 #      git commit（HOME/.gitconfig）・Gemini 未ログインの呼び出し元 HOME・Python バイトコード出力・設定ファイル・汚染環境変数を遮断し、
 #      隔離済みの親から呼んだ子テストでは親の環境を保ち、ソケット逃がし先未指定時は元の浅い一時領域を使い、
-#      終了コード 77 でも調査ログが残っていれば保持し、パスに $ や " を含んでも壊れないこと
+#      終了コード 77 でも調査ログが残っていれば保持し、生成・起動・一時領域のパスに $ や " や | や空白を含んでも壊れないこと
+#      （パスは区切り文字で切り分けず、子の中で比べるか別々のファイルで受け取る）。ソケットの上限はバイト数で測る（日本語の場所でも）
 #   3. 一時フォルダを作れない環境（書込不可の TMPDIR / LANES_SCRATCH）では、子の本体へ到達せず非 0 で即終了すること。
 #      lanes_test_git_unset は一時ファイル無しで GIT_* / GIT_CONFIG* を除去できること。不正引数は exit 2
 #   4. selftest.sh（--every-profile を含む）が共通関数を使い、外から渡す変数は README の 3 つだけ（LANES_LINT_KIT や
 #      LANES_TEST_PG_FAILURE_EXPECTED 等は渡さない）で、壊した写し（小型キット内）では対象テストが起動して汚染・構成ずれで赤になること。
+#      書込不可の TMPPREFIX から --every-profile 無しで回しても構成ごとのテストが 4 構成とも動き（selftest.sh 自身の TMPPREFIX）、
+#      短いシンボリックリンクの TMPDIR ではソケットの逃がし先がリンク側の短いパスのままであること。
 #      lanes/tests/test-*.sh 全本がコメントではない実行行の先頭で lanes_test_conf_isolate [--keep-tools] "$0" "$@" を呼んでいること
 #   5. 作り物の汚染環境・未ログイン偽 HOME の下で実テストを直接回して緑になり、既存の lanes/__pycache__/ を誤検出しないこと
 set -euo pipefail
@@ -149,21 +153,37 @@ lanes_dir="$3"
 case "$mode" in
   rc77) exit 77 ;;
   rc77keep)
+    # 診断ログの場所（$4）と一時 HOME（$5）は、区切り文字で並べず別々のファイルへ書く
     mkdir -p "$TMPDIR/diag"
     printf 'kept-77\n' > "$TMPDIR/diag/reason.log"
-    printf 'DIAG=%s|%s\n' "$TMPDIR/diag" "${_LANES_TEST_ISOLATED:-}"
+    printf '%s' "$TMPDIR/diag" > "$4"
+    printf '%s' "$HOME" > "$5"
     exit 77 ;;
   rc5) exit 5 ;;
   rc5keep)
     mkdir -p "$TMPDIR/fail-keep"
     printf 'kept-5\n' > "$TMPDIR/fail-keep/reason.log"
-    printf 'STAMP=%s\n' "${_LANES_TEST_ISOLATED:-}"
+    printf '%s' "$HOME" > "$4"
+    printf '%s' "${_LANES_TEST_ISOLATED:-}" > "$5"
     exit 5 ;;
   stamp)
     printf '%s\n' "${_LANES_TEST_ISOLATED:-}"
     exit 0 ;;
+  hold)
+    # 隔離の親が kill -9 で落ちる場面を作るため、一時 HOME（$4）と印（$5）を書き出し、合図のファイル（$6）まで待つ（最長 30 秒）
+    printf '%s' "$HOME" > "$4"
+    printf '%s' "${_LANES_TEST_ISOLATED:-}" > "$5"
+    n=0
+    while [ ! -e "$6" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+    exit 0 ;;
+  skipcheck)
+    # 隔離を省略したら呼び出し元の CUSTOM_CALLER_VAR がそのまま届き、隔離し直したら env -i で消える
+    printf '%s\n' "${CUSTOM_CALLER_VAR-dropped}"
+    exit 0 ;;
   sockdef)
-    printf '%s|%s\n' "${LANES_TEST_SOCKET_ROOT:-}" "$TMPDIR"
+    # 期待するソケットの逃がし先（$4）と子の中で比べる（パスを区切り文字で切り分けない）
+    [ "${LANES_TEST_SOCKET_ROOT:-}" = "$4" ] || { printf 'bad socket root: %s\n' "${LANES_TEST_SOCKET_ROOT:-}" >&2; exit 34; }
+    printf 'sockdef_ok\n'
     exit 0 ;;
   parent_child)
     # 隔離済みの親から呼んだ子プローブは再隔離せず、親が付けた環境変数・空の LANES_TEST_SOCKET_ROOT をそのまま保つ
@@ -174,8 +194,10 @@ case "$mode" in
     printf 'child_ok\n'
     exit 0 ;;
   tricky_paths)
-    # パスに $ や " や空白を含んでも位置引数なので展開・構文破壊が起きない
+    # 生成・起動・一時領域のパスに $ や " や | や空白を含んでも、位置引数と環境変数のまま届く（展開・構文破壊・切り分けが起きない）
     [ -d "$t_dir" ] && [ "$4" = 'arg-$CASH-"quote" end' ] || exit 33
+    [ "$CLAUDE_BIN" = "$lanes_dir/tests/stubs/claude" ] && [ "$(pwd -P)" = "$t_dir" ] || exit 33
+    case "$TMPDIR" in "$t_dir"/run/*) ;; *) exit 33 ;; esac
     printf 'tricky_ok\n'
     exit 0 ;;
   args)
@@ -212,7 +234,7 @@ EOF
 # 3) 一時 HOME（.config と空の .gemini/antigravity-cli と証票あり）・LANES_CONF・偽 gh・スタブ CLI・明示制御変数の確認
 [ "$HOME" != "$t_dir/fakehome" ] && [ -d "$HOME/.config" ] && [ -d "$HOME/.gemini/antigravity-cli" ] || exit 15
 case "${_LANES_TEST_ISOLATED:-}" in
-  "$HOME":.lanes-iso.?*) [ -f "$HOME/${_LANES_TEST_ISOLATED##*:}" ] || exit 15 ;;
+  .lanes-iso.?*:?*) [ -f "$HOME/${_LANES_TEST_ISOLATED%%:*}" ] || exit 15 ;;
   *) exit 15 ;;
 esac
 [ "$LANES_CONF" = "$HOME/.config/lanewright/lanes.conf" ] && [ ! -e "$LANES_CONF" ] || exit 16
@@ -250,10 +272,16 @@ EOF_PROBE_BODY
   chmod +x "$dest"
 }
 
-# 似せ証票の試験用ファイルを fakehome に用意する（中身不一致ファイルと symlink）
+# 似せ証票の試験用ファイルを fakehome に用意する。印の値（spoof_val）と生きている番号（このテスト自身の $$）を書いた「ほかは合う」ものを含め、
+# 1 つの条件だけが欠けた証票で、その条件の照合を外すと素通りする形にする
+spoof_val="0123456789abcdef0123456789abcdef"
 print -r -- 'wrong-content' > "$T/fakehome/.lanes-iso.badcnt"
-print -r -- 'lanes-isolated:.lanes-iso.symlnk' > "$T/real-stamp-target"
+print -r -- "lanes-isolated:$spoof_val:$$" > "$T/real-stamp-target"               # 通常ファイルでない（symlink 先）・HOME の外（../ でたどる先）
 ln -s "$T/real-stamp-target" "$T/fakehome/.lanes-iso.symlnk"
+mkdir -p "$T/fakehome/.lanes-iso.x"                                                 # .lanes-iso.x/../../real-stamp-target でたどれるようにする
+print -r -- 'lanes-isolated:.lanes-iso.oldfmt' > "$T/fakehome/.lanes-iso.oldfmt"      # 前の形（中身がファイル名から決まる）
+print -r -- "lanes-isolated:fedcba9876543210fedcba9876543210:$$" > "$T/fakehome/.lanes-iso.othval"   # 番号は生きているが値が違う
+print -r -- "lanes-isolated:$spoof_val:0" > "$T/fakehome/.lanes-iso.pid0"           # 番号 0（kill -0 0 はプロセスグループ宛てに成功する）
 
 dirty_caller_env=(
   LANES_TEST_ISOLATED="1"
@@ -306,16 +334,22 @@ for sh_kind in zsh bash; do
   old_stamp="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" "${runner[@]}" "$probe" stamp "$T" "$LANES_DIR")"
   mkdir -p "$T/run-stale"
   rc_stale=0
-  stale_out="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" TMPDIR="$T/run-stale" "${runner[@]}" "$probe" rc5keep "$T" "$LANES_DIR")" || rc_stale=$?
-  stale_stamp="${stale_out#STAMP=}"
-  stale_home="${stale_stamp%:*}"
+  (cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" TMPDIR="$T/run-stale" "${runner[@]}" "$probe" rc5keep "$T" "$LANES_DIR" "$T/stale-home" "$T/stale-iso") || rc_stale=$?
+  stale_home="$(< "$T/stale-home")"
+  stale_stamp="$(< "$T/stale-iso")"
   for fake_iso in \
     "1" \
-    "$T/fakehome:.lanes-iso.missing" \
-    "$T/fakehome:.zshenv" \
-    "$T/fakehome:../real-stamp-target" \
+    ".lanes-iso.missing:$spoof_val" \
+    ".zshenv:$spoof_val" \
+    "../real-stamp-target:$spoof_val" \
+    ".lanes-iso.x/../../real-stamp-target:$spoof_val" \
+    ".lanes-iso.badcnt:$spoof_val" \
+    ".lanes-iso.symlnk:$spoof_val" \
+    ".lanes-iso.oldfmt" \
+    ".lanes-iso.oldfmt:.lanes-iso.oldfmt" \
+    ".lanes-iso.othval:$spoof_val" \
+    ".lanes-iso.pid0:$spoof_val" \
     "$T/fakehome:.lanes-iso.badcnt" \
-    "$T/fakehome:.lanes-iso.symlnk" \
     "$old_stamp" \
     "$stale_stamp"; do
     got_spoof="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" _LANES_TEST_ISOLATED="$fake_iso" "${runner[@]}" "$probe" check "$T" "$LANES_DIR")" \
@@ -331,6 +365,35 @@ for sh_kind in zsh bash; do
     [[ "$got_stale_home" == "claude codex gemini||ESCALATE" ]] || { chmod 700 "$T/ro"; fail "$sh_kind で終了済み証票が再利用できた"; }
   fi
   rm -rf -- "$T/run-stale"
+
+  # 中身は合うが隔離の親がもういない（親が kill -9 で落ち、後片付けされずに一時 HOME と証票が残った）場面では省略しない。
+  # 直接実行のプローブを背景で起動し（$! = 隔離の親）、隔離された子が一時 HOME と印を書き出して待っている間に、同じ HOME と印で別のプローブを呼ぶ
+  hold_dir="$T/hold-$sh_kind"
+  mkdir -p "$hold_dir/run"
+  hold_fail() { : > "$hold_dir/go"; chmod 700 "$T/ro"; fail "$@"; }
+  /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$hold_dir/run" TMPPREFIX="$hold_dir/run/zsh" \
+    "${runner[@]}" "$probe" hold "$T" "$LANES_DIR" "$hold_dir/home" "$hold_dir/iso" "$hold_dir/go" > "$hold_dir/out" 2>&1 &
+  hold_pid=$!
+  n=0
+  while [[ ! -s "$hold_dir/iso" ]] && (( n < 300 )); do sleep 0.1; n=$(( n + 1 )); done
+  [[ -s "$hold_dir/iso" ]] || hold_fail "$sh_kind の hold プローブが印を書き出さない: $(cat "$hold_dir/out")"
+  hold_home="$(< "$hold_dir/home")"
+  hold_iso="$(< "$hold_dir/iso")"
+  [[ "$(< "$hold_home/${hold_iso%%:*}")" == "lanes-isolated:${hold_iso#*:}:$hold_pid" ]] \
+    || hold_fail "$sh_kind の証票に隔離の親（背景で起動した外側 pid=$hold_pid）の番号と印の値が書かれていない"
+  hold_run() {
+    /usr/bin/env -i HOME="$hold_home" _LANES_TEST_ISOLATED="$hold_iso" CUSTOM_CALLER_VAR="kept" \
+      PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp" TMPPREFIX="$T/ok-tmp/zsh" "${runner[@]}" "$probe" skipcheck "$T" "$LANES_DIR"
+  }
+  # 対照: 親が生きている間は、同じ印と HOME の呼び出しで隔離を省略する（＝証票の中身は合っている）
+  hold_alive="$(hold_run)" || hold_fail "$sh_kind で親が生きている間の skipcheck が失敗"
+  [[ "$hold_alive" == "kept" ]] || hold_fail "$sh_kind で親が生きている間に隔離を省略しない（対照が成り立たない）: $hold_alive"
+  kill -9 "$hold_pid" 2>/dev/null || true
+  wait "$hold_pid" 2>/dev/null || true
+  [[ -f "$hold_home/${hold_iso%%:*}" ]] || hold_fail "$sh_kind で kill -9 の後に証票が残っていない（場面を作れていない）"
+  hold_dead="$(hold_run)" || hold_fail "$sh_kind で親が落ちた後の skipcheck が失敗"
+  [[ "$hold_dead" == "dropped" ]] || hold_fail "$sh_kind で隔離の親が kill -9 で落ちた後の証票（中身は一致）で隔離を省略した: $hold_dead"
+  : > "$hold_dir/go"
 
   # 隔離済みの親テストから呼んだ子テストは再隔離せず、親が渡した変数と空の LANES_TEST_SOCKET_ROOT を保つ
   got_child="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" "${runner[@]}" "$probe" parent_child "$T" "$LANES_DIR")" \
@@ -348,18 +411,22 @@ for sh_kind in zsh bash; do
     || { chmod 700 "$T/ro"; fail "$sh_kind --keep-tools の直接実行隔離に失敗"; }
   [[ "$got_keep" == "claude codex||ESCALATE" ]] || { chmod 700 "$T/ro"; fail "$sh_kind --keep-tools が呼び出し元の LANES_TOOLS を引き継いでいない: $got_keep"; }
 
-  # ソケット逃がし先未指定時は lt.XXXXXX ではなく元の浅い一時領域（TMPDIR / LANES_SCRATCH の実パス）になる
-  sockdef_out="$(cd "$T/caller-cwd" && /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/run-root" "${runner[@]}" "$probe" sockdef "$T" "$LANES_DIR")" \
-    || { chmod 700 "$T/ro"; fail "$sh_kind の既定ソケット逃がし先確認に失敗"; }
-  [[ "${sockdef_out%%|*}" == "$T/run-root" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の既定ソケット逃がし先が元の浅い一時領域でない: $sockdef_out"; }
-
-  # パスに $ や " や空白を含むディレクトリでも位置引数渡しのため構文エラーや別変数展開を起こさない
-  tricky_dir="$T/dir-\$CASH-\"quote\" space"
-  mkdir -p "$tricky_dir"
-  tricky_out="$(cd "$tricky_dir" && /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/run-root" "${runner[@]}" "$probe" tricky_paths "$tricky_dir" "$LANES_DIR" 'arg-$CASH-"quote" end')" \
-    || { chmod 700 "$T/ro"; fail "$sh_kind で $ や \" を含むパスが壊れた"; }
+  # 生成・起動・一時領域のパスに $ や " や | や空白を含む場所: 共通部品とスタブの写しを置き、プローブもその中に生成して、そこから起動する
+  # （生成時にパスをシェルのコードへ埋め込むと、ここで構文が壊れる）
+  tricky_root="$T/dir-\$CASH-\"quote\"|pipe space-$sh_kind"
+  mkdir -p "$tricky_root/lanes/tests" "$tricky_root/run"
+  cp "$LANES_DIR/tests/_git-isolate.sh" "$tricky_root/lanes/tests/_git-isolate.sh"
+  cp -R "$LANES_DIR/tests/stubs" "$tricky_root/lanes/tests/stubs"
+  tricky_probe="$tricky_root/probe.sh"
+  make_probe_script "$sh_kind" "plain" "$tricky_probe"
+  tricky_out="$(cd "$tricky_root" && /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$tricky_root/run" "${runner[@]}" "$tricky_probe" tricky_paths "$tricky_root" "$tricky_root/lanes" 'arg-$CASH-"quote" end')" \
+    || { chmod 700 "$T/ro"; fail "$sh_kind で生成・起動・一時領域のパスの \$ や \" や | が壊れた"; }
   [[ "$tricky_out" == "tricky_ok" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の特殊文字パス確認が想定外: $tricky_out"; }
-  rm -rf -- "$tricky_dir"
+
+  # ソケット逃がし先未指定時は lt.XXXXXX ではなく元の浅い一時領域（TMPDIR / LANES_SCRATCH の実パス）になる。期待値は子へ渡して子の中で比べる
+  sockdef_out="$(cd "$T/caller-cwd" && /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$tricky_root/run" "${runner[@]}" "$tricky_probe" sockdef "$tricky_root" "$tricky_root/lanes" "$tricky_root/run")" \
+    || { chmod 700 "$T/ro"; fail "$sh_kind の既定ソケット逃がし先が元の浅い一時領域でない（| を含む場所）"; }
+  [[ "$sockdef_out" == "sockdef_ok" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の既定ソケット逃がし先確認が想定外: $sockdef_out"; }
 
   # 位置引数（空白・空文字・--keep-tools を含む）・作業場所・標準入力（/dev/null）・終了コード（空の 77 と 5 は削除、調査ログありの 77 は保持）
   arg_out="$(cd "$T/caller-cwd" && print -r -- 'unexpected-stdin' | /usr/bin/env -i "${dirty_caller_env[@]}" "${runner[@]}" "$probe" args "$T" "$LANES_DIR" "a b" "" "--keep-tools")" \
@@ -370,19 +437,22 @@ for sh_kind in zsh bash; do
   (( rc77 == 77 && rc5 == 5 )) || { chmod 700 "$T/ro"; fail "$sh_kind の終了コード伝達に失敗（rc77=$rc77 rc5=$rc5）"; }
   [[ -z "$(ls -A "$T/run-root")" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の空の 77 / 5 の後に一時フォルダが残った"; }
 
+  # 調査ログありの 77 は、| を含む一時領域で回し、診断ログの場所と一時 HOME を別々のファイルで受け取る
   rc77k=0
-  keep77_out="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" "${runner[@]}" "$probe" rc77keep "$T" "$LANES_DIR")" || rc77k=$?
-  diag77="${${keep77_out#DIAG=}%%|*}"
-  stamp77="${keep77_out##*|}"
-  (( rc77k == 77 )) && [[ -f "$diag77/reason.log" && ! -d "${stamp77%:*}" ]] \
+  (cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" TMPDIR="$tricky_root/run" "${runner[@]}" "$tricky_probe" rc77keep "$tricky_root" "$tricky_root/lanes" "$T/out77-diag" "$T/out77-home") || rc77k=$?
+  diag77="$(< "$T/out77-diag")"
+  home77="$(< "$T/out77-home")"
+  (( rc77k == 77 )) && [[ "$diag77" == "$tricky_root/run/"* && -f "$diag77/reason.log" && -n "$home77" && ! -d "$home77" ]] \
     || { chmod 700 "$T/ro"; fail "$sh_kind で終了コード 77 の調査ログが消えたか証票が残った（rc=$rc77k diag=$diag77）"; }
-  rm -rf -- "$T/run-root"/*
-  pass "$sh_kind: 似せ証票・書込不可 TMPPREFIX・特殊文字パスでも安全に隔離し、浅いソケット逃がし先と 77 調査ログを保つ"
+  rm -rf -- "$T/run-root"/*(N) "$tricky_root" "$T/out77-diag" "$T/out77-home"
+  pass "$sh_kind: 似せ証票・親が落ちた後の証票・書込不可 TMPPREFIX・特殊文字パスでも安全に隔離し、浅いソケット逃がし先と 77 調査ログを保つ"
 done
 
-# 75 バイト相当の浅い一時領域（上限 = base長 + 28）で test-scratch-cleanup.sh をソケット未指定で直接実行すると、
-# 元の浅い一時領域の下に p.XXXXX（base長 + 23 ≦ 上限）を作って PG 起動経路へ進み、上限超過時（77）は原因調査ログが消えずに残る
-mkdir -p "$T/pg-mock" "$T/sock-depth"
+# 75 バイト相当の浅い一時領域（上限 = base のバイト数 + 28）で test-scratch-cleanup.sh をソケット未指定で直接実行すると、
+# 元の浅い一時領域の下に p.XXXXX（base のバイト数 + 23 ≦ 上限）を作って PG 起動経路へ進み、上限超過時（77）は原因調査ログが消えずに残る。
+# 一時領域の名前に日本語を入れ、上限も test-scratch-cleanup.sh と同じ測り方（os.fsencode のバイト数）で求める（文字数だと上限が足りず 77 に落ちる）
+depth_base="$T/sock-深さ"
+mkdir -p "$T/pg-mock" "$depth_base"
 cat > "$T/pg-mock/initdb" <<'EOF_MOCK_INIT'
 #!/bin/zsh -f
 mkdir -p "$2"
@@ -397,8 +467,8 @@ exit 0
 EOF_MOCK_CTL
 chmod +x "$T/pg-mock/initdb" "$T/pg-mock/pg_ctl"
 # 75 バイトで上限 103 バイトと同じ余裕（+28 バイト）。lt.XXXXXX 経由（+33 バイト）だと超過して 77 に落ちる設定
-depth_base="$T/sock-depth"
-depth_limit=$(( ${#depth_base} + 28 ))
+depth_bytes="$(python3 -I -c 'import os, sys; print(len(os.fsencode(sys.argv[1])))' "$depth_base")"
+depth_limit=$(( depth_bytes + 28 ))
 rc_depth=0
 /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$depth_base/" TMPPREFIX="$depth_base/zsh" \
   LANES_TEST_PGBIN="$T/pg-mock" LANES_TEST_SOCKET_LIMIT="$depth_limit" \
@@ -420,7 +490,7 @@ kept_diag77="$(sed -n 's/^原因調査用ログを保持: //p' "$T/depth-77.log"
 (( rc_skip77 == 77 )) && [[ -n "$kept_diag77" && -f "$kept_diag77/pg-reason.log" ]] \
   || { cat "$T/depth-77.log" >&2; chmod 700 "$T/ro"; fail "直接実行の exit 77 で保持された原因調査用ログが親に消された（rc=$rc_skip77 diag=$kept_diag77）"; }
 rm -rf -- "$depth_base"
-pass "直接実行の test-scratch-cleanup.sh: 75 バイト相当の浅い逃がし先で PG 経路に届き、exit 77 の原因調査用ログも保持される"
+pass "直接実行の test-scratch-cleanup.sh: 75 バイト相当の浅い逃がし先（日本語の場所・バイト数で測る）で PG 経路に届き、exit 77 の原因調査用ログも保持される"
 
 # ---- 3. 一時ディレクトリを作れないときは子の本体へ到達せず非 0 で止まる。git 変数除去は一時ファイル不要 ----
 write_ro_child() {
@@ -519,6 +589,7 @@ fi
 [[ "$(/bin/bash -c 'printf "%s" "${LANES_CHECK_CMD-}"')" == "" ]] || exit 14
 [[ "$(/bin/zsh -c 'printf "%s" "${LANES_CHECK_CMD-}"')" == "" ]] || exit 15
 print -r -- "$LANES_TOOLS" >> "$out_dir/$log_name"
+print -r -- "$LANES_TEST_SOCKET_ROOT" >> "$out_dir/${log_name%.log}-sock.log"
 EOF_ST_BODY
   chmod +x "$dest"
 }
@@ -562,6 +633,32 @@ chmod 700 "$T/ro"
 want_profiles=$'claude codex gemini\nclaude codex\nclaude gemini\nclaude'
 [[ "$(< "$T/st-plain.log")" == "$want_profiles" ]] || fail "--keep-tools 無しのテストへ selftest --every-profile の LANES_TOOLS が届いていない: $(< "$T/st-plain.log")"
 [[ "$(< "$T/st-each.log")" == "$want_profiles" ]] || fail "--keep-tools 有りのテストへ selftest の LANES_TOOLS が届いていない: $(< "$T/st-each.log")"
+
+# selftest.sh 自身の TMPPREFIX と、ソケットの逃がし先の短いパス: 書込不可の TMPPREFIX から --every-profile 無し・逃がし先未指定・
+# TMPDIR が短いシンボリックリンク（実体は長い場所）で回す。構成ごとのプローブは <<< を使う構成判定を通って 4 回、構成に依らないプローブは 1 回だけ動き、
+# テストへ届くソケットの逃がし先はリンク側の短いパス（<リンク>/st.XXXXXX）のまま（selftest.sh が TMPPREFIX を切り替えないと構成ごとの
+# プローブが 1 回しか動かず、リンクを実体へ展開すると逃がし先が長くなって、どちらも赤）
+mkdir -p "$T/st-tmp-real-directory-with-a-much-longer-name-for-sockets"
+ln -s "$T/st-tmp-real-directory-with-a-much-longer-name-for-sockets" "$T/stl"
+rm -f -- "$T/st-plain.log" "$T/st-each.log" "$T/st-plain-sock.log" "$T/st-each-sock.log"
+chmod 500 "$T/ro"
+rc_st2=0
+(
+  cd "$T/caller-cwd" && /usr/bin/env -i \
+    HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/stl" TMPPREFIX="$T/ro/zsh" \
+    LANES_PRIVATE_DENYLIST="rel-deny.txt" LANES_LINT_STRICT="1" \
+    /bin/zsh -f "$mini/selftest.sh" --profile all \
+    --test lanes/tests/test-probe-plain.sh --test lanes/tests/test-probe-each.sh > "$T/st2.out" 2>&1
+) || rc_st2=$?
+chmod 700 "$T/ro"
+(( rc_st2 == 0 )) || { cat "$T/st2.out" >&2; fail "書込不可 TMPPREFIX・短いリンクの TMPDIR から --every-profile 無しで回した selftest.sh が失敗（rc=$rc_st2）"; }
+[[ "$(< "$T/st-each.log")" == "$want_profiles" ]] \
+  || fail "書込不可 TMPPREFIX から --every-profile 無しで回した selftest.sh で、構成ごとのテストが 4 構成とも動いていない（selftest.sh 自身の TMPPREFIX の疑い）: $(< "$T/st-each.log")"
+[[ "$(< "$T/st-plain.log")" == "claude codex gemini" ]] || fail "構成に依らないテストが最初の構成で 1 回だけ動いていない: $(< "$T/st-plain.log")"
+for sock_seen in "${(@f)$(< "$T/st-each-sock.log")}" "${(@f)$(< "$T/st-plain-sock.log")}"; do
+  [[ "$sock_seen" == "$T/stl/st."* && "${sock_seen#"$T/stl/st."}" != */* ]] \
+    || fail "selftest.sh の既定のソケット逃がし先が、短いリンク側の TMPDIR のままでない（実体の長いパスへ展開した疑い）: $sock_seen"
+done
 
 # 守りを外すと赤になる対照確認: 小型キットの写しの中で selftest.sh の lanes_test_exec_isolated 呼び出しを外すと、
 # スタブ不在の exit 2 ではなく、対象テストが実際に起動して PROBE_POLLUTED（rc=13）で exit 1 になることを照合する

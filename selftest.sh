@@ -175,9 +175,11 @@ if [[ -n "$tmp_base" && -d "$tmp_base" ]]; then
 fi
 # macOS の mktemp はひな形を渡さないと $TMPDIR を見ないことがあるので、$TMPDIR があれば明示する
 # パスは短くする（テストの一時 PostgreSQL の Unix ソケットのパスは 103 バイトまで。深いと PG の試験ができず赤になる）
+# 絶対パスにはするが、シンボリックリンクは展開しない（:a。:A だと短いリンク経由の TMPDIR が実体の長いパスになり、ソケットの逃がし先が深くなる。
+# 証票の照合は lanes_test_exec_isolated / lanes_test_conf_isolate の中で一時 HOME の実パスを使うので、ここで実パスにする必要は無い）
 # selftest 自身のヒアドキュメント・<<< も /tmp/zsh ではなくこの一時領域に置く（kit_state の前に TMPPREFIX を切り替える）
 if [[ -n "${TMPDIR:-}" && -d "$TMPDIR" ]]; then work="$(mktemp -d "${TMPDIR%/}/st.XXXXXX")"; else work="$(mktemp -d)"; fi
-work="${work:A}"
+work="${work:a}"
 TMPPREFIX="$work/zsh"
 red=0
 trap 'rm -f -- "$work"/*/h/.lanes-iso.*(N); if (( red )); then print -r -- "ログ: $work"; else rm -rf -- "$work"; fi' EXIT

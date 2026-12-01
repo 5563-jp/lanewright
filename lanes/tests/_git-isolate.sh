@@ -10,10 +10,10 @@
 # 使い方（テストの冒頭、set -euo pipefail / set -u の直後、LANES_DIR などの変数代入より前）:
 #   source "<このファイル>"; lanes_test_conf_isolate [--keep-tools] "$0" "$@"; lanes_test_git_isolate
 #     → lanes_test_conf_isolate [--keep-tools] "$0" "$@":
-#       現に動いている隔離環境の中（_LANES_TEST_ISOLATED の場所が現在の $HOME の実パスと一致し、その一時 HOME 内の証票ファイルの内容も一致）
-#       でなければ、一時領域の下に一時 HOME（.config・空の .gemini/antigravity-cli・証票ファイル付き）と一時 TMPDIR / TMPPREFIX / LANES_SCRATCH と
-#       偽 gh を作り、lanes_test_exec_isolated（env -i）で同じテスト自身を起動し直して同じ終了コードで終える（外から受け継いだ環境変数だけでは省略しない）。
-#       すでに隔離環境の中（selftest.sh や隔離済みの親テストからの実行）なら、引数検査だけ通して何もしない
+#       今も動いている隔離の親の下（下の lanes_test_isolation_alive が真）でなければ、一時領域の下に一時 HOME（.config・空の
+#       .gemini/antigravity-cli・証票ファイル付き）と一時 TMPDIR / TMPPREFIX / LANES_SCRATCH と偽 gh を作り、lanes_test_exec_isolated（env -i）で
+#       同じテスト自身を起動し直して同じ終了コードで終える（外から受け継いだ環境変数だけ・証票ファイルがあるだけ・親が落ちた後の残骸では省略しない）。
+#       今も動いている隔離の親の下（selftest.sh や隔離済みの親テストからの実行）なら、引数検査だけ通して何もしない
 #       （selftest.sh が渡した構成ごとの LANES_TOOLS や一時 LANES_CONF、親テストが渡した変数を消さない）。
 #     → lanes_test_git_isolate [<base_dir>]:
 #       リポの場所・設定を差し替える git の環境変数を一時ファイル無しで外し、GIT_CEILING_DIRECTORIES（git がリポを探して上へ上がらない境目）を
@@ -71,9 +71,16 @@ lanes_test_exec_isolated() (
   shift 6
   mkdir -p "$_lt_home/.gemini/antigravity-cli" "$_lt_home/.config" "$_lt_tmp" "$_lt_gh" || exit 1
   _lt_home_real="$(cd "$_lt_home" && pwd -P)" || exit 1
+  # 証票: 一時 HOME の直下に「lanes-isolated:<でたらめな値>:<隔離の親の番号>」。印（_LANES_TEST_ISOLATED）は「<証票の名前>:<でたらめな値>」。
+  # 親の番号はサブシェルの中の $$（bash・zsh とも呼び出したシェル自身 = 子の終了を待つ selftest.sh か直接実行の外側）。照合は lanes_test_isolation_alive
+  _lt_nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || exit 1
+  case "$_lt_nonce" in
+    ????????????????????????????????) case "$_lt_nonce" in *[!0-9a-f]*) exit 1 ;; esac ;;
+    *) exit 1 ;;
+  esac
   _lt_stamp="$(mktemp "$_lt_home_real/.lanes-iso.XXXXXX")" || exit 1
   _lt_tok="${_lt_stamp##*/}"
-  printf '%s\n' "lanes-isolated:$_lt_tok" > "$_lt_stamp" || { rm -f -- "$_lt_stamp"; exit 1; }
+  printf '%s\n' "lanes-isolated:$_lt_nonce:$$" > "$_lt_stamp" || { rm -f -- "$_lt_stamp"; exit 1; }
   if [ ! -x "$_lt_gh/gh" ]; then
     printf '%s\n' '#!/bin/sh' 'echo "selftest の偽 gh: 外部へは通信しない（未ログイン扱い）" >&2' 'exit 4' > "$_lt_gh/gh" || { rm -f -- "$_lt_stamp"; exit 1; }
     chmod +x "$_lt_gh/gh" || { rm -f -- "$_lt_stamp"; exit 1; }
@@ -101,7 +108,7 @@ lanes_test_exec_isolated() (
   fi
   _lt_stubs="$_LANES_TEST_ISOLATE_DIR/stubs"
   exec /usr/bin/env -i \
-    _LANES_TEST_ISOLATED="$_lt_home_real:$_lt_tok" \
+    _LANES_TEST_ISOLATED="$_lt_tok:$_lt_nonce" \
     HOME="$_lt_home_real" \
     PATH="$_lt_stubs:$_lt_gh:${PATH:-/usr/bin:/bin}" \
     LANG=en_US.UTF-8 \
@@ -119,6 +126,28 @@ lanes_test_exec_isolated() (
     "$@" < /dev/null
 )
 
+# 今も動いている隔離の親の下か（隔離を省略してよいか）を 1 か所で判定する。次の全部がそろうときだけ真。迷ったら偽（隔離する側）:
+#   1. 印 _LANES_TEST_ISOLATED が「<.lanes-iso. で始まる名前>:<値>」で、どちらも [A-Za-z0-9._-] だけ（/ や : を含まない）
+#   2. 現在の HOME の実パスの直下に、その名前の通常ファイル（シンボリックリンクではない）がある
+#   3. その 1 行目が「lanes-isolated:<印の値>:<番号>」と完全に一致し、番号は 0 始まりでない数字だけ（kill -0 0 はプロセスグループ宛てに成功するため）
+#   4. kill -0 <番号> が成功する（隔離の親が今いる。親が kill -9 などで落ちて証票だけ残った場合は省略しない。/bin/ps は使わない）
+lanes_test_isolation_alive() {
+  _lt_iso="${_LANES_TEST_ISOLATED:-}"
+  case "$_lt_iso" in .lanes-iso.?*:?*) ;; *) return 1 ;; esac
+  _lt_iso_tok="${_lt_iso%%:*}"
+  _lt_iso_val="${_lt_iso#*:}"
+  case "$_lt_iso_tok$_lt_iso_val" in *[!A-Za-z0-9._-]*) return 1 ;; esac
+  [ -n "${HOME:-}" ] && [ -d "$HOME" ] || return 1
+  _lt_cur_home="$(cd "$HOME" 2>/dev/null && pwd -P)" || return 1
+  _lt_stamp="$_lt_cur_home/$_lt_iso_tok"
+  [ -f "$_lt_stamp" ] && [ ! -L "$_lt_stamp" ] || return 1
+  IFS= read -r _lt_line < "$_lt_stamp" 2>/dev/null || return 1
+  _lt_pid="${_lt_line##*:}"
+  case "$_lt_pid" in ''|0*|*[!0-9]*) return 1 ;; esac
+  [ "$_lt_line" = "lanes-isolated:$_lt_iso_val:$_lt_pid" ] || return 1
+  kill -0 "$_lt_pid" 2>/dev/null
+}
+
 lanes_test_conf_isolate() {
   _lt_keep_tools=0
   while [ $# -gt 0 ]; do
@@ -133,28 +162,11 @@ lanes_test_conf_isolate() {
     echo "FAIL: lanes_test_conf_isolate: テストスクリプトのパス（\"\$0\" \"\$@\"）が必要: ${1:-（なし）}" >&2
     exit 2
   fi
-  _lt_iso="${_LANES_TEST_ISOLATED:-}"
-  case "$_lt_iso" in
-    /*:.lanes-iso.?*)
-      _lt_iso_home="${_lt_iso%:*}"
-      _lt_iso_tok="${_lt_iso##*:}"
-      case "$_lt_iso_tok" in
-        */*|*[!A-Za-z0-9._-]*) ;;
-        *)
-          if [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then
-            _lt_cur_home="$(cd "$HOME" 2>/dev/null && pwd -P)" || _lt_cur_home=""
-            _lt_stamp="$_lt_iso_home/$_lt_iso_tok"
-            if [ "$_lt_cur_home" = "$_lt_iso_home" ] && [ -f "$_lt_stamp" ] && [ ! -L "$_lt_stamp" ]; then
-              IFS= read -r _lt_line < "$_lt_stamp" 2>/dev/null || _lt_line=""
-              if [ "$_lt_line" = "lanes-isolated:$_lt_iso_tok" ]; then
-                unset _lt_keep_tools _lt_iso _lt_iso_home _lt_iso_tok _lt_cur_home _lt_stamp _lt_line
-                return 0
-              fi
-            fi
-          fi ;;
-      esac ;;
-  esac
-  unset _lt_iso _lt_iso_home _lt_iso_tok _lt_cur_home _lt_stamp _lt_line
+  if lanes_test_isolation_alive; then
+    unset _lt_keep_tools _lt_iso _lt_iso_tok _lt_iso_val _lt_cur_home _lt_stamp _lt_line _lt_pid
+    return 0
+  fi
+  unset _lt_iso _lt_iso_tok _lt_iso_val _lt_cur_home _lt_stamp _lt_line _lt_pid
   _lt_script="$1"; shift
   _lt_has_base=1
   if [ -n "${LANES_SCRATCH:-}" ]; then
