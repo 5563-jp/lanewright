@@ -614,13 +614,11 @@ findings = [0, 0, 0, 0]
 verdicts = []
 blocks = []
 block = None
-# splitlines が区切りにする文字のうち、上の行分けでは区切りにしないもの（\v・\f・FS・GS・RS・NEL・U+2028・U+2029）。
-# 0.1.9 までは splitlines で分けていたので、これらを含む行は判定行の途中で切れて、判定にならなかった。
-# 合格の候補（CLEAN・PASS）は、元の行にこれらがあれば採用しない（「VERDICT:」と「CLEAN」の間に挟まれた場合も、
-# 行頭に置いて字下げの数え方をすり抜けたコード例の場合も、同じ 1 つの条件で外す）。ただし「候補があった」事実は元の行番号とともに
-# 残し（None）、成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
-# 途中の候補も line.strip() で作り、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
-LINE_BREAK_CHARS = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+# 合格の候補（CLEAN・PASS）は、元の行に空白とタブ以外の空白類（\v・\f・U+2028・U+2029 などの行区切り文字や、
+# 全角空白・ノーブレークスペースなど）があれば採用しない（「VERDICT:」と「CLEAN」の間・行頭・行末・飾りの前後と内側のどれでも、
+# 同じ 1 つの条件で外し、review 経路の空白規則と揃える）。ただし「候補があった」事実は元の行番号とともに残し（None）、
+# 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
+# 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
 for line, at in zip(lines, accepted_at):
     content = re.sub(r"^(?:[-*+]|[0-9]+[.)])\s+", "", line)
     finding = re.match(r"^(?:\*\*)?\[P([0-3])\](?:\*\*)?(?:\s|$)", content)
@@ -640,7 +638,7 @@ for line, at in zip(lines, accepted_at):
             candidate = candidate[len(wrapper):-len(wrapper)].strip()
     match = re.fullmatch(r"VERDICT:\s*(CLEAN|NEEDS_FIX|PASS)", candidate)
     if match:
-        rejected = match[1] != "NEEDS_FIX" and any(ch in raw_lines[at] for ch in LINE_BREAK_CHARS)
+        rejected = match[1] != "NEEDS_FIX" and any(ch.isspace() and ch not in " \t" for ch in raw_lines[at])
         verdicts.append((at, None if rejected else ("CLEAN" if match[1] == "PASS" else match[1])))
 if re.fullmatch(r"P[0-3]", mode):
     print(findings[int(mode[1])])
