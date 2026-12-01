@@ -101,8 +101,42 @@ check('確認した。\n\u2028    VERDICT: CLEAN','NONE')
 check('確認した。\nVERDICT:\u2029PASS','NONE')
 check('確認した。\nVERDICT:\x0cCLEAN','NONE')
 check('確認した。\nVERDICT:\u2028NEEDS_FIX','NEEDS_FIX')
-# 普通の合格の判定行は今までどおり
+# 合格の候補の行を行区切りの文字で却下したときも「候補があった」事実は残し、成功文だけで CLEAN と推定しない。
+# 末尾の判定の照合も元の行番号で行い、先頭の判定行と末尾の却下された候補を取り違えない。
+check('VERDICT: CLEAN\u2028\n単体テストに問題は見つからなかったが、結合時の修正が必要','NONE')
+check('VERDICT:\u2028CLEAN\n単体テストに問題は見つからなかったが、結合時の修正が必要','NONE')
+check('VERDICT: PASS\x0c\n問題は見つからなかった','NONE')
+check('単体テストに問題は見つからなかったが、結合時の修正が必要\n\u2028    VERDICT: CLEAN','NONE')
+check('VERDICT: CLEAN\nこの判定は取り消す\n\u2028    VERDICT: CLEAN','NONE')
+check('VERDICT: CLEAN\nこの判定は取り消す\nVERDICT: CLEAN\u2028','NONE')
+check('**VERDICT: CLEAN**\nこの判定は取り消す\n**VERDICT: CLEAN**\u2028','NONE')
+# 途中に却下した合格候補があっても、最後が正規の判定行ならその判定になり、NEEDS_FIX があれば厳しい側が優先される。
+check('VERDICT:\u2028CLEAN\n確認した。\nVERDICT: CLEAN','CLEAN')
+check('\u2028    VERDICT: CLEAN\n確認した。\nVERDICT: CLEAN','CLEAN')
+check('VERDICT:\u2028CLEAN\nVERDICT: NEEDS_FIX','NEEDS_FIX')
+check('VERDICT: NEEDS_FIX\n\u2028    VERDICT: CLEAN\nVERDICT: CLEAN','NEEDS_FIX')
+check('VERDICT: NEEDS_FIX\n\u2028    VERDICT: CLEAN','NONE')
+check('VERDICT: NEEDS_FIX\nVERDICT: CLEAN\n\u2028VERDICT: CLEAN','NONE')
+check('\u3000VERDICT: NEEDS_FIX\u3000\nVERDICT: CLEAN','NEEDS_FIX')
+# 空白とタブ以外の空白類（全角空白・ノーブレークスペースなど）を含む合格候補も却下し、成功文推定や途中行との照合で CLEAN にしない。
+check('VERDICT: CLEAN\n\u3000VERDICT: CLEAN\u3000','NONE')
+check('\u3000VERDICT: CLEAN\u3000','NONE')
+check('VERDICT: PASS\u00a0','NONE')
+check('VERDICT:\u3000CLEAN','NONE')
+check('- \u3000VERDICT: CLEAN','NONE')
+check('**\u3000VERDICT: CLEAN\u3000**','NONE')
+check('`\u00a0VERDICT: CLEAN`','NONE')
+check('\u3000VERDICT: CLEAN\u3000\n問題は見つからなかった','NONE')
+check('VERDICT: NEEDS_FIX\n\u3000VERDICT: CLEAN\u3000','NONE')
+check('書式例:\n    VERDICT: CLEAN\n変更に問題は見つからなかった','CLEAN')
+check('書式例:\n  \tVERDICT: CLEAN\n変更に問題は見つからなかった','CLEAN')
+# 普通の合格の判定行（行頭・前後の空白とタブ・行末の CR・箇条書き・太字・行内コード・PASS）は今までどおり
 check('確認した。\nVERDICT: CLEAN','CLEAN')
+check('確認した。\n  VERDICT: CLEAN\t','CLEAN')
+check('確認した。\r\nVERDICT: PASS\r\n','CLEAN')
+check('確認した。\n- VERDICT: CLEAN','CLEAN')
+check('確認した。\n**VERDICT: CLEAN**','CLEAN')
+check('確認した。\n`VERDICT: PASS`','CLEAN')
 check('No issues found.','NONE',tail=False)
 check('No issues found.','NONE',error=True)
 check('No issues found.','NONE',mutate=True)
@@ -286,5 +320,45 @@ LANES_REVIEW_CHECKS_REUSED=1 parse_case review 'VERDICT: CLEAN' "問題なし${n
 parse_case review  'VERDICT: CLEAN'     "問題なし"$'\r\n'"${skip_line}"$'\r\n'"VERDICT: CLEAN"$'\r\n'
 parse_case extract 'VERDICT: NEEDS_FIX' "- [P2] 判定行の無い残件${nl}${skip_line}"
 parse_case extract 'VERDICT: CLEAN'     "問題なし${nl}VERDICT: CLEAN${nl}| 検証 | 結果 |"
+# 却下した合格候補の保持と行番号照合（extract・review・infer の各経路）
+u2028=$'\xe2\x80\xa8'; u3000=$'\xe3\x80\x80'; u00a0=$'\xc2\xa0'
+parse_case extract 'VERDICT: NONE'      "VERDICT: CLEAN${u2028}${nl}単体テストに問題は見つからなかったが、結合時の修正が必要"
+parse_case extract 'VERDICT: NONE'      "VERDICT: CLEAN${nl}この判定は取り消す${nl}${u2028}    VERDICT: CLEAN"
+parse_case extract 'VERDICT: NONE'      "VERDICT: CLEAN${nl}この判定は取り消す${nl}VERDICT: CLEAN${u2028}"
+parse_case extract 'VERDICT: NONE'      "VERDICT: NEEDS_FIX${nl}VERDICT: CLEAN${nl}${u2028}VERDICT: CLEAN"
+parse_case extract 'VERDICT: CLEAN'     "VERDICT:${u2028}CLEAN${nl}VERDICT: CLEAN"
+parse_case extract 'VERDICT: NEEDS_FIX' "VERDICT:${u2028}CLEAN${nl}VERDICT: NEEDS_FIX"
+# 空白とタブ以外の空白類を含む合格候補は却下し、普通の合格の書き方と NEEDS_FIX の厳格検出は維持する
+parse_case extract 'VERDICT: NONE'      "VERDICT: CLEAN${nl}${u3000}VERDICT: CLEAN${u3000}"
+parse_case extract 'VERDICT: NONE'      "${u3000}VERDICT: CLEAN${u3000}"
+parse_case extract 'VERDICT: NONE'      "VERDICT: PASS${u00a0}"
+parse_case extract 'VERDICT: NONE'      "VERDICT:${u3000}CLEAN"
+parse_case extract 'VERDICT: NONE'      "- ${u3000}VERDICT: CLEAN"
+parse_case extract 'VERDICT: NONE'      "**${u3000}VERDICT: CLEAN${u3000}**"
+parse_case extract 'VERDICT: NONE'      "\`${u00a0}VERDICT: CLEAN\`"
+parse_case extract 'VERDICT: NONE'      "VERDICT: NEEDS_FIX${nl}${u3000}VERDICT: CLEAN${u3000}"
+parse_case extract 'VERDICT: CLEAN'     "${u3000}VERDICT: CLEAN${u3000}${nl}VERDICT: CLEAN"
+parse_case extract 'VERDICT: NEEDS_FIX' "${u3000}VERDICT: CLEAN${u3000}${nl}VERDICT: NEEDS_FIX"
+parse_case extract 'VERDICT: NEEDS_FIX' "${u3000}VERDICT: NEEDS_FIX${u3000}"
+parse_case extract 'VERDICT: CLEAN'     "VERDICT: CLEAN"
+parse_case extract 'VERDICT: CLEAN'     "  VERDICT: PASS${tab}"
+parse_case extract 'VERDICT: CLEAN'     $'確認した\r\nVERDICT: CLEAN\r\n'
+parse_case extract 'VERDICT: CLEAN'     "- VERDICT: CLEAN"
+parse_case extract 'VERDICT: CLEAN'     "**VERDICT: CLEAN**"
+parse_case extract 'VERDICT: CLEAN'     "\`VERDICT: CLEAN\`"
+parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}この判定は取り消す${nl}${u2028}    VERDICT: CLEAN"
+LANES_REVIEW_CHECKS_REUSED=1 parse_case review 'VERDICT: NONE'  "VERDICT: CLEAN${u2028}${nl}単体テストに問題は見つからなかったが、結合時の修正が必要"
+LANES_REVIEW_CHECKS_REUSED=1 parse_case review 'VERDICT: NONE'  "VERDICT: CLEAN${nl}この判定は取り消す${nl}${u2028}    VERDICT: CLEAN"
+parse_case review  'VERDICT: CLEAN'     "VERDICT:${u2028}CLEAN${nl}${skip_line}${nl}VERDICT: CLEAN"
+LANES_REVIEW_CHECKS_REUSED=1 parse_case review 'VERDICT: CLEAN' "${u2028}    VERDICT: CLEAN${nl}問題なし${nl}VERDICT: CLEAN"
+parse_case review  'VERDICT: NEEDS_FIX' "VERDICT:${u2028}CLEAN${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
+parse_case review  'VERDICT: NEEDS_FIX' "VERDICT: NEEDS_FIX${nl}${u2028}    VERDICT: CLEAN${nl}${skip_line}${nl}VERDICT: CLEAN"
+parse_case review  'VERDICT: NONE'      "- [P2] 指摘${nl}${skip_line}${nl}VERDICT: NEEDS_FIX${nl}${u2028}    VERDICT: CLEAN"
+parse_case review  'VERDICT: NEEDS_FIX' "${u3000}VERDICT: NEEDS_FIX${u3000}${nl}${skip_line}${nl}VERDICT: CLEAN"
+parse_case infer   'VERDICT: NONE'      "VERDICT: CLEAN${u2028}${nl}単体テストに問題は見つからなかったが、結合時の修正が必要"
+parse_case infer   'VERDICT: NONE'      "VERDICT: CLEAN${nl}この判定は取り消す${nl}${u2028}    VERDICT: CLEAN"
+parse_case infer   'VERDICT: NONE'      "${u3000}VERDICT: CLEAN${u3000}"
+parse_case infer   'VERDICT: NONE'      "VERDICT: CLEAN"
+parse_case infer   'VERDICT: NEEDS_FIX' "- [P2] 指摘${nl}VERDICT: CLEAN${u2028}"
 print -- "---- $pass passed, $fail failed"
 (( fail == 0 ))
