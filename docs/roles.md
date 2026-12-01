@@ -64,11 +64,11 @@ zsh <kit>/lanes/run-review.sh <worktree> <prompt.md> [label] [--mode auto|full|d
 | 前回の有効な結果 | 今回の状態・条件 | 選ばれるモード（読む範囲） |
 |---|---|---|
 | なし（初回） | — | `full`（比較起点から `HEAD` までの全体） |
-| `CLEAN` | 同じ HEAD・同じ作業ツリーの指紋（`tree`）・再利用の条件（`rvd_context` が比べる全項目: 案件の指示・比較起点・`--mode` に渡した値・round 3 以降かの方針・モデルと effort・キットのスクリプトとテンプレートの中身（`lanes/` の `review-dedup.zsh`・`run-*-review.sh`・`_common.sh`・`codex-review-output.py`・`review-history-inspect.py`・`templates/claude-review-{full,delta}.md`・`templates/codex-review-focus.md`）・検証の設定（`LANES_CHECK_CMD`・`.lanes/check.sh`・`package.json` の typecheck / lint / test 系の `scripts`）・受け入れ済みの限界（`.lanes/accepted-limitations.md`）・必須検証の使い回しの有無と使った記録・レビュー役・読み取り専用の制限の設定・有効な作者の設定（`user.name` / `user.email`）・有効な `core.ignoreCase`）が一致・前後とも未保存変更なし・`--force` なし | **省略（`skip-same-head`）**（前回の `CLEAN` を使い、レビューを起動しない。`--force` 付きなら `full`） |
-| `CLEAN` | 前回の HEAD が今の HEAD の祖先で HEAD が進んだ・上の再利用の条件（`rvd_context`）が一致・前後とも未保存変更なし | `delta`（前回レビューした HEAD からの差分だけ） |
-| `CLEAN` | 上の条件が 1 つでも欠けたとき（再利用の条件の変更・前回の HEAD が祖先でない・同じ HEAD でも `tree` が変化または `--force` 付き・未保存変更・旧形式の記録） | `full` |
-| `NEEDS_FIX` | 前回の HEAD が今の HEAD の祖先で HEAD が進んだ・比較起点（`base`）が同じ・レビュー役が同じ（判別可）・前後とも未保存変更なし・`tree` と `base` を持つ記録・明示の `--mode full` でない（`rvd_fix_mode`。上の `rvd_context` は見ない） | `delta`（前回レビューした HEAD からの差分＋前回の未解決指摘を全件引き継ぐ。解消確認には差分の外も読むが、新しい指摘は今回の差分の行と直接影響する箇所に限る） |
-| `NEEDS_FIX` | 上の条件が 1 つでも欠けたとき（同じ HEAD のまま再実行・前回の HEAD が祖先でない・比較起点変更・レビュー役変更または不明・未保存変更・`tree` や `base` の無い旧形式の記録・明示の `--mode full`） | `full`（比較起点からの全体＋前回の未解決指摘を全件引き継ぐ） |
+| `CLEAN` | 同じ HEAD・同じ作業ツリーの指紋（`tree`）・再利用の条件（`rvd_context` が比べる全項目: 案件の指示・比較起点・`--mode` に渡した値・round 3 以降かの方針・モデルと effort・キットのスクリプトとテンプレートの中身（`lanes/` の `review-dedup.zsh`・`run-*-review.sh`・`_common.sh`・`codex-review-output.py`・`review-history-inspect.py`・`templates/claude-review-{full,delta}.md`・`templates/codex-review-focus.md`）・検証の設定（`LANES_CHECK_CMD`・`.lanes/check.sh`・`package.json` の typecheck / lint / test 系の `scripts`）・受け入れ済みの限界（`.lanes/accepted-limitations.md`）・必須検証の使い回しの有無と使った記録・レビュー役・読み取り専用の制限の設定・有効な作者の設定（`user.name` / `user.email`）・有効な `core.ignoreCase`（`true` / `false` と取得でき一致。未設定も `false`））が一致・前後とも未保存変更なし・`--force` なし | **省略（`skip-same-head`）**（前回の `CLEAN` を使い、レビューを起動しない。`--force` 付きなら `full`） |
+| `CLEAN` | 前回の HEAD が今の HEAD の祖先で HEAD が進んだ・上の再利用の条件（`rvd_context`）が一致（有効な `core.ignoreCase` が `true` / `false` と取得できることを含む）・前後とも未保存変更なし | `delta`（前回レビューした HEAD からの差分だけ） |
+| `CLEAN` | 上の条件が 1 つでも欠けたとき（再利用の条件の変更・有効な `core.ignoreCase` の取得不能・前回の HEAD が祖先でない・同じ HEAD でも `tree` が変化または `--force` 付き・未保存変更・旧形式の記録） | `full` |
+| `NEEDS_FIX` | 前回の HEAD が今の HEAD の祖先で HEAD が進んだ・比較起点（`base`）が同じ・レビュー役が同じ（判別可）・有効な `core.ignoreCase` が同じ（`true` / `false` と取得でき一致。未設定も `false`）・前後とも未保存変更なし・`tree` と `base` と `core.ignoreCase` を持つ記録・明示の `--mode full` でない（`rvd_fix_mode`。上の `rvd_context` のほかの項目は見ない） | `delta`（前回レビューした HEAD からの差分＋前回の未解決指摘を全件引き継ぐ。解消確認には差分の外も読むが、新しい指摘は今回の差分の行と直接影響する箇所に限る） |
+| `NEEDS_FIX` | 上の条件が 1 つでも欠けたとき（同じ HEAD のまま再実行・前回の HEAD が祖先でない・比較起点変更・レビュー役変更または不明・有効な `core.ignoreCase` の変更または取得不能・未保存変更・`tree` や `base` や `core.ignoreCase` の無い旧形式の記録・明示の `--mode full`） | `full`（比較起点からの全体＋前回の未解決指摘を全件引き継ぐ） |
 
 レビュー役（codex / claude / gemini）も再利用の条件に入るので、構成やレビュー役を変えたら前回の結果は使いません。
 前回が `NEEDS_FIX` でも、役を変えた回は前回の HEAD からの差分ではなく全体を見ます（新しい役は元の変更を見ていないため。前回の指摘は引き継ぎます）。
@@ -118,7 +118,7 @@ Gemini のレビュー（`run-gemini-review.sh`）は、Codex・Claude のレビ
   各 commit の変更パスと混入の点検（`lanes/review-history-inspect.py`）も同じく親が埋め込みます。見るのは変更パス（マージ commit はマージ自体で生じた変更）・変更後の大きさ・親フォルダの一覧（木）・その commit の時点の `.gitignore`・HEAD の木だけで、内容と作者は見ません（`.gitignore` の有無と種類は木で確かめ、大文字・小文字の扱いは対象リポの `core.ignoreCase` に合わせます。フォルダは名前の末尾の `/` を付けたまま問い合わせるので、HEAD で通常ファイルに置き換わった名前の本文も取得しません。秘密らしい名前はパスの最後の名前で判定します）。
   結果は、規則に反する混入（無視されるパスを新しく持ち込んだ）・要確認候補（名前・大きさで選んだもの、前から追跡している無視対象・秘密らしい名前のファイルの変更。`.gitignore` の例外で許可した名前は除く）・判定できなかったもの（部分 clone で `.gitignore` の中身を取得できない など。「該当なし」にしない）に分けて、件数と代表箇所を載せます。削除だけの変更は数えません。
   テンプレの履歴・作者の確認の項目（`git show --stat`・作者の確認）は、固定の文言のまま埋め込みと照合結果を参照する文に差し替えます（差し替えられなければ起動しません）。指示書の全文をコマンドの形で書き換えることはしません（案件固有の指示・前回の指摘本文はそのまま渡します）。
-  作者の設定（`user.name` / `user.email`）の指紋と、点検が合わせる `core.ignoreCase` の有効値は再利用の条件に入るので、設定を変えたら同じ HEAD でもレビューし直します（Codex・Claude のレビューも同じ）。
+  作者の設定（`user.name` / `user.email`）の指紋と、点検が合わせる `core.ignoreCase` の有効値（未設定も `false`）は再利用の条件に入り、`core.ignoreCase` は前回 `NEEDS_FIX` の修正回の比較にも入るので、設定を変えたら同じ HEAD でもレビューし直し、修正回でも全体を見直します（Codex・Claude のレビューも同じ）。
 - 親の補助処理（Python）は、起動時に作業ツリーの外から選んで固定した `python3` を `-I` で動かします（`PATH` の絶対パスのフォルダを前から見て、フォルダか `python3` の実パスが作業ツリーの中にあるものは飛ばします。`chk-run.sh` も同じ決め方）。
   固定するのは実体です: 候補を、作業ツリーの外のフォルダだけの `PATH`・`cd /`・`PYENV_VERSION` / `PYENV_DIR` なしで一度呼んで `sys.executable` の実パスを得て、作業ツリーの外の実行ファイルであることを確かめてから固定します（pyenv の shim のように、呼ばれるたびに元の `PATH` から作業ツリーの中の `.venv/bin/python3` を選び直すプログラムを固定しません）。
   入口（`run-review.sh`・`run-impl.sh`）から起動したときは、入口が作業ツリーを知った時点で 1 回だけ決めた `python3` を、振り分け先・起動前点検（`lanes-doctor.sh`。ログイン状態の解析を含む）・`chk-run.sh --query` へ渡します。

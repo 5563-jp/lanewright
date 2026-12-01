@@ -44,17 +44,18 @@ scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "$scratch_base" && -d "$scratch_base" ]] || { print -u2 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }
 T="$(mktemp -d "${scratch_base%/}/test-reuse-launch.XXXXXX")"; T="${T:A}"
 trap 'st=$?; (( st != 0 )) || rm -rf -- "$T"' EXIT
-H="$T/home"; mkdir -p "$H"
+H="$T/home"; mkdir -p "$H" "$H/.config"
 STUBS="$LANES_DIR/tests/stubs"
-# 呼び出し元の設定を持ち込まない（LANES_ で始まる変数・CLI のパス・モデル指定・chk-run の記録の場所・git の通信の制限を外す）
-for v in ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CHK_*]} CLAUDE_BIN CODEX_BIN GEMINI_BIN CLAUDE_MODEL CODEX_MODEL GEMINI_MODEL \
+# 呼び出し元の設定を持ち込まない（LANES_ で始まる変数・git の追跡出力・CLI のパス・モデル指定・chk-run の記録の場所・git の通信の制限を外す）
+for v in ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CHK_*]} ${(k)parameters[(I)GIT_TRACE*]} ${(k)parameters[(I)GIT_DEBUG*]} GIT_CURL_VERBOSE \
+    CLAUDE_BIN CODEX_BIN GEMINI_BIN CLAUDE_MODEL CODEX_MODEL GEMINI_MODEL \
     CLAUDE_EFFORT CODEX_EFFORT GEMINI_EFFORT CLAUDE_IMPL_PERMISSION_MODE CLAUDE_IMPL_ALLOWED_TOOLS CODEX_IMPL_SANDBOX CODEX_REVIEW_SANDBOX \
     XDG_CONFIG_HOME XDG_STATE_HOME; do
   unset "$v" 2>/dev/null || true
 done
 LANES_DIR="${0:A:h:h}"
 export HOME="$H" PATH="$STUBS:$PATH" LANES_CONF="$T/no-such.conf" LANES_NOTIFY=0
-export LANES_SCRATCH_ROOT="$T/scratch" TMPDIR="$T/" LANES_SCRATCH="$T" XDG_STATE_HOME="$T/state"
+export LANES_SCRATCH_ROOT="$T/scratch" TMPDIR="$T/" LANES_SCRATCH="$T" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$T/state"
 export CLAUDE_BIN="$STUBS/claude" CODEX_BIN="$STUBS/codex"
 # 確認済みの記録は一時領域のものだけを見る（本物の記録を読まない・書かない）。確認コマンドは何もしない成功
 export CHK_CACHE="$T/chk-cache/passed.tsv" LANES_CHECK_CMD=/usr/bin/true
@@ -124,6 +125,8 @@ for tools in "claude codex" "claude"; do
   launch "$wt" launch.log run-review.sh "rev-$kind-r1" --base origin/develop --round 1
   [[ -s "$wt/logs/launch.log" ]] || fail "[$kind] 起動ログが worktree の logs/ に無い（用意が誤り）"
   reused "$wt" "rev-$kind-r1" "[$kind] chk-run.sh の直後の本物の起動"
+  python3 -IB -c 'import json, pathlib, sys; assert json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")).get("last_ignore_case") in ("true", "false")' "$wt/logs/.rev-$kind.review-state" \
+    || fail "[$kind] 初回レビューの記録に有効な last_ignore_case（true / false）が残っていない"
   pass "[$kind] chk-run.sh の直後に detach-run.sh 経由で起動したレビューが、親の記録を使い回す（node_modules・dist あり）"
   if (( core_only )); then print -r -- "合格 $count 件（--core）"; exit 0; fi
 
@@ -148,6 +151,47 @@ for tools in "claude codex" "claude"; do
   launch "$wt" launch.log run-review.sh "rev-$kind-r3" --base origin/develop --round 2 --force
   reused "$wt" "rev-$kind-r3" "[$kind] dry-run の後の本物の起動"
   pass "[$kind] dry-run の後に本物を起動しても、dry-run の表示（使い回し: yes）と証跡が同じ"
+
+  # core.ignoreCase の未設定と明示した false で同じ再利用の値になり（同じ HEAD は省略・chk-run の記録も使い回す）、
+  # 前回 NEEDS_FIX の後に core.ignoreCase を変えた修正回では chk-run の記録を使い回しつつ full に戻す
+  # （システム設定に core.ignoreCase=true 等がある端末でも同じ条件になるよう、準備・記録・起動の全体に同じ隔離をかける）
+  print -r -- $'[core]\n\tignoreCase = true' > "$T/ic-sys-$kind.gitconfig"
+  : > "$T/ic-global-$kind.gitconfig"
+  export GIT_CONFIG_SYSTEM="$T/ic-sys-$kind.gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/ic-global-$kind.gitconfig"
+  mkrepo "wt-ic-$kind"; wt_ic="$REPLY"
+  git -C "$wt_ic" config --unset core.ignorecase 2>/dev/null || true
+  chk "$wt_ic"
+  launch "$wt_ic" launch.log run-review.sh "rev-ic-$kind-r1" --base origin/develop --round 1
+  reused "$wt_ic" "rev-ic-$kind-r1" "[$kind] core.ignoreCase 未設定の初回"
+  git -C "$wt_ic" config core.ignoreCase false
+  [[ "$(query "$wt_ic")" == reuse=yes* ]] || fail "[$kind] core.ignoreCase=false 明示後に chk-run の問い合わせが合わない"
+  launch "$wt_ic" launch.log run-review.sh "rev-ic-$kind-r2" --base origin/develop --round 2
+  grep -q 'skip-same-head' "$wt_ic/logs/rev-ic-$kind-r2.done" \
+    || { cat "$wt_ic/logs/rev-ic-$kind-r2.done" >&2; fail "[$kind] 未設定に false を明示しただけなのに同じ HEAD を省略しない"; }
+  if [[ "$kind" == codex ]]; then
+    export STUB_CODEX_REVIEW='- [P2] src/b.ts:1 要修正'
+  else
+    export STUB_CLAUDE_RESULT=$'- [P2] src/b.ts:1 要修正\n\nVERDICT: NEEDS_FIX'
+  fi
+  chk "$wt_ic"
+  launch "$wt_ic" launch.log run-review.sh "rev-icfix-$kind-r1" --base origin/develop --round 1
+  unset STUB_CODEX_REVIEW STUB_CLAUDE_RESULT
+  grep -qx 'VERDICT: NEEDS_FIX' "$wt_ic/logs/rev-icfix-$kind-r1.done" || fail "[$kind] NEEDS_FIX の用意が誤り"
+  print -r -- 'export const c = 3' > "$wt_ic/src/c.ts"; git -C "$wt_ic" add -A
+  git -C "$wt_ic" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'fix: c を足す'
+  git -C "$wt_ic" config core.ignoreCase true
+  if [[ "$kind" == codex ]]; then
+    export STUB_CODEX_REVIEW=$'全件解消を確認\nRESOLVED_PREVIOUS_FINDINGS: YES\nNo issues found.'
+  else
+    export STUB_CLAUDE_RESULT=$'全件解消を確認\nRESOLVED_PREVIOUS_FINDINGS: YES\n\nVERDICT: CLEAN'
+  fi
+  chk "$wt_ic"
+  launch "$wt_ic" launch.log run-review.sh "rev-icfix-$kind-r2" --base origin/develop --round 2
+  unset STUB_CODEX_REVIEW STUB_CLAUDE_RESULT GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+  reused "$wt_ic" "rev-icfix-$kind-r2" "[$kind] core.ignoreCase 変更後の修正回"
+  grep -q '^- モード: full /' "$wt_ic/logs/rev-icfix-$kind-r2.evidence.md" \
+    || { grep 'モード' "$wt_ic/logs/rev-icfix-$kind-r2.evidence.md" >&2 || true; fail "[$kind] core.ignoreCase 変更後の修正回が full になっていない"; }
+  pass "[$kind] core.ignoreCase 未設定→明示 false は同じ HEAD を省略し、NEEDS_FIX 後に変更した修正回は chk-run を使い回しつつ full に戻す"
 done
 
 # ---- 2. 実装レーン（Claude・Codex）が logs/ に記録を残した後でも使い回す ----
@@ -545,6 +589,10 @@ pass "detach-run.sh は、呼び出し元の環境変数をそのまま子へ渡
 # （LANES_CHK_ENV_LOADED・lanes.env が export する設定キー・LANES_CHECK_PORT・LANES_CHECK_OUTDIR も持ち込まれ、作業場所は worktree）
 out="$(zsh -f "$SELF" --core 2>&1)" || { print -u2 -r -- "$out"; fail "そのまま回した --core が赤"; }
 [[ "$out" == *'合格 1 件（--core）'* ]] || { print -u2 -r -- "$out"; fail "そのまま回した --core が、確認を 1 件通していない（用意が誤り）"; }
+mkdir -p "$T/host-xdg/git"; print -r -- '*.ts' > "$T/host-xdg/git/ignore"
+out="$(XDG_CONFIG_HOME="$T/host-xdg" GIT_TRACE=1 GIT_TRACE2_EVENT=2 zsh -f "$SELF" --core 2>&1)" \
+  || { print -u2 -r -- "$out"; fail "XDG の git/ignore や GIT_TRACE* がある環境から回した --core が赤"; }
+[[ "$out" == *'合格 1 件（--core）'* ]] || { print -u2 -r -- "$out"; fail "XDG / GIT_TRACE* 付きの --core が、確認を 1 件通していない"; }
 mkrepo wt-outer; wt="$REPLY"
 rc=0; out="$(LANES_CHECK_CMD="zsh -f ${(qq)SELF} --core" bash "$LANES_DIR/chk-run.sh" "$wt" 49996 "$T/chk-out-outer" 2>&1)" || rc=$?
 [[ "$rc" == 0 && "$out" == *'check=0（LANES_CHECK_CMD）'* ]] \
