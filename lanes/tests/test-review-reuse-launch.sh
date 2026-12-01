@@ -22,7 +22,8 @@
 #      detach-run.sh は、起動ログが FIFO・ハードリンク・symlink なら、その先へ書かずに起動を断る）
 #   9. python3 の入口が環境変数を書き換える Mac（Xcode の /usr/bin/python3・pyenv の shims など）でも使い回す。
 #      detach-run.sh は、呼び出し元の環境変数をそのまま子へ渡す（入口が足した・書き換えた分を渡さない）。
-#      同じ確認を、そのまま回しても chk-run.sh の確認コマンドの中から回しても、結果は同じ（回す場所で緑と赤が変わらない）。
+#      同じ確認を、そのまま回しても、入口を一度通った後の環境で chk-run.sh の確認コマンドの中から回しても、結果は同じ
+#      （回す場所で緑と赤が変わらない）。
 #      PATH の先頭に置く偽の入口を通るのは、ランチャと chk-run.sh（detach-run.sh は PATH の python3 を使わない。
 #      detach-run.sh 自身の入口が環境変数を書き換える形は、test-detach-run-helper.sh の 5 が見る）
 # 使い方: test-review-reuse-launch.sh [--core]
@@ -544,14 +545,19 @@ cmp -s "$T/env-direct.txt" "$T/env-detached.txt" \
   || { diff "$T/env-direct.txt" "$T/env-detached.txt" >&2 || true; fail "detach-run.sh 経由で起動したコマンドの環境変数が、直に起動したときと違う（python3 の入口が書き換えた分が子に渡っている・呼び出し元の変数が落ちた・値が変わった）"; }
 pass "detach-run.sh は、呼び出し元の環境変数をそのまま子へ渡す（python3 の入口が足した・書き換えた分を渡さない。k・log という名前や空の値・改行を含む値も、直に起動したときと同じ）"
 
-# 同じ確認（--core = 1 の最初の確認だけ）を、そのまま回しても、chk-run.sh の確認コマンドの中から回しても、同じ結果（緑）になる。
-# chk-run.sh は確認コマンドを python3 の監督役の下で起動するので、確認コマンドの中は「入口を一度通った後」の環境になる
-# （LANES_CHK_ENV_LOADED・lanes.env が export する設定キー・LANES_CHECK_PORT・LANES_CHECK_OUTDIR も持ち込まれ、作業場所は worktree）
+# 同じ確認（--core = 1 の最初の確認だけ）を、そのまま回しても、python3 の入口を一度通った後の環境で chk-run.sh の確認コマンドの中から
+# 回しても、同じ結果（緑）になる。確認コマンドの中には LANES_CHK_ENV_LOADED・lanes.env が export する設定キー・LANES_CHECK_PORT・
+# LANES_CHECK_OUTDIR も持ち込まれ、作業場所は worktree になる。
+# chk-run.sh は監督役の Python を実体の絶対パスに固定して起動する（入口を通らない）ので、確認コマンドの先頭に PATH の python3（偽の入口）を
+# 明示して挟み、そこから --core に入る（入口が足した FAKE_PY_GROW・FAKE_PY_DIR を持った環境で始まる）。
+# どちらの --core も、このテストが意図して回す子なので、隔離し直さず（HOME は証票のある一時 HOME のまま）この環境を保つ。
+# 届いたことを、--core が始まったときの FAKE_PY_* で確かめる（隔離し直すと env -i で消えて赤になる）
 out="$(zsh -f "$SELF" --core 2>&1)" || { print -u2 -r -- "$out"; fail "そのまま回した --core が赤"; }
 [[ "$out" == *'合格 1 件（--core）'* ]] || { print -u2 -r -- "$out"; fail "そのまま回した --core が、確認を 1 件通していない（用意が誤り）"; }
 grep -qx 'core-pyshim: grow= dir=' <<< "$out" || { print -u2 -r -- "$out"; fail "そのまま回した --core の開始時環境が想定外"; }
 mkrepo wt-outer; wt="$REPLY"
-rc=0; out="$(LANES_CHECK_CMD="zsh -f ${(qq)SELF} --core" bash "$LANES_DIR/chk-run.sh" "$wt" 49996 "$T/chk-out-outer" 2>&1)" || rc=$?
+py_exec='import os, sys; os.execvp(sys.argv[1], sys.argv[1:])'
+rc=0; out="$(LANES_CHECK_CMD="python3 -I -c ${(qq)py_exec} zsh -f ${(qq)SELF} --core" bash "$LANES_DIR/chk-run.sh" "$wt" 49996 "$T/chk-out-outer" 2>&1)" || rc=$?
 [[ "$rc" == 0 && "$out" == *'check=0（LANES_CHECK_CMD）'* ]] \
   || { print -u2 -r -- "$out"; tail -5 "$T/chk-out-outer/check.log" >&2 2>/dev/null || true; fail "chk-run.sh の確認コマンドの中から回した --core が赤（回す場所で結果が変わる。rc=$rc）"; }
 grep -qx '合格 1 件（--core）' "$T/chk-out-outer/check.log" || fail "chk-run.sh の中から回した --core が、確認を 1 件通していない（用意が誤り）"
