@@ -90,7 +90,7 @@ zsh <kit>/lanes/detach-run.sh <launch.log> zsh <kit>/lanes/run-review.sh <worktr
 
 - **VERDICT（合否判定と round 3 以降の後回し・全構成共通）**:
   - 独立行の `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` で判定する。出力の未完了・途切れは指摘数より優先して `VERDICT: NONE`（`EXIT:3`）。レビュアーや QA が作業ツリーを書き換えた場合は `VERDICT: NEEDS_FIX`（`EXIT:4`）。
-  - label には round 番号を末尾 `-r<N>` で入れる（`rev-<票>-r<N>`。`--round N` でも可）。round 2 までは P0〜P2 があれば明示 `CLEAN` より `NEEDS_FIX` を優先する。round 3 以降は P0/P1 のみ停止とし、P2/P3 は必須検証の成功確認がある場合に `logs/<series>.followups.md` に保存して `VERDICT: CLEAN`（`GATE: MERGE_WITH_FOLLOWUP`）で通す。残件は後回し票に起票して別レーンで直す。
+  - label には round 番号を末尾 `-r<N>` で入れる（`rev-<票>-r<N>`。`--round N` でも可）。round 2 までは P0〜P2 があれば明示 `CLEAN` より `NEEDS_FIX` を優先する。round 3 以降は P0/P1 のみ停止とし、P2/P3 は `logs/<series>.followups.md` に保存したうえで、必須検証の成功確認があるときだけ `VERDICT: CLEAN`（`GATE: MERGE_WITH_FOLLOWUP`）で通す。残件は後回し票に起票して別レーンで直す。
   - 前回 `NEEDS_FIX` の未解決指摘がある再レビューは、モード（`delta` / `full`）によらず、全件解消を示す独立行 `RESOLVED_PREVIOUS_FINDINGS: YES` が出るまで `CLEAN` にしない（round 3 以降で前回の指摘も P2/P3 だけかつ必須検証成功のときを除く）。
 - **レビューのモード（何を読むか・全構成共通。仕組みは `<kit>/lanes/review-dedup.zsh` の 1 つ）**:
   - `--mode auto`（既定）で `full` / `delta` / 省略（`skip-same-head`）を自動で選ぶ。初回は `full`、2 回目以降は前回 `CLEAN`・`NEEDS_FIX` のどちらも原則として前回レビューした HEAD からの `delta`（前回 `NEEDS_FIX` の未解決指摘は常に全件引き継ぐ）、前回 `CLEAN` で同一 HEAD・条件一致・未保存変更なしなら省略（`skip-same-head`。やり直すときだけ `--force`）。

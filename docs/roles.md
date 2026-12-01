@@ -64,11 +64,11 @@ zsh <kit>/lanes/run-review.sh <worktree> <prompt.md> [label] [--mode auto|full|d
 | 前回の有効な結果 | 今回の状態・条件 | 選ばれるモード（読む範囲） |
 |---|---|---|
 | なし（初回） | — | `full`（比較起点から `HEAD` までの全体） |
-| `CLEAN` | 同じ HEAD・同じ作業ツリーの指紋（`tree`）・再利用の条件（指示・比較起点・round 3 以降かの方針・設定・検証設定・必須検証の使い回し記録・レビュー役・制限設定・作者設定・`core.ignoreCase`）が一致・前後とも未保存変更なし・`--force` なし | **省略（`skip-same-head`）**（前回の `CLEAN` を使い、レビューを起動しない。`--force` 付きなら `full`） |
-| `CLEAN` | 前回の HEAD が今の HEAD の祖先で HEAD が進んだ・再利用の条件が一致・前後とも未保存変更なし | `delta`（前回レビューした HEAD からの差分だけ） |
-| `CLEAN` | 上の条件が 1 つでも欠けたとき（条件変更・前回の HEAD が祖先でない・同じ HEAD でも `tree` が変化・未保存変更・旧形式の記録） | `full` |
-| `NEEDS_FIX` | 前回の HEAD が今の HEAD の祖先で HEAD が進んだ・比較起点（`base`）が同じ・レビュー役が同じ・前後とも未保存変更なし・`tree` と `base` を持つ記録 | `delta`（前回レビューした HEAD からの差分＋前回の未解決指摘を全件引き継ぐ。解消確認には差分の外も読むが、新しい指摘は今回の差分の行と直接影響する箇所に限る） |
-| `NEEDS_FIX` | 同じ HEAD のまま再実行・前回の HEAD が祖先でない・比較起点変更・レビュー役変更または不明・未保存変更・旧形式の記録・明示の `--mode full` | `full`（比較起点からの全体＋前回の未解決指摘を全件引き継ぐ） |
+| `CLEAN` | 同じ HEAD・同じ作業ツリーの指紋（`tree`）・再利用の条件（`rvd_context` が比べる全項目: 案件の指示・比較起点・`--mode` に渡した値・round 3 以降かの方針・モデルと effort・キットのスクリプトとテンプレートの中身（`lanes/` の `review-dedup.zsh`・`run-*-review.sh`・`_common.sh`・`codex-review-output.py`・`review-history-inspect.py`・`templates/claude-review-{full,delta}.md`・`templates/codex-review-focus.md`）・検証の設定（`LANES_CHECK_CMD`・`.lanes/check.sh`・`package.json` の typecheck / lint / test 系の `scripts`）・受け入れ済みの限界（`.lanes/accepted-limitations.md`）・必須検証の使い回しの有無と使った記録・レビュー役・読み取り専用の制限の設定・有効な作者の設定（`user.name` / `user.email`）・有効な `core.ignoreCase`）が一致・前後とも未保存変更なし・`--force` なし | **省略（`skip-same-head`）**（前回の `CLEAN` を使い、レビューを起動しない。`--force` 付きなら `full`） |
+| `CLEAN` | 前回の HEAD が今の HEAD の祖先で HEAD が進んだ・上の再利用の条件（`rvd_context`）が一致・前後とも未保存変更なし | `delta`（前回レビューした HEAD からの差分だけ） |
+| `CLEAN` | 上の条件が 1 つでも欠けたとき（再利用の条件の変更・前回の HEAD が祖先でない・同じ HEAD でも `tree` が変化または `--force` 付き・未保存変更・旧形式の記録） | `full` |
+| `NEEDS_FIX` | 前回の HEAD が今の HEAD の祖先で HEAD が進んだ・比較起点（`base`）が同じ・レビュー役が同じ（判別可）・前後とも未保存変更なし・`tree` と `base` を持つ記録・明示の `--mode full` でない（`rvd_fix_mode`。上の `rvd_context` は見ない） | `delta`（前回レビューした HEAD からの差分＋前回の未解決指摘を全件引き継ぐ。解消確認には差分の外も読むが、新しい指摘は今回の差分の行と直接影響する箇所に限る） |
+| `NEEDS_FIX` | 上の条件が 1 つでも欠けたとき（同じ HEAD のまま再実行・前回の HEAD が祖先でない・比較起点変更・レビュー役変更または不明・未保存変更・`tree` や `base` の無い旧形式の記録・明示の `--mode full`） | `full`（比較起点からの全体＋前回の未解決指摘を全件引き継ぐ） |
 
 レビュー役（codex / claude / gemini）も再利用の条件に入るので、構成やレビュー役を変えたら前回の結果は使いません。
 前回が `NEEDS_FIX` でも、役を変えた回は前回の HEAD からの差分ではなく全体を見ます（新しい役は元の変更を見ていないため。前回の指摘は引き継ぎます）。

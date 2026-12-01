@@ -32,7 +32,7 @@ description: >-
 
 - 明示判定は独立行の `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` のときだけ採用される（コードフェンス・引用・表・番号付き・見出しの中は無効）。
 - 出力の未完了・途切れ・「実施できませんでした」等の未実施文言は、指摘数より優先して `VERDICT: NONE`（`EXIT:3`、失敗）になる。
-- P0/P1/P2（P2 は中程度の指摘）が 1 件でもあれば、round 2 までは明示 `CLEAN` 行があっても `NEEDS_FIX` が優先される。Claude レビューも Codex レビューも同じ共通の判定を使う。round 3 以降（label 末尾 `-r<N>` または `--round N` で判定。渡し忘れると効かない）だけは、必須検証の成功確認がある場合に限り P2/P3 を後回し票に保存して `CLEAN` で通す（下の「重大度ごとのルール」）。
+- P0/P1/P2（P2 は中程度の指摘）が 1 件でもあれば、round 2 までは明示 `CLEAN` 行があっても `NEEDS_FIX` が優先される。Claude レビューも Codex レビューも同じ共通の判定を使う。round 3 以降（label 末尾 `-r<N>` または `--round N` で判定。渡し忘れると効かない）だけは、P2/P3 を後回し票に保存したうえで、必須検証の成功確認があるときだけ `CLEAN` で通す（下の「重大度ごとのルール」）。
 - 前回 `NEEDS_FIX` の未解決指摘がある再レビューでは、モード（`delta` / `full`）によらず、全件解消を示す独立行 `RESOLVED_PREVIOUS_FINDINGS: YES` が出るまで `CLEAN` にならない（round 3 以降で前回の指摘も P2/P3 だけかつ必須検証成功なら、前回本文も後回し票に保存して通す）。
 - レビュアーが作業ツリーを書き換えた場合は `VERDICT: NEEDS_FIX`（`EXIT:4`）になる。
 
@@ -45,8 +45,8 @@ description: >-
    - 修正プロンプトには「指摘ごとに守りを足すのではなく、根の原因を減らす（範囲を絞る・既存の仕組みに乗せる・安全な側に倒す 1 か所の判定にまとめる）」も入れる。
    - **P0/P1 が減らないときは止める**: 今回の P0+P1 が 1 件以上あり、その件数が 2 回続けて前の回より減らない（例: 5 → 5 → 8）なら、次の修正レーンを起動しない。指摘の多くが前回の直しで足したコードに出ているか・起きにくい場面に偏っていないかを本文で確かめ、作りを単純にする案（範囲を絞る・既存の仕組みに乗せる・迷ったら安全な側に倒す）を付けて人に返す。系列（label）を変えて数え直さない。
 2. **P2 / P3（中 / 軽微）**:
-   - **round 1・2**: 指摘を横展開してまとめて修正し（Claude、または基準を満たせば Gemini の修正レーン `<label>-fix1`）、レビューを 1 回回す。ランチャは前回レビューした HEAD からの `delta` で、前回の未解決指摘を引き継ぐ（全件解消を示す独立行 `RESOLVED_PREVIOUS_FINDINGS: YES` が出るまで `CLEAN` にならない。Codex・Claude のレビューとも）。
-   - **round 3 以降（どの構成でも）**: P2/P3 では止めない。ランチャが全指摘を `logs/<series>.followups.md` に保存した上で `VERDICT: CLEAN`（証跡に `GATE: MERGE_WITH_FOLLOWUP`）にする。残件は課題管理ツールの後回し票として起票し、PR・マージへ進む。round 3 以降でも P0/P1 が残る場合（`STOP_P0P1`）だけ止めて報告する。
+   - **round 1・2**: 指摘を横展開してまとめて修正し（Claude、または基準を満たせば Gemini の修正レーン `<label>-fix1`）、レビューを 1 回回す。ランチャは前回レビューした HEAD からの `delta` で見る。前回が `NEEDS_FIX`（P2 があった）なら未解決指摘も引き継ぐ（全件解消を示す独立行 `RESOLVED_PREVIOUS_FINDINGS: YES` が出るまで `CLEAN` にならない。Codex・Claude のレビューとも）。
+   - **round 3 以降（どの構成でも）**: P2/P3 では止めない。ランチャが P2/P3 の指摘を `logs/<series>.followups.md` に保存したうえで、必須検証の成功確認があるときだけ `VERDICT: CLEAN`（証跡に `GATE: MERGE_WITH_FOLLOWUP`）で通す。残件は課題管理ツールの後回し票として起票し、PR・マージへ進む。round 3 以降でも P0/P1 が残る場合（`STOP_P0P1`）は止めて報告する。
 3. **周回の上限（どの構成でも）**: round が `LANES_REVIEW_MAX_ROUNDS`（既定 5）を超えて `CLEAN` にならなければ `GATE: ESCALATE`。修正レーンを起動せず、指摘の一覧を付けて人に「直して続けるか・締めるか」を聞く。締めるなら残りを `.lanes/accepted-limitations.md`（受け入れ済みの限界。次のレビューの指示書に必ず入り、当てはまる指摘は P0〜P2 にならない）か後回し票へ。周回の途中で新しい機能を足さない。
 4. **仕様確認（S-*）**:
    - コードの欠陥ではないため、要件定義や仕様の判断へ回す。
@@ -66,7 +66,7 @@ description: >-
 
 1. `<kit>/lanes/run-review.sh`（label `rev-<票>-r1`）→ `CLEAN` または `NEEDS_FIX`（＋重大度）
 2. **P0 / P1 あり** → Claude で横展開修正 → commit → `rev-<票>-r2` で再レビュー（Gemini には回さない）
-3. **P2 / P3 のみ** → round 1・2 なら Claude 修正（または基準を満たせば Gemini 修正）→ 再レビュー 1 回（自動で前回 HEAD からの `delta` ＋未解決指摘の引き継ぎ）→ PR へ。round 3 以降の P2/P3 は直さず `followups.md` から後回し票を起票して PR へ進む（Codex・Claude のレビューとも）
+3. **P2 / P3 のみ** → round 1・2 なら Claude 修正（または基準を満たせば Gemini 修正）→ 再レビュー 1 回（自動で前回 HEAD からの `delta`。前回が `NEEDS_FIX`（P2 があった）なら未解決指摘も引き継ぐ）→ PR へ。round 3 以降の P2/P3 は直さず `followups.md` から後回し票を起票して PR へ進む（Codex・Claude のレビューとも）
 4. **`CLEAN`** → 最終 HEAD で `<kit>/lanes/chk-run.sh` を 1 回 → push → PR 作成（`logs/<label>.evidence.md` を貼付、タイトルは `[ISSUE-123] ...`）→ CI 確認・マージ（必須チェックがあれば `gh pr merge <PR> --auto --merge --delete-branch`、無ければ `gh pr checks --watch --fail-fast` 後にマージ）。`main` へのリリース PR はユーザーの GO（実行許可）を待つ
 
 ## マージ後の次工程
