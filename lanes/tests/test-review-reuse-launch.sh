@@ -125,6 +125,8 @@ for tools in "claude codex" "claude"; do
   launch "$wt" launch.log run-review.sh "rev-$kind-r1" --base origin/develop --round 1
   [[ -s "$wt/logs/launch.log" ]] || fail "[$kind] 起動ログが worktree の logs/ に無い（用意が誤り）"
   reused "$wt" "rev-$kind-r1" "[$kind] chk-run.sh の直後の本物の起動"
+  python3 -IB -c 'import json, pathlib, sys; assert json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")).get("last_ignore_case") in ("true", "false")' "$wt/logs/.rev-$kind.review-state" \
+    || fail "[$kind] 初回レビューの記録に有効な last_ignore_case（true / false）が残っていない"
   pass "[$kind] chk-run.sh の直後に detach-run.sh 経由で起動したレビューが、親の記録を使い回す（node_modules・dist あり）"
   if (( core_only )); then print -r -- "合格 $count 件（--core）"; exit 0; fi
 

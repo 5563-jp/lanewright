@@ -720,12 +720,12 @@ print -rl -- '#!/bin/sh' \
   'fi' \
   'exec "$GRV_REAL_GIT" "$@"' > "$iwrap/git"
 chmod +x "$iwrap/git"
-PATH="$iwrap:$PATH" GRV_REAL_GIT="$real_git_grv" GRV_INSPECT_IC=false \
+GIT_NO_LAZY_FETCH=0 PATH="$iwrap:$PATH" GRV_REAL_GIT="$real_git_grv" GRV_INSPECT_IC=false \
   STUB_AGY_RESPONSE=$'- [P2] a.txt:1 別件の指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icinsp-r1
 has "$L/icinsp-r1.prompt.md" 'UP.TMP（その commit の .gitignore の規則 *.tmp（.gitignore 2 行目）で無視される'
 python3 -IB -c 'import json, sys; assert json.load(open(sys.argv[1], encoding="utf-8")).get("last_ignore_case") == "true"' "$L/.icinsp.review-state" \
   || fail "開始時・終了時とも true なのに last_ignore_case=true が残らない"
-PATH="$iwrap:$PATH" GRV_REAL_GIT="$real_git_grv" GRV_INSPECT_IC=false GIT_CONFIG="$T/ic-dir-cfg" \
+GIT_NO_LAZY_FETCH=0 PATH="$iwrap:$PATH" GRV_REAL_GIT="$real_git_grv" GRV_INSPECT_IC=false GIT_CONFIG="$T/ic-dir-cfg" \
   STUB_AGY_RESPONSE=$'- [P2] a.txt:1 別件の指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icinsp-err-r1
 has "$L/icinsp-err-r1.prompt.md" '対象リポジトリの core.ignoreCase を読めない'
 hasnt "$L/icinsp-err-r1.prompt.md" '禁止・無視対象・巨大ファイルに当たるパスは見つからなかった'
