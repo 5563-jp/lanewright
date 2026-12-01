@@ -11,13 +11,13 @@
 - 削除だけの変更は混入に数えない（新しく持ち込んだパス＝すべての親に無いパスと、削除以外の変更の中身だけを見る）。
 - .gitignore の有無と種類は、その commit の親フォルダの木で確かめる（無い・フォルダ・リンクは規則なし。Git はリンクの .gitignore を
   読まない）。通常ファイルの .gitignore の中身を取得できない（部分 clone など）ときは「判定できなかったもの」に分ける。
-- 大文字・小文字の扱いは、対象リポジトリで有効な core.ignoreCase に合わせる（照合用の一時リポの値を使わない）。
+- 大文字・小文字の扱いは、対象リポジトリで有効な core.ignoreCase に合わせる（照合用の一時リポの値を使わない。呼び出し側から渡されればその値を使い、単独起動で渡されなければ自分で読む）。
 - 新しく持ち込んだパスが HEAD に無ければ、その事実を添える（HEAD の木で確かめる。範囲の中の削除の有無からは推定しない）。
 - 照合に失敗したもの（.gitignore を読めない・大きさが分からない など）は「判定できなかったもの」に分け、「該当なし」にしない。
 - git の呼び出しは、パスの数によらず 6 回まで（変更一覧・大きさ・木と .gitignore の中身・core.ignoreCase・一時リポの作成・無視の判定）。
 macOS 付属の python3（3.9）でも動く書き方にする（文字列の埋め込み式の中で外側と同じ引用符を使わない など）。
 
-使い方: review-history-inspect.py <worktree> <比較起点の commit（16 進）> [一時フォルダの置き場所]
+使い方: review-history-inspect.py <worktree> <比較起点の commit（16 進）> [一時フォルダの置き場所] [core.ignoreCase]
 出力: 指示書に入れる Markdown（標準出力・UTF-8）。変更一覧を読めないときは何も出さず終了コード 1
 （呼び出し側が「点検できなかった」と書く）。
 """
@@ -322,13 +322,18 @@ def fold(d):
     return unicodedata.normalize("NFC", d.decode("utf-8", "surrogateescape")).casefold()
 
 
-def check_ignores(wt, targets, trees, tmp_parent, env):
+def check_ignores(wt, targets, trees, tmp_parent, env, given_ignore_case=""):
     """削除以外の変更のパスを、その commit の時点の .gitignore（最上位と、パスの親フォルダのもの）で照合する。
     規則の組ごとに一時フォルダの r<番号>/ の下へ .gitignore だけを写し、1 回の git check-ignore で全部を問い合わせる。
     大文字・小文字の扱いは、一時リポではなく対象リポジトリで有効な core.ignoreCase に合わせる。"""
     if not targets:
         return
-    ignore_case = read_ignore_case(wt, env)
+    if not given_ignore_case:
+        ignore_case = read_ignore_case(wt, env)
+    elif given_ignore_case in ("true", "false"):
+        ignore_case = given_ignore_case
+    else:
+        ignore_case = None
     per_commit = {}   # commit → {フォルダ: .gitignore の中身}（規則のあるフォルダだけ）
     for ch in targets:
         dirs = dirs_of(ch.path)
@@ -484,6 +489,7 @@ def main():
     tmp_parent = sys.argv[3] if len(sys.argv) > 3 else ""
     if not (tmp_parent and os.path.isdir(tmp_parent) and not os.path.islink(tmp_parent)):
         tmp_parent = None
+    given_ic = sys.argv[4] if len(sys.argv) > 4 else ""
     # 部分 clone でも、点検のために外から取りに行かない（取れないものは「判定できなかった」に分ける）
     env = dict(os.environ, LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="lanes-no-transport")
     got = read_changes(wt, start, env)
@@ -502,7 +508,7 @@ def main():
         ch.gone = bool(ch.new and head) and trees.exists(ch.path) is False
     oids = sorted({ch.oid for ch in targets if ch.mode != GITLINK})
     sizes = blob_sizes(wt, oids, env)
-    check_ignores(wt, targets, trees, tmp_parent, env)
+    check_ignores(wt, targets, trees, tmp_parent, env, given_ic)
 
     bad, maybe, unknown = [], [], []
     for ch in changes:

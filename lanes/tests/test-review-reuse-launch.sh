@@ -44,17 +44,18 @@ scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "$scratch_base" && -d "$scratch_base" ]] || { print -u2 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }
 T="$(mktemp -d "${scratch_base%/}/test-reuse-launch.XXXXXX")"; T="${T:A}"
 trap 'st=$?; (( st != 0 )) || rm -rf -- "$T"' EXIT
-H="$T/home"; mkdir -p "$H"
+H="$T/home"; mkdir -p "$H" "$H/.config"
 STUBS="$LANES_DIR/tests/stubs"
-# 呼び出し元の設定を持ち込まない（LANES_ で始まる変数・CLI のパス・モデル指定・chk-run の記録の場所・git の通信の制限を外す）
-for v in ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CHK_*]} CLAUDE_BIN CODEX_BIN GEMINI_BIN CLAUDE_MODEL CODEX_MODEL GEMINI_MODEL \
+# 呼び出し元の設定を持ち込まない（LANES_ で始まる変数・git の追跡出力・CLI のパス・モデル指定・chk-run の記録の場所・git の通信の制限を外す）
+for v in ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CHK_*]} ${(k)parameters[(I)GIT_TRACE*]} ${(k)parameters[(I)GIT_DEBUG*]} GIT_CURL_VERBOSE \
+    CLAUDE_BIN CODEX_BIN GEMINI_BIN CLAUDE_MODEL CODEX_MODEL GEMINI_MODEL \
     CLAUDE_EFFORT CODEX_EFFORT GEMINI_EFFORT CLAUDE_IMPL_PERMISSION_MODE CLAUDE_IMPL_ALLOWED_TOOLS CODEX_IMPL_SANDBOX CODEX_REVIEW_SANDBOX \
     XDG_CONFIG_HOME XDG_STATE_HOME; do
   unset "$v" 2>/dev/null || true
 done
 LANES_DIR="${0:A:h:h}"
 export HOME="$H" PATH="$STUBS:$PATH" LANES_CONF="$T/no-such.conf" LANES_NOTIFY=0
-export LANES_SCRATCH_ROOT="$T/scratch" TMPDIR="$T/" LANES_SCRATCH="$T" XDG_STATE_HOME="$T/state"
+export LANES_SCRATCH_ROOT="$T/scratch" TMPDIR="$T/" LANES_SCRATCH="$T" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$T/state"
 export CLAUDE_BIN="$STUBS/claude" CODEX_BIN="$STUBS/codex"
 # 確認済みの記録は一時領域のものだけを見る（本物の記録を読まない・書かない）。確認コマンドは何もしない成功
 export CHK_CACHE="$T/chk-cache/passed.tsv" LANES_CHECK_CMD=/usr/bin/true
@@ -586,6 +587,10 @@ pass "detach-run.sh は、呼び出し元の環境変数をそのまま子へ渡
 # （LANES_CHK_ENV_LOADED・lanes.env が export する設定キー・LANES_CHECK_PORT・LANES_CHECK_OUTDIR も持ち込まれ、作業場所は worktree）
 out="$(zsh -f "$SELF" --core 2>&1)" || { print -u2 -r -- "$out"; fail "そのまま回した --core が赤"; }
 [[ "$out" == *'合格 1 件（--core）'* ]] || { print -u2 -r -- "$out"; fail "そのまま回した --core が、確認を 1 件通していない（用意が誤り）"; }
+mkdir -p "$T/host-xdg/git"; print -r -- '*.ts' > "$T/host-xdg/git/ignore"
+out="$(XDG_CONFIG_HOME="$T/host-xdg" GIT_TRACE=1 GIT_TRACE2_EVENT=2 zsh -f "$SELF" --core 2>&1)" \
+  || { print -u2 -r -- "$out"; fail "XDG の git/ignore や GIT_TRACE* がある環境から回した --core が赤"; }
+[[ "$out" == *'合格 1 件（--core）'* ]] || { print -u2 -r -- "$out"; fail "XDG / GIT_TRACE* 付きの --core が、確認を 1 件通していない"; }
 mkrepo wt-outer; wt="$REPLY"
 rc=0; out="$(LANES_CHECK_CMD="zsh -f ${(qq)SELF} --core" bash "$LANES_DIR/chk-run.sh" "$wt" 49996 "$T/chk-out-outer" 2>&1)" || rc=$?
 [[ "$rc" == 0 && "$out" == *'check=0（LANES_CHECK_CMD）'* ]] \

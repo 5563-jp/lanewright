@@ -363,8 +363,9 @@ gem_history_note() {   # <比較起点> → 指示書に足す文
   if (( ${#srows} )); then print -rl -- "    "${^srows[1,max]}; else print -r -- "    （変更なし）"; fi
   (( ${#srows} <= max )) || print -r -- "    （ほか $(( ${#srows} - max )) 行。全体は git diff --stat で見る）"
   print -r -- ""
-  # 一時フォルダ（.gitignore の照合用）は scratch の直下に作って消す（dry-run で scratch が無ければ TMPDIR）
-  if inspect="$("$LANES_PY" -I "$LANES_DIR/review-history-inspect.py" "$wt" "$from" "$scratch" 2>/dev/null)" && [[ -n "$inspect" ]]; then
+  # 一時フォルダ（.gitignore の照合用）は scratch の直下に作って消す（dry-run で scratch が無ければ TMPDIR）。
+  # 大文字・小文字の設定はモード選択時に読んだ値（error を含む）をそのまま渡し、記録する値と点検した値を一致させる
+  if inspect="$("$LANES_PY" -I "$LANES_DIR/review-history-inspect.py" "$wt" "$from" "$scratch" "$ignore_case" 2>/dev/null)" && [[ -n "$inspect" ]]; then
     print -r -- "$inspect"
   else
     print -r -- "- 各 commit の変更パスと混入の点検を、ランチャが行えなかった（変更一覧を読めない、または点検の処理が失敗した）。点検できなかったことを指摘に書き、中身は \`git diff ${from:0:12}...HEAD\` で確かめる。"

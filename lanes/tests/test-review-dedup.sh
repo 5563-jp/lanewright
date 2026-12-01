@@ -5,10 +5,15 @@ set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
 source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
-LANES_DIR="${0:A:h:h}"; source "$LANES_DIR/_common.sh"; source "$LANES_DIR/review-dedup.zsh"
+# 普段のシェルの git 追跡・診断出力（GIT_TRACE* など）も外す（警告の場面だけテスト内で明示的に作る）
+for _v in ${(k)parameters[(I)GIT_TRACE*]} ${(k)parameters[(I)GIT_DEBUG*]} GIT_CURL_VERBOSE; do unset "$_v" 2>/dev/null || true; done
+unset _v
 scratch_root="${LANES_SCRATCH:-${TMPDIR:?LANES_SCRATCH または TMPDIR が必要}}"
 root="$(mktemp -d "${scratch_root%/}/test-review-dedup.XXXXXX")"
 trap 'cd /; rm -rf -- "$root"' EXIT
+mkdir -p "$root/home" "$root/xdg-config" "$root/state"
+export HOME="$root/home" XDG_CONFIG_HOME="$root/xdg-config" XDG_STATE_HOME="$root/state" LANES_CONF="$root/no-such.conf"
+LANES_DIR="${0:A:h:h}"; source "$LANES_DIR/_common.sh"; source "$LANES_DIR/review-dedup.zsh"
 cd "$root"
 git init -q r; lanes_test_assert_repo r; cd r; git config user.email you@example.com; git config user.name you
 print a > a.txt; git add a.txt; git commit -qm c1; h1=$(git rev-parse HEAD)
@@ -103,9 +108,10 @@ for ic_case ic_file in dircfg "$ic_dircfg" badcfg "$ic_badcfg" unrcfg "$ic_unrcf
   eq "decide-delta-$ic_case" "$(GIT_CONFIG="$ic_file" no_global rvd_decide_mode . "$h1" 'VERDICT: CLEAN' "$ctx_c" "$ctx_c" "$tree2_cur" "$tree1")" full
   eq "fixmode-err-$ic_case"  "$(GIT_CONFIG="$ic_file" no_global rvd_fix_mode . "$h1" clean:a clean:b "$h1" "$h1" codex codex false)" full
 done
-# ローカル設定が false で rc=0 でも、他の設定先（フォルダなど）で git config が標準エラーに警告を出したら error に倒す
+# ローカル設定が false で rc=0 でも、他の設定先（フォルダなど）や明示した追跡出力で標準エラーに出力が出たら error に倒す
 git config core.ignoreCase false
 eq ic-rc0-warn "$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$ic_dircfg" rvd_ignore_case .)" error
+eq ic-trace-warn "$(GIT_TRACE=2 no_global rvd_ignore_case .)" error
 # rvd_stable_ignore_case: 開始時の有効値と終了時の再読取が一致するときだけ値を返し、変化・error は空にする
 eq stable-ic-same   "$(no_global rvd_stable_ignore_case . false)" false
 eq stable-ic-chg    "$(no_global rvd_stable_ignore_case . true)" ''
@@ -698,7 +704,13 @@ check('Claude-dry-runでも同じHEADは省略を案内', r.returncode == 0 and 
 ic_sys_excl = root / 'ic-sys.ignore'; ic_sys_excl.write_text('*.TMP\n')
 ic_sys_cfg = root / 'ic-sys.gitconfig'; ic_sys_cfg.write_text(f'[core]\n\tignoreCase = true\n\texcludesFile = {ic_sys_excl}\n')
 ic_empty_global = root / 'ic-empty.gitconfig'; ic_empty_global.write_text('')
-ic_iso_env = {'GIT_CONFIG_SYSTEM': str(ic_sys_cfg), 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': str(ic_empty_global)}
+ic_xdg_cfg = root / 'ic-xdg-cfg'; ic_xdg_cfg.mkdir()
+ic_iso_env = {
+    'GIT_CONFIG_SYSTEM': str(ic_sys_cfg),
+    'GIT_CONFIG_NOSYSTEM': '1',
+    'GIT_CONFIG_GLOBAL': str(ic_empty_global),
+    'XDG_CONFIG_HOME': str(ic_xdg_cfg),
+}
 ic_dir_cfg = root / 'ic-dir-cfg'; ic_dir_cfg.mkdir()
 ic_broken_cfg = root / 'ic-broken.cfg'; ic_broken_cfg.write_text('[bad\n')
 with mock.patch.dict(os.environ, ic_iso_env):
@@ -715,11 +727,10 @@ with mock.patch.dict(os.environ, ic_iso_env):
         r, argv, done = launch(wt_ic, 'ic-r2', claude=claude)
         check(f'ignoreCaseをtrueへ変更-同じHEADでも再レビュー-{kind}', r.returncode == 0 and argv is not None and 'モード: full' in (wt_ic / 'logs' / 'ic-r2.evidence.md').read_text())
 
-        # 設定を読めない（壊れた設定ファイル・指定先がフォルダ）ときの CLEAN は同じ HEAD でも省略せず full にする
-        for err_tag, err_cfg in (('broken', ic_broken_cfg), ('dir', ic_dir_cfg)):
+        # 設定を読めない（壊れた設定ファイル・指定先がフォルダ・明示した標準エラー出力）ときの CLEAN は同じ HEAD でも省略せず full にする
+        for err_tag, err_env in (('broken', {'GIT_CONFIG': str(ic_broken_cfg)}), ('dir', {'GIT_CONFIG': str(ic_dir_cfg)}), ('trace', {'GIT_TRACE': '2'})):
             wt_ec, _ = repo(f'ic-err-clean-{err_tag}-{kind}')
             subprocess.run(['git', '-C', str(wt_ec), 'config', '--unset', 'core.ignorecase'], check=False)
-            err_env = {'GIT_CONFIG': str(err_cfg)}
             r, argv, done = launch(wt_ec, 'ice-r1', claude=claude, extra_env=err_env)
             check(f'ignoreCase読取失敗({err_tag})-初回CLEAN-{kind}', r.returncode == 0 and argv is not None and 'VERDICT: CLEAN' in done)
             r, argv, done = launch(wt_ec, 'ice-r2', claude=claude, extra_env=err_env)
@@ -752,17 +763,35 @@ with mock.patch.dict(os.environ, ic_iso_env):
               and f'git diff {base_fix}...HEAD' in text_fix and 'まだ要修正' in text_fix and 'VERDICT: CLEAN' in done)
 
         # 終了時の整合性確認のあと状態保存の直前に false → true へ変わったとき、偽の true を保存せず次の修正回を full にする
-        wt_race, _ = repo(f'ic-race-{kind}')
+        # （一時領域の名前に $ やコマンド置換の形があっても、固定本文＋環境変数の git ラッパーは再解釈せず正しい場所を見る）
+        pwn_mark = root / f'race-pwn-{kind}'
+        pwn_cmd = root / f'race-pwn-cmd-{kind}'
+        pwn_cmd.write_text('#!/bin/sh\n: > "$RVD_PWN_MARK"\n'); pwn_cmd.chmod(0o755)
+        sp_rel = f'sp-$stub-$($RVD_PWN_CMD)-`"$RVD_PWN_CMD"`-{kind}/ic-race'
+        (root / sp_rel).parent.mkdir(parents=True, exist_ok=True)
+        wt_race, _ = repo(sp_rel)
         git(wt_race, 'config', 'core.ignoreCase', 'false')
         real_git_bin = shutil.which('git')
         race_bin = root / f'race-bin-{kind}'; race_bin.mkdir()
         ev_file = wt_race / 'logs' / 'icr-r1.evidence.md'
         race_git = race_bin / 'git'
-        race_git.write_text(f'#!/bin/sh\nif [ -f "{ev_file}" ]; then "{real_git_bin}" -C "{wt_race}" config core.ignoreCase true; fi\nexec "{real_git_bin}" "$@"\n')
+        race_git.write_text(
+            '#!/bin/sh\n'
+            'if [ -f "$RVD_RACE_EVIDENCE" ]; then "$RVD_REAL_GIT" -C "$RVD_RACE_WT" config core.ignoreCase true; fi\n'
+            'exec "$RVD_REAL_GIT" "$@"\n'
+        )
         race_git.chmod(0o755)
         launch(wt_race, 'icr-r1', claude=claude, body='- [P2] a.txt:1 競合テスト指摘\nVERDICT: NEEDS_FIX',
-               extra_env={'PATH': str(race_bin) + os.pathsep + os.environ['PATH']})
+               extra_env={
+                   'PATH': str(race_bin) + os.pathsep + os.environ['PATH'],
+                   'RVD_REAL_GIT': real_git_bin,
+                   'RVD_RACE_EVIDENCE': str(ev_file),
+                   'RVD_RACE_WT': str(wt_race),
+                   'RVD_PWN_CMD': str(pwn_cmd),
+                   'RVD_PWN_MARK': str(pwn_mark),
+               })
         race_state = json.loads((wt_race / 'logs' / '.icr.review-state').read_text())
+        check(f'特殊文字パスでも展開せず競合変更が発火-{kind}', not pwn_mark.exists() and git(wt_race, 'config', '--get', 'core.ignoreCase') == 'true')
         check(f'終了確認後にignoreCaseが変わったら記録に残さない-{kind}', 'last_ignore_case' not in race_state)
         (wt_race / 'a.txt').write_text('競合後修正'); git(wt_race, 'commit', '-qam', 'test: 競合後修正')
         r, argv, done = launch(wt_race, 'icr-r2', claude=claude, body='RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN')
@@ -931,14 +960,14 @@ for claude in (False, True):
     check(f'LANES_REVIEW_REUSE_CHECKS=0は使わない-{kind}', 'VERDICT: NEEDS_FIX' in done and 'LANES_REVIEW_REUSE_CHECKS=0' in (wt / 'logs' / 'review-r1.evidence.md').read_text())
 # LANES_REVIEW_REUSE_CHECKS=0 なら問い合わせ自体をしない（chk-run.sh を呼ばない）
 real_chk = (lanes / 'chk-run.sh').read_text(); mark = root / 'chk-called'
-(lanes / 'chk-run.sh').write_text(f'#!/bin/bash\ntouch {mark}\necho "reuse=no reason=stub"\nexit 1\n')
+(lanes / 'chk-run.sh').write_text('#!/bin/bash\n: > "$RVD_CHK_MARK"\necho "reuse=no reason=stub"\nexit 1\n')
 for claude in (False, True):
     kind = 'claude' if claude else 'codex'
     wt, base = repo(f'reuse-noquery-{kind}')
     mark.unlink(missing_ok=True)
-    launch(wt, 'review-r1', claude=claude, extra_env={'LANES_REVIEW_REUSE_CHECKS': '0'})
+    launch(wt, 'review-r1', claude=claude, extra_env={'LANES_REVIEW_REUSE_CHECKS': '0', 'RVD_CHK_MARK': str(mark)})
     check(f'LANES_REVIEW_REUSE_CHECKS=0は問い合わせない-{kind}', not mark.exists())
-    launch(wt, 'review-r2', claude=claude, args=('--force',), extra_env={'LANES_REVIEW_REUSE_CHECKS': '1'})
+    launch(wt, 'review-r2', claude=claude, args=('--force',), extra_env={'LANES_REVIEW_REUSE_CHECKS': '1', 'RVD_CHK_MARK': str(mark)})
     check(f'LANES_REVIEW_REUSE_CHECKS=1は問い合わせる-{kind}', mark.exists())
 (lanes / 'chk-run.sh').write_text(real_chk)
 
