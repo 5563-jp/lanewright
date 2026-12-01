@@ -6,6 +6,20 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 直したこと / Fixed
+- `lanes/tests/test-*.sh` を `selftest.sh` を通さず直接回したとき（`zsh -f lanes/tests/test-chk-run.sh` など）、利用者の設定ファイル
+  （`${XDG_CONFIG_HOME:-~/.config}/lanewright/lanes.conf`）と呼び出し元の設定環境変数をそのまま読んで赤になり、「未設定」を試す場面で利用者の
+  確認コマンド（`LANES_CHECK_CMD`）などが実際に動いていた（Issue #25）。`lanes/tests/_git-isolate.sh` に設定・環境変数を切り離す共通処理
+  `lanes_test_conf_isolate` を足し（外す変数の一覧は `selftest.sh` と 1 か所で共用。`HOME` は変えず、`LANES_CONF` を実在し得ない
+  `/dev/null/lanes.conf` へ向け、`LANES_SCRATCH`・`LANES_TEST_*`・`LANES_PRIVATE_DENYLIST`・`LANES_LINT_STRICT` と構成ごとのテストの
+  `LANES_TOOLS` は残す）、`lanes/tests/test-*.sh` の全本で呼ぶようにした。
+  / Running a test under `lanes/tests/test-*.sh` directly without `selftest.sh` (such as `zsh -f lanes/tests/test-chk-run.sh`) read the user's
+  config file (`${XDG_CONFIG_HOME:-~/.config}/lanewright/lanes.conf`) and caller configuration environment variables, causing failures and running
+  the user's real `LANES_CHECK_CMD` during unconfigured-case checks (Issue #25). Added `lanes_test_conf_isolate` to `lanes/tests/_git-isolate.sh`
+  (sharing a single drop list with `selftest.sh`, pointing `LANES_CONF` to `/dev/null/lanes.conf` without changing `HOME`, and preserving
+  `LANES_SCRATCH`, `LANES_TEST_*`, `LANES_PRIVATE_DENYLIST`, `LANES_LINT_STRICT`, and `LANES_TOOLS` for per-profile tests) and called it at the
+  start of every `lanes/tests/test-*.sh`.
+
 ## [0.1.15] - 前回の指摘の解消確認を、今回の指摘として数えないようにする / Keep resolved previous findings from counting as new ones
 
 ### 直したこと / Fixed

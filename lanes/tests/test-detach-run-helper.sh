@@ -38,6 +38,7 @@
 # 台帳・FIFO やリンクの起動ログ・記録の使い回しは test-review-reuse-launch.sh、引数を転記しないことは test-common-process.sh が見る。
 set -euo pipefail
 setopt extended_glob
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate
 LANES_DIR="${0:A:h:h}"
 case $# in
   0) DETACH="$LANES_DIR/detach-run.sh" ;;

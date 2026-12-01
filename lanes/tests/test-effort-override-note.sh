@@ -9,7 +9,7 @@
 # 偽の CLI（tests/stubs）と一時リポだけを使う。本物の CLI・ネットワークには触らない。全データを一時領域に置く。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate; lanes_test_conf_isolate
 LANES_DIR="${0:A:h:h}"
 scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "$scratch_base" && -d "$scratch_base" ]] || { print -u2 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }

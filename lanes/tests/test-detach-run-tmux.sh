@@ -82,6 +82,7 @@
 #     /usr/bin/perl が無い（または環境変数を足す）ときは、1〜6 だけを回して「LANES_PARTIAL: <理由>」を出す
 set -euo pipefail
 setopt extended_glob
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate
 LANES_DIR="${0:A:h:h}"
 case $# in
   0) DETACH="$LANES_DIR/detach-run.sh" ;;

@@ -74,11 +74,12 @@ else
 fi
 
 # git の場所を差し替える環境変数（GIT_DIR など）を、この自己テスト自身からもテストからも外す。
-# 外から入ったままだと、テストの一時リポ作成が本物のリポへ届く（キットの .git/config に core.worktree が書かれた事故があった）
+# 外から入ったままだと、テストの一時リポ作成が本物のリポへ届く（キットの .git/config に core.worktree が書かれた事故があった）。
+# 外す変数の一覧は lanes/tests/_git-isolate.sh（lanes_test_git_drop_names / lanes_test_conf_drop_names）の 1 か所に置く
+source "$KIT/lanes/tests/_git-isolate.sh"
 typeset -a git_drop
-git_drop=(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
-          GIT_NAMESPACE GIT_PREFIX GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM ${(k)parameters[(I)GIT_CONFIG*]})
-for v in "${git_drop[@]}"; do unset "$v" 2>/dev/null || true; done
+git_drop=("${(@f)$(lanes_test_git_drop_names)}" ${(k)parameters[(I)GIT_CONFIG*]})
+for v in "${(u)git_drop[@]}"; do [[ -n "$v" ]] && { unset "$v" 2>/dev/null || true; }; done
 
 # キットのリポの状態。種類ごとに 1 つの文字列を返し、前後で比べる。値そのもの（設定の中身・ファイルの中身）は出さず、指紋だけにする
 #   head      HEAD の commit
@@ -193,18 +194,15 @@ mkdir -p "$work/g"
 print -r -- $'#!/bin/sh\necho "selftest の偽 gh: 外部へは通信しない（未ログイン扱い）" >&2\nexit 4' > "$work/g/gh"
 chmod +x "$work/g/gh"
 
-# テストに持ち込まない変数（呼び出し元の設定・レーンの作業場所・API キー・CLI のパスとモデル）
+# テストに持ち込まない変数（呼び出し元の設定・レーンの作業場所・API キー・CLI のパスとモデル）。
+# 一覧の正本は lanes/tests/_git-isolate.sh の lanes_test_conf_drop_names（直接実行時の lanes_test_conf_isolate と共用）。
+# CLAUDE_* / CODEX_* / GEMINI_* / CHK_* / STUB_* / LM_* はまとめて外し、CLI のパスと必要な制御値は下で渡し直す
 typeset -a drop
-# CLAUDE_* / CODEX_* / GEMINI_* / CHK_* はまとめて外す（CLI のパス・モデル・前置きの省略・Gemini の待ち時間・chk-run のキャッシュの場所など。
-# 本物のキャッシュへ書いたり、利用者の値で誤って赤になったりしないように。CLI のパスは下でスタブを置き直す）
-drop=("${git_drop[@]}" ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CLAUDE_*]} ${(k)parameters[(I)CODEX_*]}
-      ${(k)parameters[(I)GEMINI_*]} ${(k)parameters[(I)CHK_*]} XDG_CONFIG_HOME XDG_STATE_HOME
-      ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
-      GOOGLE_APPLICATION_CREDENTIALS AGY_ADC_AUTH XAI_API_KEY GROK_API_KEY
-      GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST GH_CONFIG_DIR GH_REPO
-      PYTHONPYCACHEPREFIX)
+drop=("${git_drop[@]}" "${(@f)$(lanes_test_conf_drop_names)}"
+      ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CLAUDE_*]} ${(k)parameters[(I)CODEX_*]}
+      ${(k)parameters[(I)GEMINI_*]} ${(k)parameters[(I)CHK_*]} ${(k)parameters[(I)STUB_*]} ${(k)parameters[(I)LM_*]})
 typeset -a unset_args
-for v in "${drop[@]}"; do unset_args+=(-u "$v"); done
+for v in "${(u)drop[@]}"; do [[ -n "$v" ]] && unset_args+=(-u "$v"); done
 # 持ち込む設定（LANES_* はまとめて外すので、テストの動きを決めるものだけ明示して渡し直す）。
 # LANES_LINT_STRICT=1: tests/test-lint.sh で shellcheck が未導入なら赤にする（公開前の確認など）
 typeset -a keep_env

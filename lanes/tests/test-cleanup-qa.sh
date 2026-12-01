@@ -2,7 +2,7 @@
 # QA の内容比較とマージ後の対象固定を、本物のモデルや GitHub を使わず検証する。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate; lanes_test_conf_isolate
 SOURCE_DIR="${0:A:h:h}"
 T="$(mktemp -d "${LANES_SCRATCH:-$TMPDIR}/cleanup-qa.XXXXXX")"
 export LANES_SCRATCH_ROOT="$T/scratch" LANES_ARCHIVE_ROOT="$T/archive" LANES_NOTIFY=0

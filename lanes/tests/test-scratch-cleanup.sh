@@ -9,7 +9,7 @@
 # 浅い場所を渡す）の下に置く。それでも超えるなら PG は起動せず、後片付け試験を最後まで走らせてから exit 77（対象外・理由付き）。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate; lanes_test_conf_isolate
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 SOURCE_DIR="${0:A:h:h}"
 scratch_base="${${LANES_SCRATCH:-$TMPDIR}:A}"
