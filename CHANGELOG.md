@@ -7,6 +7,13 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 ## [Unreleased]
 
 ### 直したこと / Fixed
+- `lanes/_common.sh`（`lanes_parse_review`）: 合格の判定行の候補（`VERDICT: CLEAN`・`PASS`）を行区切りの文字（`\v`・`\f`・`U+2028`・`U+2029` など）を理由に却下したとき、
+  却下した事実まで捨てていたため、完了証明つきの Codex レビューで続く文に成功文の表現があると判定行が無かったものとして `CLEAN` を推定していた不具合と、
+  末尾の判定の照合を整形後の文字列で比べていたため、本文途中の `VERDICT: CLEAN` と末尾の却下された候補を取り違えて `CLEAN` にしていた不具合を直した。
+  却下した候補も元の行番号とともに残し、末尾の照合は行番号で行い、成功文からの推定は判定の候補（却下したものを含む）が 1 つも無いときだけにした
+  （どちらも `VERDICT: NONE` になる。`NEEDS_FIX` を厳しい側で拾う動きは変えていない）。
+  `_common.sh` が `chk-run.sh` とレビュー再利用の条件に入るため、更新後は `chk-run.sh` を 1 回通し直し、前回 `CLEAN` の系列の最初のレビューは 1 回 full になる。
+  / In `lanes/_common.sh` (`lanes_parse_review`), fixed two false-`CLEAN` cases: (1) rejecting a `VERDICT: CLEAN` / `PASS` candidate due to embedded line-break characters (`\v`, `\f`, `U+2028`, `U+2029`, etc.) previously discarded the fact that a candidate existed, letting a completion-proven Codex review infer `CLEAN` from a later success phrase; and (2) matching the trailing verdict by stripped text instead of original line index mistook an earlier `VERDICT: CLEAN` for a rejected candidate at the end. Rejected candidates are now recorded with their original line index, the trailing check compares line indices, and success-phrase inference runs only when no verdict candidates (accepted or rejected) exist at all (both cases now return `VERDICT: NONE`; strict `NEEDS_FIX` handling is unchanged). Because `_common.sh` is part of the `chk-run.sh` fingerprint and review reuse key, re-run `chk-run.sh` once after updating and expect the first review on a previously `CLEAN` series to run in full.
 - `lanes/review-dedup.zsh`（`rvd_delta_note`）: delta 再レビューで指示書に載せる commit の一覧を `print -r -- "$own" | head -40` で切っていたため、
   commit が多い長い作業枝では呼び出し元の `set -euo pipefail` の下で `print` が SIGPIPE（終了コード 141）で落ち、レビューが始まる前に止まりえた。
   `git log --max-count=40` で取得する時点で 40 件に絞るようにした。`review-dedup.zsh` が再利用の条件に入るため、更新後の最初のレビューは前回 `CLEAN` の系列で 1 回 full になる（前回 `NEEDS_FIX` の系列は条件が揃えば delta のまま）。
