@@ -24,7 +24,8 @@
 #      detach-run.sh は、呼び出し元の環境変数をそのまま子へ渡す（入口が足した・書き換えた分を渡さない）。
 #      同じ確認を、そのまま回しても、入口を一度通った後の環境で chk-run.sh の確認コマンドの中から回しても、結果は同じ
 #      （回す場所で緑と赤が変わらない）。
-#      PATH の先頭に置く偽の入口を通るのは、ランチャと chk-run.sh（detach-run.sh は PATH の python3 を使わない。
+#      PATH の先頭に置く偽の入口を通るのは、ランチャと chk-run.sh が Python の実体を確かめるときと、9 で確認コマンドの先頭に挟んだ
+#      python3（ランチャと chk-run.sh は確かめた実体に固定して動く。detach-run.sh は PATH の python3 を使わない。
 #      detach-run.sh 自身の入口が環境変数を書き換える形は、test-detach-run-helper.sh の 5 が見る）
 # 使い方: test-review-reuse-launch.sh [--core]
 #   --core: 1 の最初の確認（Codex のレビューの、chk-run.sh の直後の本物の起動）だけを回して終わる。
