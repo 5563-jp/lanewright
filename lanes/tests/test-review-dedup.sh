@@ -89,6 +89,30 @@ ctx_err="$(no_global rvd_context "$LANES_DIR" "$ctx_p" "$h1" auto early '' '' . 
 [[ "$ctx_err" != "$ctx_false" && "$ctx_err" != "$ctx_true" ]] && eq ctx-err-diff diff diff || eq ctx-err-diff same diff
 eq ic-missing-dir "$(no_global rvd_ignore_case "$root/no-such-repo")" error
 if [[ -n "$ic_orig" ]]; then git config core.ignorecase "$ic_orig"; else git config --unset core.ignorecase 2>/dev/null || true; fi
+# 設定ファイルの指定先がフォルダ・壊れた設定ファイル・読めない設定ファイルのとき（標準エラーに警告やエラーが出る場合を含む）:
+# 未設定（false）と誤認せず error にし、前回 CLEAN の側（rvd_decide_mode）でも同じ HEAD・子孫 HEAD ともに省略・delta を選ばず full にする
+ic_dircfg="$root/ic-dircfg"; mkdir -p "$ic_dircfg"
+ic_badcfg="$root/ic-badcfg"; print -r -- '[bad' > "$ic_badcfg"
+ic_unrcfg="$root/ic-unrcfg"; print -r -- $'[core]\n\tignoreCase = true' > "$ic_unrcfg"; chmod 000 "$ic_unrcfg"
+h2_cur="$(git rev-parse HEAD)"; tree2_cur="$(rvd_snapshot .)"
+git config --unset core.ignorecase 2>/dev/null || true
+for ic_case ic_file in dircfg "$ic_dircfg" badcfg "$ic_badcfg" unrcfg "$ic_unrcfg"; do
+  eq "ic-$ic_case" "$(GIT_CONFIG="$ic_file" no_global rvd_ignore_case .)" error
+  ctx_c="$(GIT_CONFIG="$ic_file" no_global rvd_context "$LANES_DIR" "$ctx_p" "$h1" auto early '' '' . none codex '')"
+  eq "decide-same-$ic_case"  "$(GIT_CONFIG="$ic_file" no_global rvd_decide_mode . "$h2_cur" 'VERDICT: CLEAN' "$ctx_c" "$ctx_c" "$tree2_cur" "$tree2_cur")" full
+  eq "decide-delta-$ic_case" "$(GIT_CONFIG="$ic_file" no_global rvd_decide_mode . "$h1" 'VERDICT: CLEAN' "$ctx_c" "$ctx_c" "$tree2_cur" "$tree1")" full
+  eq "fixmode-err-$ic_case"  "$(GIT_CONFIG="$ic_file" no_global rvd_fix_mode . "$h1" clean:a clean:b "$h1" "$h1" codex codex false)" full
+done
+# ローカル設定が false で rc=0 でも、他の設定先（フォルダなど）で git config が標準エラーに警告を出したら error に倒す
+git config core.ignoreCase false
+eq ic-rc0-warn "$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$ic_dircfg" rvd_ignore_case .)" error
+# rvd_stable_ignore_case: 開始時の有効値と終了時の再読取が一致するときだけ値を返し、変化・error は空にする
+eq stable-ic-same   "$(no_global rvd_stable_ignore_case . false)" false
+eq stable-ic-chg    "$(no_global rvd_stable_ignore_case . true)" ''
+eq stable-ic-err    "$(GIT_CONFIG="$ic_dircfg" no_global rvd_stable_ignore_case . false)" ''
+eq stable-ic-badarg "$(no_global rvd_stable_ignore_case . error)" ''
+chmod 600 "$ic_unrcfg"
+if [[ -n "$ic_orig" ]]; then git config core.ignorecase "$ic_orig"; else git config --unset core.ignorecase 2>/dev/null || true; fi
 ic_now="$(rvd_ignore_case .)"
 # 前回 NEEDS_FIX の後: 前回の HEAD が祖先で、比較起点・レビュー役・有効な core.ignoreCase が一致し、前後とも未保存変更が無ければ delta。
 # 起点違い・起点空・役の変更・役の不明・core.ignoreCase の変更や取得不能・旧記録・同じ HEAD・未保存変更・壊れた SHA は full
@@ -670,53 +694,96 @@ r, argv, done = launch(wt, 'crev-r5', claude=True, body='a.txt:1 の指摘は解
 check('Claude-全件解消の確認で合格', 'VERDICT: CLEAN' in done)
 r = dry('run-claude-review.sh', wt, 'crev-r5')
 check('Claude-dry-runでも同じHEADは省略を案内', r.returncode == 0 and '同じ head をもう一度レビューしない' in r.stdout)
-# core.ignoreCase の未設定と明示 false の同一扱い、変更後の修正回 full 再点検、および旧記録からの 1 回 full 後の delta 復帰（Codex・Claude とも）
-ic_iso_env = {'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull}
-for claude in (False, True):
-    kind = 'claude' if claude else 'codex'
-    wt_ic, base_ic = repo(f'ic-clean-{kind}')
-    subprocess.run(['git', '-C', str(wt_ic), 'config', '--unset', 'core.ignorecase'], check=False)
-    r, argv, done = launch(wt_ic, 'ic-r1', claude=claude, extra_env=ic_iso_env)
-    check(f'ignoreCase未設定-初回CLEAN-{kind}', r.returncode == 0 and argv is not None and 'VERDICT: CLEAN' in done)
-    git(wt_ic, 'config', 'core.ignoreCase', 'false')
-    r, argv, done = launch(wt_ic, 'ic-r2', claude=claude, extra_env=ic_iso_env)
-    check(f'ignoreCase未設定から明示false-同じHEADは省略-{kind}', r.returncode == 0 and argv is None and 'skip-same-head' in done)
-    git(wt_ic, 'config', 'core.ignoreCase', 'true')
-    r, argv, done = launch(wt_ic, 'ic-r2', claude=claude, extra_env=ic_iso_env)
-    check(f'ignoreCaseをtrueへ変更-同じHEADでも再レビュー-{kind}', r.returncode == 0 and argv is not None and 'モード: full' in (wt_ic / 'logs' / 'ic-r2.evidence.md').read_text())
+# core.ignoreCase の未設定と明示 false の同一扱い、変更後の修正回 full 再点検、読めない設定の再利用抑止、終了直前の変更検出（Codex・Claude とも）
+ic_sys_excl = root / 'ic-sys.ignore'; ic_sys_excl.write_text('*.TMP\n')
+ic_sys_cfg = root / 'ic-sys.gitconfig'; ic_sys_cfg.write_text(f'[core]\n\tignoreCase = true\n\texcludesFile = {ic_sys_excl}\n')
+ic_empty_global = root / 'ic-empty.gitconfig'; ic_empty_global.write_text('')
+ic_iso_env = {'GIT_CONFIG_SYSTEM': str(ic_sys_cfg), 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': str(ic_empty_global)}
+ic_dir_cfg = root / 'ic-dir-cfg'; ic_dir_cfg.mkdir()
+ic_broken_cfg = root / 'ic-broken.cfg'; ic_broken_cfg.write_text('[bad\n')
+with mock.patch.dict(os.environ, ic_iso_env):
+    for claude in (False, True):
+        kind = 'claude' if claude else 'codex'
+        wt_ic, base_ic = repo(f'ic-clean-{kind}')
+        subprocess.run(['git', '-C', str(wt_ic), 'config', '--unset', 'core.ignorecase'], check=False)
+        r, argv, done = launch(wt_ic, 'ic-r1', claude=claude)
+        check(f'ignoreCase未設定-初回CLEAN-{kind}', r.returncode == 0 and argv is not None and 'VERDICT: CLEAN' in done)
+        git(wt_ic, 'config', 'core.ignoreCase', 'false')
+        r, argv, done = launch(wt_ic, 'ic-r2', claude=claude)
+        check(f'ignoreCase未設定から明示false-同じHEADは省略-{kind}', r.returncode == 0 and argv is None and 'skip-same-head' in done)
+        git(wt_ic, 'config', 'core.ignoreCase', 'true')
+        r, argv, done = launch(wt_ic, 'ic-r2', claude=claude)
+        check(f'ignoreCaseをtrueへ変更-同じHEADでも再レビュー-{kind}', r.returncode == 0 and argv is not None and 'モード: full' in (wt_ic / 'logs' / 'ic-r2.evidence.md').read_text())
 
-    wt_fix, base_fix = repo(f'ic-fix-{kind}')
-    subprocess.run(['git', '-C', str(wt_fix), 'config', '--unset', 'core.ignorecase'], check=False)
-    (wt_fix / 'UP.TMP').write_text('tmp'); git(wt_fix, 'add', 'UP.TMP'); git(wt_fix, 'commit', '-qm', 'test: 初回追加')
-    r1_head = git(wt_fix, 'rev-parse', 'HEAD')
-    launch(wt_fix, 'icf-r1', claude=claude, body='- [P2] a.txt:1 要修正\nVERDICT: NEEDS_FIX', extra_env=ic_iso_env)
-    (wt_fix / 'a.txt').write_text('修正1'); git(wt_fix, 'commit', '-qam', 'test: 修正1')
-    git(wt_fix, 'config', 'core.ignoreCase', 'false')
-    r, argv, done = launch(wt_fix, 'icf-r2', claude=claude, body='- [P2] a.txt:1 まだ要修正\nVERDICT: NEEDS_FIX', extra_env=ic_iso_env)
-    check(f'NEEDS_FIX後-未設定から明示falseはdelta維持-{kind}', 'モード: delta' in (wt_fix / 'logs' / 'icf-r2.evidence.md').read_text()
-          and (f'git diff {r1_head}...HEAD' in sent(wt_fix, 'icf-r2', claude, argv)))
-    (wt_fix / 'a.txt').write_text('修正2'); git(wt_fix, 'commit', '-qam', 'test: 修正2')
-    git(wt_fix, 'config', 'core.ignoreCase', 'true')
-    r, argv, done = launch(wt_fix, 'icf-r2', claude=claude, body='RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN', extra_env=ic_iso_env)
-    text_fix = sent(wt_fix, 'icf-r2', claude, argv)
-    check(f'NEEDS_FIX後-ignoreCase変更時はfullで全体再点検-{kind}', 'モード: full' in (wt_fix / 'logs' / 'icf-r2.evidence.md').read_text()
-          and f'git diff {base_fix}...HEAD' in text_fix and 'まだ要修正' in text_fix and 'VERDICT: CLEAN' in done)
+        # 設定を読めない（壊れた設定ファイル・指定先がフォルダ）ときの CLEAN は同じ HEAD でも省略せず full にする
+        for err_tag, err_cfg in (('broken', ic_broken_cfg), ('dir', ic_dir_cfg)):
+            wt_ec, _ = repo(f'ic-err-clean-{err_tag}-{kind}')
+            subprocess.run(['git', '-C', str(wt_ec), 'config', '--unset', 'core.ignorecase'], check=False)
+            err_env = {'GIT_CONFIG': str(err_cfg)}
+            r, argv, done = launch(wt_ec, 'ice-r1', claude=claude, extra_env=err_env)
+            check(f'ignoreCase読取失敗({err_tag})-初回CLEAN-{kind}', r.returncode == 0 and argv is not None and 'VERDICT: CLEAN' in done)
+            r, argv, done = launch(wt_ec, 'ice-r2', claude=claude, extra_env=err_env)
+            check(f'ignoreCase読取失敗({err_tag})-CLEANを再利用せずfull-{kind}', r.returncode == 0 and argv is not None
+                  and 'skip-same-head' not in done and 'モード: full' in (wt_ec / 'logs' / 'ice-r2.evidence.md').read_text())
 
-    wt_old, base_old = repo(f'ic-legacy-{kind}')
-    (wt_old / 'first.txt').write_text('1'); git(wt_old, 'add', 'first.txt'); git(wt_old, 'commit', '-qm', 'test: 1')
-    launch(wt_old, 'icl-r1', claude=claude, body='- [P2] a.txt:1 旧記録の指摘\nVERDICT: NEEDS_FIX', extra_env=ic_iso_env)
-    st_path = wt_old / 'logs' / '.icl.review-state'
-    st_data = json.loads(st_path.read_text()); st_data.pop('last_ignore_case', None)
-    st_path.write_text(json.dumps(st_data, ensure_ascii=False) + '\n')
-    (wt_old / 'a.txt').write_text('2'); git(wt_old, 'commit', '-qam', 'test: 2')
-    r, argv, done = launch(wt_old, 'icl-r2', claude=claude, body='- [P2] a.txt:1 継続指摘\nVERDICT: NEEDS_FIX', extra_env=ic_iso_env)
-    r2_head = git(wt_old, 'rev-parse', 'HEAD')
-    check(f'last_ignore_caseの無い旧記録は1回full-{kind}', 'モード: full' in (wt_old / 'logs' / 'icl-r2.evidence.md').read_text()
-          and json.loads(st_path.read_text()).get('last_ignore_case') in ('true', 'false'))
-    (wt_old / 'a.txt').write_text('3'); git(wt_old, 'commit', '-qam', 'test: 3')
-    r, argv, done = launch(wt_old, 'icl-r2', claude=claude, body='RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN', extra_env=ic_iso_env)
-    check(f'旧記録が保存し直された次の修正回はdeltaに戻る-{kind}', 'モード: delta' in (wt_old / 'logs' / 'icl-r2.evidence.md').read_text()
-          and f'git diff {r2_head}...HEAD' in sent(wt_old, 'icl-r2', claude, argv) and 'VERDICT: CLEAN' in done)
+        wt_fix, base_fix = repo(f'ic-fix-{kind}')
+        subprocess.run(['git', '-C', str(wt_fix), 'config', '--unset', 'core.ignorecase'], check=False)
+        (wt_fix / 'UP.TMP').write_text('tmp'); git(wt_fix, 'add', 'UP.TMP'); git(wt_fix, 'commit', '-qm', 'test: 初回追加')
+        r1_head = git(wt_fix, 'rev-parse', 'HEAD')
+        launch(wt_fix, 'icf-r1', claude=claude, body='- [P2] a.txt:1 要修正\nVERDICT: NEEDS_FIX')
+        (wt_fix / 'a.txt').write_text('修正1'); git(wt_fix, 'commit', '-qam', 'test: 修正1')
+        git(wt_fix, 'config', 'core.ignoreCase', 'false')
+        r, argv, done = launch(wt_fix, 'icf-r2', claude=claude, body='- [P2] a.txt:1 まだ要修正\nVERDICT: NEEDS_FIX')
+        check(f'NEEDS_FIX後-未設定から明示falseはdelta維持-{kind}', 'モード: delta' in (wt_fix / 'logs' / 'icf-r2.evidence.md').read_text()
+              and (f'git diff {r1_head}...HEAD' in sent(wt_fix, 'icf-r2', claude, argv)))
+        # 設定先がフォルダで警告が出る場合も未設定と誤認せず修正回を full にする
+        (wt_fix / 'a.txt').write_text('修正1b'); git(wt_fix, 'commit', '-qam', 'test: 修正1b')
+        r, argv, done = launch(wt_fix, 'icf-r2', claude=claude, body='- [P2] a.txt:1 まだ要修正\nVERDICT: NEEDS_FIX',
+                               extra_env={'GIT_CONFIG': str(ic_dir_cfg)})
+        check(f'NEEDS_FIX後-設定先フォルダ警告はfull-{kind}', 'モード: full' in (wt_fix / 'logs' / 'icf-r2.evidence.md').read_text())
+        # 直前の回は読取失敗のため last_ignore_case が記録されない。正常な false に戻したあと 1 回保存させ、次に true への変更を試す
+        (wt_fix / 'a.txt').write_text('修正1c'); git(wt_fix, 'commit', '-qam', 'test: 修正1c')
+        launch(wt_fix, 'icf-r2', claude=claude, body='- [P2] a.txt:1 まだ要修正\nVERDICT: NEEDS_FIX')
+        (wt_fix / 'a.txt').write_text('修正2'); git(wt_fix, 'commit', '-qam', 'test: 修正2')
+        git(wt_fix, 'config', 'core.ignoreCase', 'true')
+        r, argv, done = launch(wt_fix, 'icf-r2', claude=claude, body='RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN')
+        text_fix = sent(wt_fix, 'icf-r2', claude, argv)
+        check(f'NEEDS_FIX後-ignoreCase変更時はfullで全体再点検-{kind}', 'モード: full' in (wt_fix / 'logs' / 'icf-r2.evidence.md').read_text()
+              and f'git diff {base_fix}...HEAD' in text_fix and 'まだ要修正' in text_fix and 'VERDICT: CLEAN' in done)
+
+        # 終了時の整合性確認のあと状態保存の直前に false → true へ変わったとき、偽の true を保存せず次の修正回を full にする
+        wt_race, _ = repo(f'ic-race-{kind}')
+        git(wt_race, 'config', 'core.ignoreCase', 'false')
+        real_git_bin = shutil.which('git')
+        race_bin = root / f'race-bin-{kind}'; race_bin.mkdir()
+        ev_file = wt_race / 'logs' / 'icr-r1.evidence.md'
+        race_git = race_bin / 'git'
+        race_git.write_text(f'#!/bin/sh\nif [ -f "{ev_file}" ]; then "{real_git_bin}" -C "{wt_race}" config core.ignoreCase true; fi\nexec "{real_git_bin}" "$@"\n')
+        race_git.chmod(0o755)
+        launch(wt_race, 'icr-r1', claude=claude, body='- [P2] a.txt:1 競合テスト指摘\nVERDICT: NEEDS_FIX',
+               extra_env={'PATH': str(race_bin) + os.pathsep + os.environ['PATH']})
+        race_state = json.loads((wt_race / 'logs' / '.icr.review-state').read_text())
+        check(f'終了確認後にignoreCaseが変わったら記録に残さない-{kind}', 'last_ignore_case' not in race_state)
+        (wt_race / 'a.txt').write_text('競合後修正'); git(wt_race, 'commit', '-qam', 'test: 競合後修正')
+        r, argv, done = launch(wt_race, 'icr-r2', claude=claude, body='RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN')
+        check(f'終了確認後に変わった次の修正回はfullで再点検-{kind}', 'モード: full' in (wt_race / 'logs' / 'icr-r2.evidence.md').read_text()
+              and 'VERDICT: CLEAN' in done)
+
+        wt_old, base_old = repo(f'ic-legacy-{kind}')
+        (wt_old / 'first.txt').write_text('1'); git(wt_old, 'add', 'first.txt'); git(wt_old, 'commit', '-qm', 'test: 1')
+        launch(wt_old, 'icl-r1', claude=claude, body='- [P2] a.txt:1 旧記録の指摘\nVERDICT: NEEDS_FIX')
+        st_path = wt_old / 'logs' / '.icl.review-state'
+        st_data = json.loads(st_path.read_text()); st_data.pop('last_ignore_case', None)
+        st_path.write_text(json.dumps(st_data, ensure_ascii=False) + '\n')
+        (wt_old / 'a.txt').write_text('2'); git(wt_old, 'commit', '-qam', 'test: 2')
+        r, argv, done = launch(wt_old, 'icl-r2', claude=claude, body='- [P2] a.txt:1 継続指摘\nVERDICT: NEEDS_FIX')
+        r2_head = git(wt_old, 'rev-parse', 'HEAD')
+        check(f'last_ignore_caseの無い旧記録は1回full-{kind}', 'モード: full' in (wt_old / 'logs' / 'icl-r2.evidence.md').read_text()
+              and json.loads(st_path.read_text()).get('last_ignore_case') in ('true', 'false'))
+        (wt_old / 'a.txt').write_text('3'); git(wt_old, 'commit', '-qam', 'test: 3')
+        r, argv, done = launch(wt_old, 'icl-r2', claude=claude, body='RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN')
+        check(f'旧記録が保存し直された次の修正回はdeltaに戻る-{kind}', 'モード: delta' in (wt_old / 'logs' / 'icl-r2.evidence.md').read_text()
+              and f'git diff {r2_head}...HEAD' in sent(wt_old, 'icl-r2', claude, argv) and 'VERDICT: CLEAN' in done)
 # round 3 以降の P2/P3 の後回し（Codex と同じ）
 skip_line = 'CHECKS: typecheck=PASS lint=PASS unit=PASS build=SKIP'
 wt, base = repo('claude-followups')

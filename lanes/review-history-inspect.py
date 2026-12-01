@@ -303,13 +303,18 @@ class Trees:
 
 def read_ignore_case(wt, env):
     """対象リポジトリで有効な core.ignoreCase（"true" / "false"。設定が無ければ Git の既定の "false"）。読めなければ None。"""
-    r = run(["git", "-C", wt, "config", "--bool", "--get", "core.ignoreCase"], env=env)
-    if r is None:
+    try:
+        p = subprocess.run(["git", "-C", wt, "config", "--bool", "--get", "core.ignoreCase"],
+                           stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=30)
+    except (OSError, subprocess.SubprocessError):
         return None
-    if r.returncode == 1 and not r.stdout:
-        return "false"
-    v = r.stdout.strip()
-    return v.decode() if r.returncode == 0 and v in (b"true", b"false") else None
+    if not p.stderr:
+        if p.returncode == 1 and not p.stdout:
+            return "false"
+        v = p.stdout.strip()
+        if p.returncode == 0 and v in (b"true", b"false"):
+            return v.decode()
+    return None
 
 
 def fold(d):

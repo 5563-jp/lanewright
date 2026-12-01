@@ -151,6 +151,10 @@ for tools in "claude codex" "claude"; do
 
   # core.ignoreCase の未設定と明示した false で同じ再利用の値になり（同じ HEAD は省略・chk-run の記録も使い回す）、
   # 前回 NEEDS_FIX の後に core.ignoreCase を変えた修正回では chk-run の記録を使い回しつつ full に戻す
+  # （システム設定に core.ignoreCase=true 等がある端末でも同じ条件になるよう、準備・記録・起動の全体に同じ隔離をかける）
+  print -r -- $'[core]\n\tignoreCase = true' > "$T/ic-sys-$kind.gitconfig"
+  : > "$T/ic-global-$kind.gitconfig"
+  export GIT_CONFIG_SYSTEM="$T/ic-sys-$kind.gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/ic-global-$kind.gitconfig"
   mkrepo "wt-ic-$kind"; wt_ic="$REPLY"
   git -C "$wt_ic" config --unset core.ignorecase 2>/dev/null || true
   chk "$wt_ic"
@@ -180,7 +184,7 @@ for tools in "claude codex" "claude"; do
   fi
   chk "$wt_ic"
   launch "$wt_ic" launch.log run-review.sh "rev-icfix-$kind-r2" --base origin/develop --round 2
-  unset STUB_CODEX_REVIEW STUB_CLAUDE_RESULT
+  unset STUB_CODEX_REVIEW STUB_CLAUDE_RESULT GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
   reused "$wt_ic" "rev-icfix-$kind-r2" "[$kind] core.ignoreCase 変更後の修正回"
   grep -q '^- モード: full /' "$wt_ic/logs/rev-icfix-$kind-r2.evidence.md" \
     || { grep 'モード' "$wt_ic/logs/rev-icfix-$kind-r2.evidence.md" >&2 || true; fail "[$kind] core.ignoreCase 変更後の修正回が full になっていない"; }

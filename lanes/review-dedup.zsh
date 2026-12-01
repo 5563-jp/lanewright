@@ -180,23 +180,27 @@ PY_GUARD
 }
 
 # 混入の点検（review-history-inspect.py の read_ignore_case）と同じ読み方で、対象リポジトリで有効な core.ignoreCase を返す。
-# 設定あり → true / false、未設定（exit 1・出力なし）→ false（Git の既定）、読めない（不正値・エラー）→ error
+# 標準エラーが空のときだけ採用し、設定あり → true / false、未設定（exit 1・標準出力も空）→ false（Git の既定）、それ以外（警告・不正値・エラー）→ error
 rvd_ignore_case() {
-  "${LANES_PY:-python3}" -I - "$1" <<'PY_IC'
-import subprocess, sys
+  "${LANES_PY:-python3}" -IB - "$1" <<'PY_IC'
+import os, subprocess, sys
 try:
     p = subprocess.run(['git', '-C', sys.argv[1], 'config', '--bool', '--get', 'core.ignoreCase'],
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
-    v = p.stdout.strip()
-    if p.returncode == 0 and v in (b'true', b'false'):
-        print(v.decode())
-    elif p.returncode == 1 and not p.stdout:
-        print('false')
-    else:
-        print('error')
+                       stdin=subprocess.DEVNULL, capture_output=True, env=dict(os.environ, LC_ALL='C'), timeout=30)
 except (OSError, subprocess.SubprocessError):
+    p = None
+v = p.stdout.strip() if p and not p.stderr else b''
+if p and not p.stderr and p.returncode == 0 and v in (b'true', b'false'):
+    print(v.decode())
+elif p and not p.stderr and p.returncode == 1 and not p.stdout:
+    print('false')
+else:
     print('error')
 PY_IC
+}
+# 開始時に読んだ core.ignoreCase が終了時も同じ有効値（true / false）ならそのまま返し、変わっていたら空にする（記録に残さず次の修正回を full にする）
+rvd_stable_ignore_case() {
+  [[ ( "${2:-}" == true || "${2:-}" == false ) && "$(rvd_ignore_case "$1")" == "$2" ]] && print -- "$2" || true
 }
 
 # 起点・案件指示・設定・実装・テンプレの内容を条件に含める（値そのものは記録しない）。
@@ -209,10 +213,10 @@ PY_IC
 # 制限を強めたら、前の制限の下で出た CLEAN を同じ HEAD でも使わない。
 # commit の作者の照合に使う有効な作者の設定（git config user.name / user.email）の指紋も入れる（値は入れない）。
 # 混入の点検が合わせる大文字・小文字の設定（対象リポジトリで有効な core.ignoreCase。未設定も false）も入れる。
-# <root> <prompt> <base> <mode> <policy> <model> <effort> [worktree] [使い回しの鍵] [レビュー役] [制限の設定]
+# <root> <prompt> <base> <mode> <policy> <model> <effort> [worktree] [使い回しの鍵] [レビュー役] [制限の設定] [開始時の ignore_case]
 rvd_context() {
-  local ic=""
-  [[ -z "${8:-}" ]] || ic="$(rvd_ignore_case "$8")"
+  local ic="${12:-}"
+  [[ -z "${8:-}" || -n "$ic" ]] || ic="$(rvd_ignore_case "$8")"
   "$LANES_PY" -I - "$ic" "$@" <<'PY_CONTEXT'
 import hashlib, json, os, pathlib, subprocess, sys
 ic = sys.argv[1]
@@ -267,10 +271,12 @@ print(h.hexdigest())
 PY_CONTEXT
 }
 
-# 前回 CLEAN・条件一致・前後とも未保存変更なしの場合だけ省略または delta にする。
+# 前回 CLEAN・条件一致・有効な core.ignoreCase が確かめられる・前後とも未保存変更なしの場合だけ省略または delta にする。
 rvd_decide_mode() {
-  local wt="$1" prev="$2" verdict="${3:-}" context="${4:-}" old_context="${5:-}" tree="${6:-}" old_tree="${7:-}" head
+  local wt="$1" prev="$2" verdict="${3:-}" context="${4:-}" old_context="${5:-}" tree="${6:-}" old_tree="${7:-}" ic="${8:-}" head
   [[ "$verdict" == 'VERDICT: CLEAN' && -n "$context" && "$context" == "$old_context" && "$tree" == clean:* && "$old_tree" == clean:* ]] || { print -- full; return; }
+  [[ -n "$ic" ]] || ic="$(rvd_ignore_case "$wt")"
+  [[ "$ic" == true || "$ic" == false ]] || { print -- full; return; }
   [[ -n "$prev" ]] && git -C "$wt" rev-parse -q --verify "$prev^{commit}" >/dev/null 2>&1 || { print -- full; return; }
   head="$(git -C "$wt" rev-parse HEAD)"
   if [[ "$(git -C "$wt" rev-parse "$prev^{commit}")" == "$head" ]]; then
@@ -434,11 +440,11 @@ rvd_impl_gemini() {
 # 役を変えたら、新しい役は元の変更を一度も見ていないので全体を見る（前回の指摘はどちらでも引き継ぐ）。
 # core.ignoreCase を変えたら、前の commit で足したパスの無視判定が変わり得るので全体を見直す。
 # 指示の変更（round 3 からの後回しの方針を含む）は前回の指摘の引き継ぎで足りるので、ここでは見ない。
-rvd_fix_mode() {   # <worktree> <前回の head> <今の tree> <前回の tree> <今の base> <前回の base> <今の役> <前回の役> <前回の ignore_case> → delta / full
-  local wt="$1" prev="$2" tree="${3:-}" old_tree="${4:-}" cur_base="${5:-}" prev_base="${6:-}" cur_kind="${7:-}" prev_kind="${8:-}" prev_ic="${9:-}" cur_ic
+rvd_fix_mode() {   # <worktree> <前回の head> <今の tree> <前回の tree> <今の base> <前回の base> <今の役> <前回の役> <前回の ignore_case> [今の ignore_case] → delta / full
+  local wt="$1" prev="$2" tree="${3:-}" old_tree="${4:-}" cur_base="${5:-}" prev_base="${6:-}" cur_kind="${7:-}" prev_kind="${8:-}" prev_ic="${9:-}" cur_ic="${10:-}"
   [[ -n "$cur_kind" && "$cur_kind" == "$prev_kind" ]] || { print -- full; return; }
   [[ -n "$prev" && -n "$cur_base" && "$cur_base" == "$prev_base" && "$tree" == clean:* && "$old_tree" == clean:* ]] || { print -- full; return; }
-  cur_ic="$(rvd_ignore_case "$wt")"
+  [[ -n "$cur_ic" ]] || cur_ic="$(rvd_ignore_case "$wt")"
   [[ ( "$cur_ic" == true || "$cur_ic" == false ) && "$cur_ic" == "$prev_ic" ]] || { print -- full; return; }
   git -C "$wt" rev-parse -q --verify "$prev^{commit}" >/dev/null 2>&1 || { print -- full; return; }
   [[ "$(git -C "$wt" rev-parse "$prev^{commit}")" != "$(git -C "$wt" rev-parse HEAD)" ]] || { print -- full; return; }

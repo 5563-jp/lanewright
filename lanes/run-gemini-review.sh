@@ -190,10 +190,11 @@ PY
 deny_n="$(print -r -- "$gem_settings" | "$LANES_PY" -I -c 'import json, sys; print(len(json.load(sys.stdin)["permissions"]["deny"]))')"
 # 再利用の条件（指示・起点・設定・検証の設定・必須検証の使い回し・レビュー役・実際に渡す設定（拒否の一覧））。
 # 変わったら同じ HEAD でも省略しない（review-dedup.zsh の rvd_context）
-review_context() { rvd_context "$LANES_DIR" "$prompt" "$review_base" "$requested_mode" "$policy" "${GEMINI_MODEL:-}" "${GEMINI_EFFORT:-}" "$wt" "$checks_key" gemini "$gem_settings"; }
-context="$(review_context)"
+review_context() { rvd_context "$LANES_DIR" "$prompt" "$review_base" "$requested_mode" "$policy" "${GEMINI_MODEL:-}" "${GEMINI_EFFORT:-}" "$wt" "$checks_key" gemini "$gem_settings" "${1:-}"; }
+ignore_case="$(rvd_ignore_case "$wt")"
+context="$(review_context "$ignore_case")"
 tree="$(rvd_snapshot "$wt")" || lanes_die "レビュー前の内容確認に失敗"
-decided="$(rvd_decide_mode "$wt" "$prev_head" "$prev_v" "$context" "$(rvd_record_get "$record" context)" "$tree" "$(rvd_record_get "$record" tree)")"
+decided="$(rvd_decide_mode "$wt" "$prev_head" "$prev_v" "$context" "$(rvd_record_get "$record" context)" "$tree" "$(rvd_record_get "$record" tree)" "$ignore_case")"
 # 前のレビューで再利用の記録を戻しきれなかった印があれば、どの系列でも前回の記録を使わない（毎回 full。--mode delta も full にする）
 if rvd_reuse_blocked "$logdir"; then
   decided=full
@@ -212,7 +213,7 @@ if [[ "$prev_v" == 'VERDICT: NEEDS_FIX' ]]; then
   skip_same=0
   [[ -n "$(rvd_record_get "$record" report)" ]] || lanes_die "前回の未解決指摘本文が無い。復元してから再レビューする"
   if [[ "$requested_mode" != full ]] && ! rvd_reuse_blocked "$logdir" \
-     && [[ "$(rvd_fix_mode "$wt" "$prev_head" "$tree" "$(rvd_record_get "$record" tree)" "$review_base" "$(rvd_record_get "$record" base)" gemini "$(rvd_record_reviewer "$record")" "$(rvd_record_get "$record" ignore_case)")" == delta ]]; then
+     && [[ "$(rvd_fix_mode "$wt" "$prev_head" "$tree" "$(rvd_record_get "$record" tree)" "$review_base" "$(rvd_record_get "$record" base)" gemini "$(rvd_record_reviewer "$record")" "$(rvd_record_get "$record" ignore_case)" "$ignore_case")" == delta ]]; then
     mode=delta; base="$prev_head"
   else
     mode=full; base="$review_base"
@@ -948,7 +949,7 @@ gate="$(rvd_escalate "$round" "$verdict" "$gate")"
 (( ! publish_ok )) || cp -- "$plog" "$log"
 cat "$evidence"
 final_rc=$rc
-(( rc == 0 )) && rvd_save_state "$logdir" "$series" "$round" "$(git -C "$wt" rev-parse HEAD)" "$verdict" "$gate" "$label" "$context" "$snapshot_after" "$review_base" "$plog" "$pending_note" "$blocking_previous" gemini "$(rvd_ignore_case "$wt")"
+(( rc == 0 )) && rvd_save_state "$logdir" "$series" "$round" "$(git -C "$wt" rev-parse HEAD)" "$verdict" "$gate" "$label" "$context" "$snapshot_after" "$review_base" "$plog" "$pending_note" "$blocking_previous" gemini "$(rvd_stable_ignore_case "$wt" "$ignore_case")"
 (( rc == 0 )) && [[ "$verdict" != "VERDICT: CLEAN" && "$verdict" != "VERDICT: NEEDS_FIX" ]] && final_rc=3   # 完走したのに VERDICT が無い
 lanes_mark_done "$final_rc" "$verdict" "gemini rc=$rc gate=$gate $sevsum"
 exit $final_rc
