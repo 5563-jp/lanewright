@@ -3,7 +3,7 @@
 # 実行: zsh lanes/tests/test-codex-verdict.sh
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate; lanes_test_conf_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
 LANES_DIR="${0:A:h:h}"; source "$LANES_DIR/_common.sh"
 F="${0:A:h}/fixtures/codex-verdict"
 pass=0; fail=0

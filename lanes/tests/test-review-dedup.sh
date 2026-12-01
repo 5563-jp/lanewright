@@ -3,7 +3,7 @@
 # 実行: zsh -f lanes/tests/test-review-dedup.sh（キットのルートから）
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate; lanes_test_conf_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 LANES_DIR="${0:A:h:h}"; source "$LANES_DIR/_common.sh"; source "$LANES_DIR/review-dedup.zsh"
 scratch_root="${LANES_SCRATCH:-${TMPDIR:?LANES_SCRATCH または TMPDIR が必要}}"

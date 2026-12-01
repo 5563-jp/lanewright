@@ -4,7 +4,7 @@
 # 構成（LANES_TOOLS、未指定なら full）に gemini が無いときは停止だけ確かめて exit 77（対象外）。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate; lanes_test_conf_isolate --keep-tools
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate --keep-tools "$0" "$@"; lanes_test_git_isolate
 LANES_DIR="${0:A:h:h}"
 scratch_base="${LANES_SCRATCH:-${TMPDIR:-/tmp}}"
 [[ -d "$scratch_base" ]] || { print -u2 '一時領域の親ディレクトリが必要'; exit 2; }

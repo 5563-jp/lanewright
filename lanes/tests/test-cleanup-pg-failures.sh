@@ -4,7 +4,7 @@
 # 逃がし先が指定されていないときに /tmp などの一時領域の外へソケットを作らないことも確かめる。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate; lanes_test_conf_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
 TEST_DIR="${0:A:h}"
 scratch_base="${LANES_SCRATCH:-$TMPDIR}"
 T="$(mktemp -d "$scratch_base/pf.XXXXXX")"

@@ -579,9 +579,8 @@ LANES_LINT_STRICT=1 zsh selftest.sh --test tests/test-lint.sh   # shellcheck が
   実行前後でキットの HEAD・いまの枝・ref（リモート追跡の `refs/remotes/` と他の worktree で checkout 中の枝も含む。リモートの名前を使った push はリモート追跡の ref が動くのでここで見つかる）・stash・worktree の一覧・`git status --ignored`・ファイルの中身と索引の指紋（無視対象の `logs/` の中身は除く）・git の設定ファイル（共通の `.git/config` と `config.worktree`）・`info/` の下（`exclude`・`attributes` など）・`objects/info/alternates`・hooks（下のフォルダも）を比べ（値は出さず指紋だけ比べる）、変わっていたら赤にします。
   テストの PATH には偽の `gh` を置き、GitHub の認証関連の環境変数を外し、git の通信を `GIT_ALLOW_PROTOCOL=file`（ローカルのパスどうしだけ）にして渡します。同じリポで別の作業が枝や worktree を動かしたり fetch したりしている間は赤になるので、そのときは clone した場所で回してください。
   一時領域（`TMPDIR`）がキットの中にあると作業フォルダがキットの中にできてしまうので、`selftest.sh` は使い方の誤り（exit 2）として止まります。キットの外の一時フォルダを `TMPDIR` に渡してください。
-  各テストも冒頭で `lanes/tests/_git-isolate.sh` を読み、`lanes_test_git_isolate` で同じ git 変数を外して `GIT_CEILING_DIRECTORIES`（git がリポを探して上へ上がらない境目）を一時領域に置き、
-  一時リポを作った直後に `git rev-parse --show-toplevel` がその一時ディレクトリであることを確かめます（違えば即失敗）。
-  あわせて `lanes_test_conf_isolate`（構成ごとのテストは `--keep-tools` 付き）で `LANES_CONF` を実在しないパス（`/dev/null/lanes.conf`）へ向け、呼び出し元の設定・CLI・認証の環境変数（`selftest.sh` と共通の一覧）を外すので、テストを 1 本だけ直接回しても利用者の `lanes.conf` や環境変数で結果が変わりません。
+  各テストも冒頭で `lanes/tests/_git-isolate.sh` を読み、`lanes_test_conf_isolate`（構成ごとのテストは `--keep-tools` 付き）で直接実行時は `selftest.sh` と共通の `lanes_test_exec_isolated`（空の環境 `env -i` から決めた変数と、`.config`・空の `.gemini/antigravity-cli` を持つ一時 `HOME`・偽 `gh`・`PYTHONDONTWRITEBYTECODE=1` だけを渡す）で自分自身を起動し直します（すでに隔離済みの `LANES_TEST_ISOLATED=1` があれば何もしないため、`selftest.sh` が渡す構成ごとの `LANES_TOOLS` や一時の `LANES_CONF`、親テストが渡す制御値も消しません）。続けて `lanes_test_git_isolate` で git 変数を一時ファイル無しで外して `GIT_CEILING_DIRECTORIES`（git がリポを探して上へ上がらない境目）を一時領域に置き、
+  一時リポを作った直後に `git rev-parse --show-toplevel` がその一時ディレクトリであることを確かめます（違えば即失敗）。テストを 1 本だけ直接回しても、利用者の `lanes.conf`・環境変数・`BASH_ENV`・`~/.zshenv`・`.gitconfig`・Gemini のログイン状態で結果が変わりません。
   経緯: 外から入った `GIT_DIR` / `GIT_WORK_TREE` で、テストの一時リポ作成がキットの `.git/config` に `core.worktree` を書き、作業枝にテスト用の空 commit を作った事故がありました。
 
 | テスト | 見ているもの |
@@ -600,7 +599,7 @@ LANES_LINT_STRICT=1 zsh selftest.sh --test tests/test-lint.sh   # shellcheck が
 | `test-prepare-screen-qa.sh` | 画面 QA の準備 |
 | `test-roles.sh` / `test-doctor.sh` | 4 構成の割り振り・入口の振り分け・構成に無い道具での停止・排他前の誤りの記録 / 起動前点検（未導入・未ログイン・API キーでのログイン・Gemini の端末サンドボックス） |
 | `test-config-export.sh` | 設定ファイルの値が Python の部品と `chk-run.sh` まで届くこと・数値のキーの確かめ・Claude レビューのツール集合と固定の拒否の一覧 |
-| `test-conf-isolate.sh` | テストを直接回したときに、利用者の設定ファイル（`lanes.conf`）と呼び出し元の設定環境変数を持ち込まないこと（zsh / bash 両対応・`selftest.sh` との一覧共有・全テストの呼び出し検査） |
+| `test-conf-isolate.sh` | テストを直接回したときに、`selftest.sh` と共通の `env -i`＋一時 `HOME` で起動し直し、利用者の設定ファイル（`lanes.conf`）・環境変数・`BASH_ENV`・`~/.zshenv`・`.gitconfig`・Gemini 未ログイン状態・Python バイトコード出力を持ち込まず、一時領域を作れないときは非 0 で止まり、`selftest.sh`（`--every-profile` を含む）が渡す構成値を保つこと |
 | `test-effort-override-note.sh` | 環境変数の effort が設定ファイル（無ければ既定）と違う値で勝っているときだけ、ランチャと `lanes-doctor.sh` が注意を出すこと。渡す値・子の環境は変えないこと |
 | `test-record-model-effort.sh` | 6 種類のレーンの `.pid` にモデルと effort が残り、子の CLI に実際に渡した引数と同じこと（Gemini 実装は `.pid` だけ）。証跡に「モデル / effort」の行が 1 行あること。起動ごとに変えた値（環境変数・自分用の名前の変数）・空にした設定の書き方。行の増えた `.pid` を `lanes-status.sh` が読めること |
 | `tests/test-install.sh` / `tests/test-no-private.sh` | 導入・アンインストール / 固有名・個人のパス・ID・鍵の形の機械検査（`LANES_PRIVATE_DENYLIST` で禁止語ファイルも指定可） |

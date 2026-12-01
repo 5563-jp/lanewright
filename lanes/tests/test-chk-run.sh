@@ -3,6 +3,7 @@
 # 実行: bash lanes/tests/test-chk-run.sh
 set -u
 [ -n "${ZSH_VERSION:-}" ] && setopt NO_BG_NICE SH_WORD_SPLIT 2>/dev/null || true
+source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
 caller_pwd=$(pwd -P) || exit 1
@@ -25,7 +26,7 @@ base_tmp="${base_tmp%/}"
 [ -n "$base_tmp" ] && [ -d "$base_tmp" ] || { echo "一時領域の親ディレクトリが無い: $base_tmp" >&2; exit 1; }
 real_base=$(cd "$base_tmp" && pwd -P) || { echo "一時領域の親を解決できない: $base_tmp" >&2; exit 1; }
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_git_isolate "$real_base"; lanes_test_conf_isolate
+lanes_test_git_isolate "$real_base"
 
 root=$(TMPDIR="$real_base" mktemp -d "$real_base/test-chk-run.XXXXXX") || { echo "一時領域の作成に失敗" >&2; exit 1; }
 real_root=$(cd "$root" && pwd -P) || { echo "一時領域の解決に失敗: $root" >&2; exit 1; }

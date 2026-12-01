@@ -2,7 +2,7 @@
 # 後片付けの破壊的経路を、使い捨て repo / 共有先だけで再現する。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate; lanes_test_conf_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
 SOURCE_DIR="${0:A:h:h}"
 T="$(mktemp -d "${LANES_SCRATCH:-$TMPDIR}/cleanup-safety.XXXXXX")"
 export LANES_SCRATCH_ROOT="$T/scratch" LANES_ARCHIVE_ROOT="$T/archive" LANES_NOTIFY=0
