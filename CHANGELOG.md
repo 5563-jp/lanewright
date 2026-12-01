@@ -7,6 +7,14 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 ## [Unreleased]
 
 ### 直したこと / Fixed
+- `lanes/_common.sh`（`lanes_parse_review`）: 重大度の印（`[P0]`〜`[P3]`）の数え方が、印（または太字の `**`）の直後が空白か行末である行だけを対象にしていたため、
+  `- [P1]（ブロックする）…`・`- **[P1]**（…）`・`- [P1]：…`・`- [P1]: …`・`- [P1]—…`・`- [P1]入力…` のように直後に空白が無い書き方や、
+  斜体・行内コード・アンダースコアの太字（`*[P1]*`・`_[P1]_`・`` `[P1]` ``・`__[P1]__`）で囲んだ書き方の指摘が件数 0 になり、最終行が `VERDICT: CLEAN` なら `CLEAN`（合格）に化けていた不具合と、
+  round 3 以降の後回し票（`followups`）にも同じ書き方の `P2`・`P3` が保存されなかった不具合を直した。
+  箇条書き・番号を外した行頭が（`*`・`_`・`` ` `` の飾りの後に）`[P0]`〜`[P3]` で始まれば直後の文字を問わず数え、同じ 1 つの式で `followups` の塊も作るようにした
+  （数えすぎる側にのみ倒れる。従来の半角空白・全角空白・行末の書き方や、行頭に印を付けない前回の指摘の解消確認行の扱いは変わらない。未使用だった `LANES_FINDING_RE` は削除した）。
+  `_common.sh` が `chk-run.sh` とレビュー再利用の条件に入るため、更新後は `chk-run.sh` を 1 回通し直し、前回 `CLEAN` の系列の最初のレビューは 1 回 full になる。
+  / In `lanes/_common.sh` (`lanes_parse_review`), severity tags (`[P0]`-`[P3]`) were previously counted only when the tag (or `**`) was immediately followed by whitespace or end of line, so findings written without a space after the tag (such as `- [P1]（…）`, `- **[P1]**（…）`, `- [P1]：…`, `- [P1]: …`, `- [P1]—…`, `- [P1]text…`) or wrapped in italics, inline code, or underscore bold (`*[P1]*`, `_[P1]_`, `` `[P1]` ``, `__[P1]__`) were counted as 0—turning a trailing `VERDICT: CLEAN` into a false `CLEAN` and dropping `P2`/`P3` items of those forms from round-3+ `followups`. Any line starting (after optional list/number markers and `*`, `_`, or `` ` `` inline wrappers) with `[P0]`-`[P3]` is now counted regardless of what follows, and the same single expression builds `followups` blocks (erring only on the side of counting more; existing space/full-width-space/end-of-line forms and resolved-finding lines without leading tags behave as before, and the unused `LANES_FINDING_RE` variable was removed). Because `_common.sh` is part of the `chk-run.sh` fingerprint and review reuse key, re-run `chk-run.sh` once after updating and expect the first review on a previously `CLEAN` series to run in full.
 - `lanes/_common.sh`（`lanes_parse_review`）: 合格の判定行の候補（`VERDICT: CLEAN`・`PASS`）を行区切りの文字（`\v`・`\f`・`U+2028`・`U+2029` など）を理由に却下したとき、
   却下した事実まで捨てていたため、完了証明つきの Codex レビューで続く文に成功文の表現があると判定行が無かったものとして `CLEAN` を推定していた不具合と、
   末尾の判定の照合を整形後の文字列で比べていたため、本文途中の `VERDICT: CLEAN` と末尾の却下された候補を取り違えて `CLEAN` にしていた不具合を直した。

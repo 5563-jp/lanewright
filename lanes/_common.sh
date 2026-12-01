@@ -555,7 +555,6 @@ print(" ".join(out))
 PYCHECKS
 }
 
-LANES_FINDING_RE='^[[:space:]]*(([-*+]|[0-9]+[.)])[[:space:]]+)?(\*\*)?\[P'
 # review は extract と同じ判定に「整形前の元の本文の最後の空でない行が VERDICT 行そのものでなければ NONE」を足したもの（Claude・Gemini のレビューランチャが使う。
 # Codex のレビューは完了証明が最終判断の代わりなので codex を使う。実装・QA の自己申告は extract のまま）
 lanes_parse_review() {   # <log> <extract|review|infer|codex|checks|resolved|followups|P0|P1|P2|P3> [完了証明]
@@ -620,8 +619,10 @@ block = None
 # 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
 # 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
 for line, at in zip(lines, accepted_at):
+    # 箇条書き・番号を外した行頭が（行内の飾り *・_・` の後に）[P0]〜[P3] で始まれば、直後の文字を問わず指摘として数える
+    # （件数と followups の塊を同じ 1 つの式で決め、空白なしの [P1]（…）・[P1]：… などの数え落としを防ぐ）。
     content = re.sub(r"^(?:[-*+]|[0-9]+[.)])\s+", "", line)
-    finding = re.match(r"^(?:\*\*)?\[P([0-3])\](?:\*\*)?(?:\s|$)", content)
+    finding = re.match(r"^[*_`]*\[P([0-3])\]", content)
     if finding:
         findings[int(finding[1])] += 1
         block = [int(finding[1]), [line]]
