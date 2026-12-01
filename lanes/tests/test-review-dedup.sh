@@ -96,6 +96,34 @@ eq delta-note-fail  "$(rvd_delta_note . "${h1:0:12}" 2 refs/heads/no-such-branch
 eq delta-note-scope "$(rvd_delta_note . "${h1:0:12}" 2 | grep -c '差分の外の既存のコードは掘り返さない')" 1
 eq unresolved-noscope "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" 2 | grep -c '差分の外の既存のコードは掘り返さない')" 0
 if rvd_save_state logs invalid 1 "$h1" 'VERDICT: NONE' FIX invalid; then eq state-none accepted rejected; else eq state-none rejected rejected; fi
+# 41 件以上の commit（パイプの緩衝を超える量・merge 混在）でも SIGPIPE（141）で止まらず、非 merge の最新 40 件だけを出す
+"$LANES_PY" -I - "$h1" <<'PY_MANY' | git fast-import --quiet
+import sys
+base = sys.argv[1]
+pad = 'x' * 80
+sys.stdout.write(f'reset refs/heads/many\nfrom {base}\n')
+for i in range(1, 2501):
+    msg = f'many-{i} {pad}\n'.encode()
+    sys.stdout.write(f'commit refs/heads/many\ncommitter you <you@example.com> {1700000000 + i} +0000\ndata {len(msg)}\n')
+    sys.stdout.flush(); sys.stdout.buffer.write(msg)
+    if i == 1: sys.stdout.write(f'from {base}\n')
+    sys.stdout.write('\n')
+    if i == 2480:
+        mmsg = b'merge-in-many\n'
+        sys.stdout.write(f'commit refs/heads/many\ncommitter you <you@example.com> {1700009999} +0000\ndata {len(mmsg)}\n')
+        sys.stdout.flush(); sys.stdout.buffer.write(mmsg)
+        sys.stdout.write(f'merge {base}\n\n')
+PY_MANY
+prev_branch="$(git symbolic-ref --short HEAD)"
+git checkout -q many
+many_rc=0
+many_out="$(zsh -fc 'set -euo pipefail; source "$1"; rvd_delta_note "$2" "$3" 2 "$3"' _ "$LANES_DIR/review-dedup.zsh" . "$h1")" || many_rc=$?
+git checkout -q "$prev_branch"
+eq delta-note-many-rc    "$many_rc" 0
+eq delta-note-many-count "$(print -r -- "$many_out" | grep -cE -- '^- [0-9a-f]+ many-[0-9]+ ')" 40
+eq delta-note-many-first "$(print -r -- "$many_out" | grep -cE -- '^- [0-9a-f]+ many-2500 ')" 1
+eq delta-note-many-last  "$(print -r -- "$many_out" | grep -cE -- '^- [0-9a-f]+ many-2461 ')" 1
+eq delta-note-many-cut   "$(print -r -- "$many_out" | grep -cE -- 'many-2460 |merge-in-many')" 0
 print -- "---- 単体 $pass passed, $fail failed"
 (( fail == 0 ))
 
@@ -278,6 +306,7 @@ r, argv, done = launch(wt, 'review-r2', args=('--mode', 'delta'))
 dev = json.loads(next(a.split('=', 1)[1] for a in argv if a.startswith('developer_instructions=')))
 # 2 回目からは差分だけ: 前回 NEEDS_FIX の後も、前回レビューした HEAD からの delta で未解決指摘を引き継ぐ
 check('未解決本文引継ぎ-delta', '未解決の認証不具合' in dev and '箇条書き・引用・表・コードブロック・行内コード・太字にしない' in dev and argv[argv.index('--base') + 1] == reviewed and 'test: 別の変更' in dev and '差分の外の既存のコードは掘り返さない' in dev and 'モード: delta' in (wt / 'logs' / 'review-r2.evidence.md').read_text())
+check('解消確認なし-CLEAN禁止', 'VERDICT: NEEDS_FIX' in done)
 # 比較起点がより古いコミットへ変わったら、HEAD が進んでいても未確認の範囲を落とさないよう full に戻す
 wt2, older_base = repo('unresolved-base-change')
 (wt2 / 'pre.txt').write_text('前の変更'); git(wt2, 'add', 'pre.txt'); git(wt2, 'commit', '-qm', 'test: 前の変更')
@@ -285,9 +314,8 @@ middle_base = git(wt2, 'rev-parse', 'HEAD')
 (wt2 / 'first.txt').write_text('初回変更'); git(wt2, 'add', 'first.txt'); git(wt2, 'commit', '-qm', 'test: 初回変更')
 launch(wt2, 'review-r1', args=('--base', middle_base), body='- [P1] a.txt:1 未解決の認証不具合\nVERDICT: CLEAN')
 (wt2 / 'b.txt').write_text('修正'); git(wt2, 'add', 'b.txt'); git(wt2, 'commit', '-qm', 'test: 修正')
-r, argv, done = launch(wt2, 'review-r2', args=('--base', older_base), body='- [P1] 未解決の認証不具合\nVERDICT: NEEDS_FIX')
-check('起点変更時はNEEDS_FIX後もfull', argv[argv.index('--base') + 1] == older_base and 'モード: full' in (wt2 / 'logs' / 'review-r2.evidence.md').read_text())
-check('解消確認なし-CLEAN禁止', 'VERDICT: NEEDS_FIX' in done)
+r2, argv2, done2 = launch(wt2, 'review-r2', args=('--base', older_base), body='- [P1] 未解決の認証不具合\nVERDICT: NEEDS_FIX')
+check('起点変更時はNEEDS_FIX後もfull', argv2[argv2.index('--base') + 1] == older_base and 'モード: full' in (wt2 / 'logs' / 'review-r2.evidence.md').read_text() and 'VERDICT: NEEDS_FIX' in done2)
 (wt / 'c.txt').write_text('さらに直す'); git(wt, 'add', 'c.txt'); git(wt, 'commit', '-qm', 'test: さらに直す')
 r, argv, done = launch(wt, 'review-r3', args=('--mode', 'full'))
 dev = json.loads(next(a.split('=', 1)[1] for a in argv if a.startswith('developer_instructions=')))

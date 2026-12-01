@@ -88,13 +88,13 @@ zsh <kit>/lanes/detach-run.sh <launch.log> zsh <kit>/lanes/run-review.sh <worktr
 
 ## VERDICT とレビュー full / delta・ビルドの分担
 
-- **VERDICT（合否判定・全構成共通）**: 独立行の `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` で判定する。出力の未完了・途切れは指摘数より優先して `VERDICT: NONE`（`EXIT:3`）、P0/P1 があれば明示 `CLEAN` より `NEEDS_FIX` を優先する。レビュアーや QA が作業ツリーを書き換えた場合は `VERDICT: NEEDS_FIX`（`EXIT:4`）。label には round 番号を末尾 `-r<N>` で入れる（`rev-<票>-r<N>`）。
-- **どの構成でも使える機能（Codex レビュー・Claude レビューとも。仕組みは `<kit>/lanes/review-dedup.zsh` の 1 つ）**:
-  - `--mode auto`（既定）で full / delta / 省略を自動で選ぶ。`--round N` も使える。
-  - `full` になる条件: 初回、起点を確かめられないとき（比較起点が変わった・前回の HEAD が祖先でない・未保存変更がある・旧形式の記録・再利用記録の不整合）、前回 `NEEDS_FIX` の後に同じ HEAD のまま再実行したとき、または `--mode full` のとき。
-  - `delta`（前回レビューした HEAD からの差分レビュー）になる条件: 2 回目以降で、前回 `CLEAN` の後（条件一致・未保存変更なし）または前回 `NEEDS_FIX` の後（比較起点が同じ・未保存変更なし・HEAD が進んだ。前回の未解決指摘を全件引き継ぎ、独立行 `RESOLVED_PREVIOUS_FINDINGS: YES` が出るまで `CLEAN` にしない）。
-  - 省略（`skip-same-head`）になる条件: 前回 `CLEAN` かつ同一 HEAD・条件一致・未保存変更なしのとき（やり直すときだけ `--force`）。条件表は `docs/roles.md` を参照。
-  - round 2 までは P2 も `NEEDS_FIX` にする。round 3 以降は P0/P1 のみ停止とし、P2/P3 は `logs/<series>.followups.md` に保存して `VERDICT: CLEAN`（`GATE: MERGE_WITH_FOLLOWUP`）で通す。残件は後回し票に起票して別レーンで直す。
+- **VERDICT（合否判定と round 3 以降の後回し・全構成共通）**:
+  - 独立行の `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` で判定する。出力の未完了・途切れは指摘数より優先して `VERDICT: NONE`（`EXIT:3`）。レビュアーや QA が作業ツリーを書き換えた場合は `VERDICT: NEEDS_FIX`（`EXIT:4`）。
+  - label には round 番号を末尾 `-r<N>` で入れる（`rev-<票>-r<N>`。`--round N` でも可）。round 2 までは P0〜P2 があれば明示 `CLEAN` より `NEEDS_FIX` を優先する。round 3 以降は P0/P1 のみ停止とし、P2/P3 は `logs/<series>.followups.md` に保存したうえで、必須検証の成功確認があるときだけ `VERDICT: CLEAN`（`GATE: MERGE_WITH_FOLLOWUP`）で通す。残件は後回し票に起票して別レーンで直す。
+  - 前回 `NEEDS_FIX` の未解決指摘がある再レビューは、モード（`delta` / `full`）によらず、全件解消を示す独立行 `RESOLVED_PREVIOUS_FINDINGS: YES` が出るまで `CLEAN` にしない（round 3 以降で前回の指摘も P2/P3 だけかつ必須検証成功のときを除く）。
+- **レビューのモード（何を読むか・全構成共通。仕組みは `<kit>/lanes/review-dedup.zsh` の 1 つ）**:
+  - `--mode auto`（既定）で `full` / `delta` / 省略（`skip-same-head`）を自動で選ぶ。初回は `full`、2 回目以降は前回 `CLEAN`・`NEEDS_FIX` のどちらも原則として前回レビューした HEAD からの `delta`（前回 `NEEDS_FIX` の未解決指摘は常に全件引き継ぐ）、前回 `CLEAN` で同一 HEAD・条件一致・未保存変更なしなら省略（`skip-same-head`。やり直すときだけ `--force`）。
+  - 同じ HEAD のまま前回 `NEEDS_FIX` を再実行したときや、比較起点・レビュー役の変更、未保存変更などがあるときは `full` に戻る。条件の正本は `<kit>/docs/roles.md` の「モードの選び方」の表を参照。
   - 統合先の枝が無い repo では `--base <sha|branch>` を渡す（commit に解決できるもの）。
 - **必須検証の使い回し（どの構成でも）**: 最終 HEAD で `<kit>/lanes/chk-run.sh` を通した後のレビューは、ランチャが `chk-run.sh <worktree> --query` で記録を問い合わせ、同じ中身（tree・入力の指紋・確認コマンドの指紋）で通っていれば、レビュアーに typecheck / lint / unit を回させず済んだものとして判定する（`LANES_REVIEW_REUSE_CHECKS`。既定 1、0 で問い合わせない）。`chk-run.sh` とレビューは同じシェルから呼び、その間に作業ツリーを変えない。確かめたことになるのは確認コマンドに入れた項目だけ。
 - **記録が残ったことを確かめてからレビューを起動する**: `chk-run.sh` の出力に `recorded=` が出ていること（`record=no` なら理由を先に解決する）。記録が無いレビューは、読み取り専用の中で検証を回せず「必須検証が未完了」の指摘で終わり、直しのレーンでは直せない。`LANES_REVIEW_REQUIRE_CHECKS=1` の構成では、記録を使えないレビューは起動の前に止まる（`EXIT:2`。理由を解決して `chk-run.sh` からやり直す。回せない事情がある起動だけ `--allow-missing-checks`）
