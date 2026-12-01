@@ -44,7 +44,7 @@ scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "$scratch_base" && -d "$scratch_base" ]] || { print -u2 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }
 T="$(mktemp -d "${scratch_base%/}/test-reuse-launch.XXXXXX")"; T="${T:A}"
 trap 'st=$?; (( st != 0 )) || rm -rf -- "$T"' EXIT
-H="$T/home"; mkdir -p "$H"
+H="$HOME"; mkdir -p "$H"
 STUBS="$LANES_DIR/tests/stubs"
 # 呼び出し元の設定を持ち込まない（LANES_ で始まる変数・CLI のパス・モデル指定・chk-run の記録の場所・git の通信の制限を外す）
 for v in ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CHK_*]} CLAUDE_BIN CODEX_BIN GEMINI_BIN CLAUDE_MODEL CODEX_MODEL GEMINI_MODEL \
@@ -125,7 +125,11 @@ for tools in "claude codex" "claude"; do
   [[ -s "$wt/logs/launch.log" ]] || fail "[$kind] 起動ログが worktree の logs/ に無い（用意が誤り）"
   reused "$wt" "rev-$kind-r1" "[$kind] chk-run.sh の直後の本物の起動"
   pass "[$kind] chk-run.sh の直後に detach-run.sh 経由で起動したレビューが、親の記録を使い回す（node_modules・dist あり）"
-  if (( core_only )); then print -r -- "合格 $count 件（--core）"; exit 0; fi
+  if (( core_only )); then
+    print -r -- "core-pyshim: grow=${FAKE_PY_GROW-} dir=${FAKE_PY_DIR:+1}"
+    print -r -- "合格 $count 件（--core）"
+    exit 0
+  fi
 
   # レビューが logs/ に記録を書いた後も、chk-run.sh は同じ確認を省き、問い合わせも合う
   chk "$wt"; [[ "$REPLY" == *'skip=same-tree'* ]] || fail "[$kind] レビューの後の chk-run.sh が同じ確認を省かない: $REPLY"
@@ -545,11 +549,14 @@ pass "detach-run.sh は、呼び出し元の環境変数をそのまま子へ渡
 # （LANES_CHK_ENV_LOADED・lanes.env が export する設定キー・LANES_CHECK_PORT・LANES_CHECK_OUTDIR も持ち込まれ、作業場所は worktree）
 out="$(zsh -f "$SELF" --core 2>&1)" || { print -u2 -r -- "$out"; fail "そのまま回した --core が赤"; }
 [[ "$out" == *'合格 1 件（--core）'* ]] || { print -u2 -r -- "$out"; fail "そのまま回した --core が、確認を 1 件通していない（用意が誤り）"; }
+grep -qx 'core-pyshim: grow= dir=' <<< "$out" || { print -u2 -r -- "$out"; fail "そのまま回した --core の開始時環境が想定外"; }
 mkrepo wt-outer; wt="$REPLY"
 rc=0; out="$(LANES_CHECK_CMD="zsh -f ${(qq)SELF} --core" bash "$LANES_DIR/chk-run.sh" "$wt" 49996 "$T/chk-out-outer" 2>&1)" || rc=$?
 [[ "$rc" == 0 && "$out" == *'check=0（LANES_CHECK_CMD）'* ]] \
   || { print -u2 -r -- "$out"; tail -5 "$T/chk-out-outer/check.log" >&2 2>/dev/null || true; fail "chk-run.sh の確認コマンドの中から回した --core が赤（回す場所で結果が変わる。rc=$rc）"; }
 grep -qx '合格 1 件（--core）' "$T/chk-out-outer/check.log" || fail "chk-run.sh の中から回した --core が、確認を 1 件通していない（用意が誤り）"
+grep -q '^core-pyshim: grow=hop:.* dir=1$' "$T/chk-out-outer/check.log" \
+  || { cat "$T/chk-out-outer/check.log" >&2 2>/dev/null || true; fail "chk-run.sh の中から回した --core に Python 入口の環境差（FAKE_PY_GROW / FAKE_PY_DIR）が届いていない"; }
 pass "同じ確認（--core）を、そのまま回しても chk-run.sh の確認コマンドの中から回しても、結果は同じ（緑。回す場所で変わらない）"
 
 print -r -- "合格 $count 件"

@@ -11,21 +11,24 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   （`${XDG_CONFIG_HOME:-~/.config}/lanewright/lanes.conf`）や呼び出し元の環境変数・子のシェルの起動設定（`BASH_ENV`・`~/.zshenv`）・本物の
   `HOME` の設定（`.gitconfig`・`.gemini/antigravity-cli`）を読んで赤になり、「未設定」を試す場面で利用者の確認コマンド（`LANES_CHECK_CMD`）などが
   実際に動いていた（Issue #25）。`lanes/tests/_git-isolate.sh` に `selftest.sh` と共通の隔離実行処理（`lanes_test_exec_isolated` / `lanes_test_conf_isolate`）を
-  置き、直接実行時も空の環境（`env -i`）から決めた変数（`.config` と空の `.gemini/antigravity-cli` を持つ一時 `HOME`・スタブ CLI と偽 `gh`・
-  `PYTHONDONTWRITEBYTECODE=1`・`GIT_ALLOW_PROTOCOL=file`・`LANES_SCRATCH` / `LANES_TEST_*` / `LANES_PRIVATE_DENYLIST` / `LANES_LINT_STRICT` などの
-  テスト制御値、および構成ごとのテストの `LANES_TOOLS`）だけを渡して自分自身を起動し直すようにし、`lanes/tests/test-*.sh` の全本で呼ぶようにした
-  （すでに隔離済みの `LANES_TEST_ISOLATED=1` があれば再起動しないため、`selftest.sh --every-profile` などが渡す構成ごとの `LANES_TOOLS` や一時の
-  `LANES_CONF` もそのまま保たれる。一時ディレクトリを作れないときは未隔離のまま進めず非 0 で終了し、Git 変数の除去も一時ファイルに依存しない）。
+  置き、直接実行時も空の環境（`env -i`）から決めた変数（`.config` と空の `.gemini/antigravity-cli` を持つ一時 `HOME`・一時 `TMPDIR` / `TMPPREFIX`・
+  スタブ CLI と偽 `gh`・`PYTHONDONTWRITEBYTECODE=1`・`GIT_ALLOW_PROTOCOL=file`・`LANES_PRIVATE_DENYLIST` / `LANES_TEST_SOCKET_ROOT` /
+  `LANES_LINT_STRICT` と直接実行用の明示制御変数、および構成ごとのテストの `LANES_TOOLS`）だけを渡して自分自身を起動し直すようにし、
+  `lanes/tests/test-*.sh` の全本で呼ぶようにした（現在の `HOME` と一時 `HOME` 内の証票ファイルが一致して現に動いている隔離環境の中だけ再起動を省略し、
+  外から受け継いだ環境変数だけでは省略しないため、`selftest.sh --every-profile` が渡す構成ごとの `LANES_TOOLS` や一時の `LANES_CONF`、隔離済みの
+  親テストが渡す値も保たれる。ソケット逃がし先未指定時は元の浅い一時領域を使い、終了コード 77 でも調査ログが残っていれば保持する。一時ディレクトリを
+  作れないときは未隔離のまま進めず非 0 で終了し、Git 変数の除去も一時ファイルに依存しない）。
   / Running a test under `lanes/tests/test-*.sh` directly without `selftest.sh` (such as `zsh -f lanes/tests/test-chk-run.sh`) read the user's
   config file (`${XDG_CONFIG_HOME:-~/.config}/lanewright/lanes.conf`), caller environment variables, child shell startup files (`BASH_ENV`,
   `~/.zshenv`), and real `HOME` state (`.gitconfig`, `.gemini/antigravity-cli`), causing failures and running the user's real `LANES_CHECK_CMD`
   during unconfigured-case checks (Issue #25). Added shared clean-environment execution (`lanes_test_exec_isolated` / `lanes_test_conf_isolate`)
   in `lanes/tests/_git-isolate.sh` used by both `selftest.sh` and direct runs so every `lanes/tests/test-*.sh` re-executes itself under `env -i`
-  with only explicit variables and a temporary `HOME` (with `.config` and an empty `.gemini/antigravity-cli`, stub CLIs and fake `gh`,
-  `PYTHONDONTWRITEBYTECODE=1`, `GIT_ALLOW_PROTOCOL=file`, test-control variables such as `LANES_SCRATCH`, `LANES_TEST_*`, `LANES_PRIVATE_DENYLIST`,
-  and `LANES_LINT_STRICT`, plus `LANES_TOOLS` for per-profile tests). Runs already marked `LANES_TEST_ISOLATED=1` skip re-execution so per-profile
-  `LANES_TOOLS` and temporary `LANES_CONF` from `selftest.sh` stay intact; uncreatable temporary directories fail immediately instead of continuing
-  unisolated, and Git variable clearing no longer depends on temporary files.
+  with only explicit variables and a temporary `HOME` (with `.config` and an empty `.gemini/antigravity-cli`, temporary `TMPDIR` / `TMPPREFIX`,
+  stub CLIs and fake `gh`, `PYTHONDONTWRITEBYTECODE=1`, `GIT_ALLOW_PROTOCOL=file`, the three documented `selftest.sh` pass-through variables plus
+  explicit single-test overrides on direct runs, and `LANES_TOOLS` for per-profile tests). Re-execution is skipped only when the active temporary
+  `HOME` matches its live isolation stamp file rather than trusting an inherited environment variable alone, keeping per-profile `LANES_TOOLS`,
+  temporary `LANES_CONF`, and parent-to-child test variables intact; default socket fallback uses the original shallow temporary directory,
+  diagnostics kept on exit 77 are preserved, uncreatable temporary directories fail immediately, and Git variable clearing uses no temporary files.
 
 ## [0.1.15] - 前回の指摘の解消確認を、今回の指摘として数えないようにする / Keep resolved previous findings from counting as new ones
 

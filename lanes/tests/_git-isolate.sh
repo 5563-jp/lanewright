@@ -10,9 +10,10 @@
 # 使い方（テストの冒頭、set -euo pipefail / set -u の直後、LANES_DIR などの変数代入より前）:
 #   source "<このファイル>"; lanes_test_conf_isolate [--keep-tools] "$0" "$@"; lanes_test_git_isolate
 #     → lanes_test_conf_isolate [--keep-tools] "$0" "$@":
-#       まだ隔離環境に入っていなければ（LANES_TEST_ISOLATED!=1）、一時領域の下に一時 HOME（.config と空の .gemini/antigravity-cli 付き）と
-#       一時 TMPDIR / LANES_SCRATCH と偽 gh を作り、lanes_test_exec_isolated（env -i）で同じテスト自身を起動し直して同じ終了コードで終える。
-#       すでに隔離済み（selftest.sh や親テストからの実行で LANES_TEST_ISOLATED=1）なら、引数検査だけ通して何もしない
+#       現に動いている隔離環境の中（_LANES_TEST_ISOLATED の場所が現在の $HOME の実パスと一致し、その一時 HOME 内の証票ファイルの内容も一致）
+#       でなければ、一時領域の下に一時 HOME（.config・空の .gemini/antigravity-cli・証票ファイル付き）と一時 TMPDIR / TMPPREFIX / LANES_SCRATCH と
+#       偽 gh を作り、lanes_test_exec_isolated（env -i）で同じテスト自身を起動し直して同じ終了コードで終える（外から受け継いだ環境変数だけでは省略しない）。
+#       すでに隔離環境の中（selftest.sh や隔離済みの親テストからの実行）なら、引数検査だけ通して何もしない
 #       （selftest.sh が渡した構成ごとの LANES_TOOLS や一時 LANES_CONF、親テストが渡した変数を消さない）。
 #     → lanes_test_git_isolate [<base_dir>]:
 #       リポの場所・設定を差し替える git の環境変数を一時ファイル無しで外し、GIT_CEILING_DIRECTORIES（git がリポを探して上へ上がらない境目）を
@@ -56,44 +57,42 @@ lanes_test_git_isolate() {
   unset _lt_base
 }
 
-# 決めた環境（env -i）と一時 HOME でテストスクリプト 1 本を実行する（selftest.sh と lanes_test_conf_isolate の共通の入口）。
-# 使い方: lanes_test_exec_isolated <home> <tmp> <gh_dir> <socket_root> <tools> <script> [args...]
+# 決めた環境（env -i）と一時 HOME・証票でテストスクリプト 1 本を実行する（selftest.sh と lanes_test_conf_isolate の共通の入口）。
+# 使い方: lanes_test_exec_isolated [--direct-vars] <home> <tmp> <gh_dir> <socket_root> <tools> <script> [args...]
+#   selftest.sh は --direct-vars 無しで呼び、外から引き継ぐのは README の 3 つ（LANES_TEST_SOCKET_ROOT・LANES_PRIVATE_DENYLIST・LANES_LINT_STRICT）だけ。
+#   直接実行（lanes_test_conf_isolate）は --direct-vars 付きで呼び、単体実行用の明示 3 変数（TEST_CHK_RUN_ROOT・LANES_TEST_PGBIN・LANES_TEST_SOCKET_LIMIT）も渡す。
 lanes_test_exec_isolated() (
+  _lt_direct=0
+  if [ "${1:-}" = "--direct-vars" ]; then
+    _lt_direct=1
+    shift
+  fi
   _lt_home="$1"; _lt_tmp="$2"; _lt_gh="$3"; _lt_sock="$4"; _lt_tools="$5"; _lt_script="$6"
   shift 6
   mkdir -p "$_lt_home/.gemini/antigravity-cli" "$_lt_home/.config" "$_lt_tmp" "$_lt_gh" || exit 1
+  _lt_home_real="$(cd "$_lt_home" && pwd -P)" || exit 1
+  _lt_stamp="$(mktemp "$_lt_home_real/.lanes-iso.XXXXXX")" || exit 1
+  _lt_tok="${_lt_stamp##*/}"
+  printf '%s\n' "lanes-isolated:$_lt_tok" > "$_lt_stamp" || { rm -f -- "$_lt_stamp"; exit 1; }
   if [ ! -x "$_lt_gh/gh" ]; then
-    printf '%s\n' '#!/bin/sh' 'echo "selftest の偽 gh: 外部へは通信しない（未ログイン扱い）" >&2' 'exit 4' > "$_lt_gh/gh" || exit 1
-    chmod +x "$_lt_gh/gh" || exit 1
+    printf '%s\n' '#!/bin/sh' 'echo "selftest の偽 gh: 外部へは通信しない（未ログイン扱い）" >&2' 'exit 4' > "$_lt_gh/gh" || { rm -f -- "$_lt_stamp"; exit 1; }
+    chmod +x "$_lt_gh/gh" || { rm -f -- "$_lt_stamp"; exit 1; }
   fi
   IFS= read -r _lt_first < "$_lt_script" || _lt_first=""
   case "$_lt_first" in
     *bash*) set -- /bin/bash -- "$_lt_script" "$@" ;;
     *)      set -- /bin/zsh -f -- "$_lt_script" "$@" ;;
   esac
-  _lt_names=""; _lt_val=""
-  if [ -n "${BASH_VERSION:-}" ]; then
-    _lt_names="$(compgen -e LANES_TEST_ || true)"
-  else
-    eval 'setopt shwordsplit; _lt_names="${(k)parameters[(I)LANES_TEST_*]}"'
+  if [ "$_lt_direct" = 1 ]; then
+    [ -z "${TEST_CHK_RUN_ROOT:-}" ] || set -- TEST_CHK_RUN_ROOT="$TEST_CHK_RUN_ROOT" "$@"
+    [ -z "${LANES_TEST_PGBIN:-}" ] || set -- LANES_TEST_PGBIN="$LANES_TEST_PGBIN" "$@"
+    [ -z "${LANES_TEST_SOCKET_LIMIT:-}" ] || set -- LANES_TEST_SOCKET_LIMIT="$LANES_TEST_SOCKET_LIMIT" "$@"
   fi
-  for _lt_k in $_lt_names; do
-    case "$_lt_k" in
-      LANES_TEST_ISOLATED|LANES_TEST_SOCKET_ROOT) continue ;;
-    esac
-    if [ -z "${BASH_VERSION:-}" ]; then
-      eval 'case "${(tP)_lt_k}" in *export*) ;; *) continue ;; esac'
-    fi
-    eval '_lt_val=$'"$_lt_k"
-    set -- "$_lt_k=$_lt_val" "$@"
-  done
   [ -z "${_lt_sock:-}" ] || set -- LANES_TEST_SOCKET_ROOT="$_lt_sock" "$@"
-  [ -z "${TEST_CHK_RUN_ROOT:-}" ] || set -- TEST_CHK_RUN_ROOT="$TEST_CHK_RUN_ROOT" "$@"
-  [ -z "${LANES_LINT_KIT:-}" ] || set -- LANES_LINT_KIT="$LANES_LINT_KIT" "$@"
   [ -z "${LANES_LINT_STRICT:-}" ] || set -- LANES_LINT_STRICT="$LANES_LINT_STRICT" "$@"
   if [ -n "${LANES_PRIVATE_DENYLIST:-}" ]; then
     if [ -f "$LANES_PRIVATE_DENYLIST" ]; then
-      _lt_ddir="$(cd "$(dirname "$LANES_PRIVATE_DENYLIST")" && pwd -P)" || exit 1
+      _lt_ddir="$(cd "$(dirname "$LANES_PRIVATE_DENYLIST")" && pwd -P)" || { rm -f -- "$_lt_stamp"; exit 1; }
       _lt_deny="$_lt_ddir/$(basename "$LANES_PRIVATE_DENYLIST")"
     else
       _lt_deny="$LANES_PRIVATE_DENYLIST"
@@ -102,13 +101,14 @@ lanes_test_exec_isolated() (
   fi
   _lt_stubs="$_LANES_TEST_ISOLATE_DIR/stubs"
   exec /usr/bin/env -i \
-    LANES_TEST_ISOLATED=1 \
-    HOME="$_lt_home" \
+    _LANES_TEST_ISOLATED="$_lt_home_real:$_lt_tok" \
+    HOME="$_lt_home_real" \
     PATH="$_lt_stubs:$_lt_gh:${PATH:-/usr/bin:/bin}" \
     LANG=en_US.UTF-8 \
     TMPDIR="${_lt_tmp%/}/" \
+    TMPPREFIX="${_lt_tmp%/}/zsh" \
     LANES_SCRATCH="${_lt_tmp%/}" \
-    LANES_CONF="$_lt_home/.config/lanewright/lanes.conf" \
+    LANES_CONF="$_lt_home_real/.config/lanewright/lanes.conf" \
     LANES_NOTIFY=0 \
     LANES_TOOLS="$_lt_tools" \
     CLAUDE_BIN="$_lt_stubs/claude" \
@@ -133,23 +133,47 @@ lanes_test_conf_isolate() {
     echo "FAIL: lanes_test_conf_isolate: テストスクリプトのパス（\"\$0\" \"\$@\"）が必要: ${1:-（なし）}" >&2
     exit 2
   fi
-  if [ "${LANES_TEST_ISOLATED:-}" = 1 ]; then
-    unset _lt_keep_tools
-    return 0
-  fi
+  _lt_iso="${_LANES_TEST_ISOLATED:-}"
+  case "$_lt_iso" in
+    /*:.lanes-iso.?*)
+      _lt_iso_home="${_lt_iso%:*}"
+      _lt_iso_tok="${_lt_iso##*:}"
+      case "$_lt_iso_tok" in
+        */*|*[!A-Za-z0-9._-]*) ;;
+        *)
+          if [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then
+            _lt_cur_home="$(cd "$HOME" 2>/dev/null && pwd -P)" || _lt_cur_home=""
+            _lt_stamp="$_lt_iso_home/$_lt_iso_tok"
+            if [ "$_lt_cur_home" = "$_lt_iso_home" ] && [ -f "$_lt_stamp" ] && [ ! -L "$_lt_stamp" ]; then
+              IFS= read -r _lt_line < "$_lt_stamp" 2>/dev/null || _lt_line=""
+              if [ "$_lt_line" = "lanes-isolated:$_lt_iso_tok" ]; then
+                unset _lt_keep_tools _lt_iso _lt_iso_home _lt_iso_tok _lt_cur_home _lt_stamp _lt_line
+                return 0
+              fi
+            fi
+          fi ;;
+      esac ;;
+  esac
+  unset _lt_iso _lt_iso_home _lt_iso_tok _lt_cur_home _lt_stamp _lt_line
   _lt_script="$1"; shift
+  _lt_has_base=1
   if [ -n "${LANES_SCRATCH:-}" ]; then
     _lt_base="$LANES_SCRATCH"
   elif [ -n "${TMPDIR:-}" ]; then
     _lt_base="$TMPDIR"
   else
     _lt_base="/tmp"
+    _lt_has_base=0
   fi
   if [ ! -d "$_lt_base" ]; then
     echo "FAIL: 一時領域の親ディレクトリが無い: $_lt_base" >&2
     exit 1
   fi
-  _lt_work="$(mktemp -d "${_lt_base%/}/lt.XXXXXX" 2>/dev/null)" || _lt_work=""
+  _lt_base_real="$(cd "$_lt_base" 2>/dev/null && pwd -P)" || {
+    echo "FAIL: 一時領域の親ディレクトリを解決できない: $_lt_base" >&2
+    exit 1
+  }
+  _lt_work="$(mktemp -d "${_lt_base_real%/}/lt.XXXXXX" 2>/dev/null)" || _lt_work=""
   if [ -z "$_lt_work" ] || [ ! -d "$_lt_work" ]; then
     echo "FAIL: 隔離用の一時ディレクトリを作れない: $_lt_base" >&2
     exit 1
@@ -166,16 +190,20 @@ lanes_test_conf_isolate() {
     else
       _lt_sock="$LANES_TEST_SOCKET_ROOT"
     fi
+  elif [ "$_lt_has_base" = 1 ]; then
+    _lt_sock="$_lt_base_real"
   else
     _lt_sock="$_lt_work"
   fi
   trap 'rm -rf -- "$_lt_work" 2>/dev/null || true; exit 130' INT
   trap 'rm -rf -- "$_lt_work" 2>/dev/null || true; exit 143' TERM HUP
   _lt_rc=0
-  lanes_test_exec_isolated "$_lt_work/h" "$_lt_work/t" "$_lt_work/g" "$_lt_sock" "$_lt_tools" "$_lt_script" "$@" || _lt_rc=$?
+  lanes_test_exec_isolated --direct-vars "$_lt_work/h" "$_lt_work/t" "$_lt_work/g" "$_lt_sock" "$_lt_tools" "$_lt_script" "$@" || _lt_rc=$?
   trap - INT TERM HUP
-  if [ "$_lt_rc" = 0 ] || [ "$_lt_rc" = 77 ] || rmdir "$_lt_work/t" 2>/dev/null; then
+  if [ "$_lt_rc" = 0 ] || rmdir "$_lt_work/t" 2>/dev/null; then
     rm -rf -- "$_lt_work" 2>/dev/null || true
+  else
+    rm -rf -- "$_lt_work/h" "$_lt_work/g" 2>/dev/null || true
   fi
   exit "$_lt_rc"
 }

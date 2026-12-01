@@ -173,14 +173,16 @@ if [[ -n "$tmp_base" && -d "$tmp_base" ]]; then
     exit 2
   fi
 fi
-typeset -A kit_before
-for k in "${kit_kinds[@]}"; do kit_before[$k]="$(kit_state $k)"; done
-
 # macOS の mktemp はひな形を渡さないと $TMPDIR を見ないことがあるので、$TMPDIR があれば明示する
 # パスは短くする（テストの一時 PostgreSQL の Unix ソケットのパスは 103 バイトまで。深いと PG の試験ができず赤になる）
+# selftest 自身のヒアドキュメント・<<< も /tmp/zsh ではなくこの一時領域に置く（kit_state の前に TMPPREFIX を切り替える）
 if [[ -n "${TMPDIR:-}" && -d "$TMPDIR" ]]; then work="$(mktemp -d "${TMPDIR%/}/st.XXXXXX")"; else work="$(mktemp -d)"; fi
+work="${work:A}"
+TMPPREFIX="$work/zsh"
 red=0
-trap 'if (( red )); then print -r -- "ログ: $work"; else rm -rf -- "$work"; fi' EXIT
+trap 'rm -f -- "$work"/*/h/.lanes-iso.*(N); if (( red )); then print -r -- "ログ: $work"; else rm -rf -- "$work"; fi' EXIT
+typeset -A kit_before
+for k in "${kit_kinds[@]}"; do kit_before[$k]="$(kit_state $k)"; done
 # テストの一時 PostgreSQL のソケットの逃がし先。構成ごとの一時領域（$work/<番号>/t/s.XXXXXX）より浅い $work 直下を既定にする
 # （テストはその下に p.XXXXX を作る。一時領域の中なので後片付けで消える。それでも 103 バイトに収まらなければ、そのテストは対象外と理由を出す）
 if [[ -n "$sock_root_in" ]]; then socket_root="$sock_root_in"; else socket_root="$work"; fi
@@ -212,6 +214,7 @@ for p in "${profiles[@]}"; do
     t0=$SECONDS; rc=0
     # テストへ渡す環境と一時 HOME・偽 gh は lanes/tests/_git-isolate.sh の lanes_test_exec_isolated（直接実行と共用）で組み立てる
     lanes_test_exec_isolated "$home" "$tmp" "$work/g" "$socket_root" "${tools_of[$p]}" "$t" > "$log" 2>&1 || rc=$?
+    rm -f -- "$home"/.lanes-iso.*(N)
     secs=$(( SECONDS - t0 ))
     case "$rc" in
       0)
