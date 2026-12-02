@@ -555,7 +555,6 @@ print(" ".join(out))
 PYCHECKS
 }
 
-LANES_FINDING_RE='^[[:space:]]*(([-*+]|[0-9]+[.)])[[:space:]]+)?(\*\*)?\[P'
 # review は extract と同じ判定に「整形前の元の本文の最後の空でない行が VERDICT 行そのものでなければ NONE」を足したもの（Claude・Gemini のレビューランチャが使う。
 # Codex のレビューは完了証明が最終判断の代わりなので codex を使う。実装・QA の自己申告は extract のまま）
 lanes_parse_review() {   # <log> <extract|review|infer|codex|checks|resolved|followups|P0|P1|P2|P3> [完了証明]
@@ -614,17 +613,20 @@ findings = [0, 0, 0, 0]
 verdicts = []
 blocks = []
 block = None
-# splitlines が区切りにする文字のうち、上の行分けでは区切りにしないもの（\v・\f・FS・GS・RS・NEL・U+2028・U+2029）。
-# 0.1.9 までは splitlines で分けていたので、これらを含む行は判定行の途中で切れて、判定にならなかった。
-# 合格の候補（CLEAN・PASS）は、元の行にこれらがあれば採用しない（「VERDICT:」と「CLEAN」の間に挟まれた場合も、
-# 行頭に置いて字下げの数え方をすり抜けたコード例の場合も、同じ 1 つの条件で外す）。NEEDS_FIX は今までどおり拾う（厳しい側）。
-LINE_BREAK_CHARS = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+# 合格の候補（CLEAN・PASS）は、元の行に空白とタブ以外の空白類（\v・\f・U+2028・U+2029 などの行区切り文字や、
+# 全角空白・ノーブレークスペースなど）があれば採用しない（「VERDICT:」と「CLEAN」の間・行頭・行末・飾りの前後と内側のどれでも、
+# 同じ 1 つの条件で外し、review 経路の空白規則と揃える）。ただし「候補があった」事実は元の行番号とともに残し（None）、
+# 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
+# 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
 for line, at in zip(lines, accepted_at):
-    content = re.sub(r"^(?:[-*+]|[0-9]+[.)])\s+", "", line)
-    finding = re.match(r"^(?:\*\*)?\[P([0-3])\](?:\*\*)?(?:\s|$)", content)
+    # 箇条書き・番号・見出し（#〜######）を外した行頭が（行内の飾り *・_・` の後に）[P0]〜[P3]・［P0］〜［P3］・【P0】〜【P3】で
+    # 始まれば、直後の文字を問わず指摘として数える（件数と followups の塊を同じ 1 つの式で決め、見出しの指摘は塊を切らず新しく始める）。
+    content = re.sub(r"^(?:[-*+]|[0-9]+[.)]|#{1,6})\s+", "", line)
+    finding = re.match(r"^[*_`]*(\[P[0-3]\]|［P[0-3]］|【P[0-3]】)", content)
     if finding:
-        findings[int(finding[1])] += 1
-        block = [int(finding[1]), [line]]
+        level = int(finding[1][2])
+        findings[level] += 1
+        block = [level, [line]]
         blocks.append(block)
     elif block is not None:
         if re.match(r"^(?:[-*+]\s+)?(?:VERDICT:|#{1,6}\s|----)", line):
@@ -637,10 +639,9 @@ for line, at in zip(lines, accepted_at):
         if candidate.startswith(wrapper) and candidate.endswith(wrapper):
             candidate = candidate[len(wrapper):-len(wrapper)].strip()
     match = re.fullmatch(r"VERDICT:\s*(CLEAN|NEEDS_FIX|PASS)", candidate)
-    if match and match[1] != "NEEDS_FIX" and any(ch in raw_lines[at] for ch in LINE_BREAK_CHARS):
-        match = None
     if match:
-        verdicts.append((line, "CLEAN" if match[1] == "PASS" else match[1]))
+        rejected = match[1] != "NEEDS_FIX" and any(ch.isspace() and ch not in " \t" for ch in raw_lines[at])
+        verdicts.append((at, None if rejected else ("CLEAN" if match[1] == "PASS" else match[1])))
 if re.fullmatch(r"P[0-3]", mode):
     print(findings[int(mode[1])])
     sys.exit(0)
@@ -736,7 +737,7 @@ success = re.search(
     r"|\bdid not find any (?:discrete, actionable )?(?:bugs|issues)\b"
     r"|(?:修正が必要な(?:具体的な)?(?:不具合|問題)|新たな不具合|変更に問題|不具合|問題)は?"
     r"(?:確認できなかった|見つかりませんでした|見つからなかった)", text, re.I)
-explicit = bool(verdicts) and verdicts[-1][0] == lines[-1]
+explicit = bool(verdicts) and verdicts[-1][1] is not None and verdicts[-1][0] == accepted_at[-1]
 # レビュー役（Claude・Gemini）の最終判断は、整形前の元の本文の最後の空でない行（前後の空白を除く）が
 # `VERDICT: CLEAN` か `VERDICT: NEEDS_FIX` そのもの（前後に付けてよいのは空白とタブだけ）であるときだけ（判定はここ 1 か所）。
 # その行は、本文解析で採用した行そのもの（行番号で照合する）でなければならない。コード例（字下げ幅 4 以上）・引用・表・

@@ -101,8 +101,42 @@ check('確認した。\n\u2028    VERDICT: CLEAN','NONE')
 check('確認した。\nVERDICT:\u2029PASS','NONE')
 check('確認した。\nVERDICT:\x0cCLEAN','NONE')
 check('確認した。\nVERDICT:\u2028NEEDS_FIX','NEEDS_FIX')
-# 普通の合格の判定行は今までどおり
+# 合格の候補の行を行区切りの文字で却下したときも「候補があった」事実は残し、成功文だけで CLEAN と推定しない。
+# 末尾の判定の照合も元の行番号で行い、先頭の判定行と末尾の却下された候補を取り違えない。
+check('VERDICT: CLEAN\u2028\n単体テストに問題は見つからなかったが、結合時の修正が必要','NONE')
+check('VERDICT:\u2028CLEAN\n単体テストに問題は見つからなかったが、結合時の修正が必要','NONE')
+check('VERDICT: PASS\x0c\n問題は見つからなかった','NONE')
+check('単体テストに問題は見つからなかったが、結合時の修正が必要\n\u2028    VERDICT: CLEAN','NONE')
+check('VERDICT: CLEAN\nこの判定は取り消す\n\u2028    VERDICT: CLEAN','NONE')
+check('VERDICT: CLEAN\nこの判定は取り消す\nVERDICT: CLEAN\u2028','NONE')
+check('**VERDICT: CLEAN**\nこの判定は取り消す\n**VERDICT: CLEAN**\u2028','NONE')
+# 途中に却下した合格候補があっても、最後が正規の判定行ならその判定になり、NEEDS_FIX があれば厳しい側が優先される。
+check('VERDICT:\u2028CLEAN\n確認した。\nVERDICT: CLEAN','CLEAN')
+check('\u2028    VERDICT: CLEAN\n確認した。\nVERDICT: CLEAN','CLEAN')
+check('VERDICT:\u2028CLEAN\nVERDICT: NEEDS_FIX','NEEDS_FIX')
+check('VERDICT: NEEDS_FIX\n\u2028    VERDICT: CLEAN\nVERDICT: CLEAN','NEEDS_FIX')
+check('VERDICT: NEEDS_FIX\n\u2028    VERDICT: CLEAN','NONE')
+check('VERDICT: NEEDS_FIX\nVERDICT: CLEAN\n\u2028VERDICT: CLEAN','NONE')
+check('\u3000VERDICT: NEEDS_FIX\u3000\nVERDICT: CLEAN','NEEDS_FIX')
+# 空白とタブ以外の空白類（全角空白・ノーブレークスペースなど）を含む合格候補も却下し、成功文推定や途中行との照合で CLEAN にしない。
+check('VERDICT: CLEAN\n\u3000VERDICT: CLEAN\u3000','NONE')
+check('\u3000VERDICT: CLEAN\u3000','NONE')
+check('VERDICT: PASS\u00a0','NONE')
+check('VERDICT:\u3000CLEAN','NONE')
+check('- \u3000VERDICT: CLEAN','NONE')
+check('**\u3000VERDICT: CLEAN\u3000**','NONE')
+check('`\u00a0VERDICT: CLEAN`','NONE')
+check('\u3000VERDICT: CLEAN\u3000\n問題は見つからなかった','NONE')
+check('VERDICT: NEEDS_FIX\n\u3000VERDICT: CLEAN\u3000','NONE')
+check('書式例:\n    VERDICT: CLEAN\n変更に問題は見つからなかった','CLEAN')
+check('書式例:\n  \tVERDICT: CLEAN\n変更に問題は見つからなかった','CLEAN')
+# 普通の合格の判定行（行頭・前後の空白とタブ・行末の CR・箇条書き・太字・行内コード・PASS）は今までどおり
 check('確認した。\nVERDICT: CLEAN','CLEAN')
+check('確認した。\n  VERDICT: CLEAN\t','CLEAN')
+check('確認した。\r\nVERDICT: PASS\r\n','CLEAN')
+check('確認した。\n- VERDICT: CLEAN','CLEAN')
+check('確認した。\n**VERDICT: CLEAN**','CLEAN')
+check('確認した。\n`VERDICT: PASS`','CLEAN')
 check('No issues found.','NONE',tail=False)
 check('No issues found.','NONE',error=True)
 check('No issues found.','NONE',mutate=True)
@@ -114,6 +148,12 @@ check('Review was interrupted. No issues found.','NONE')
 check('[P2] 残件\nレビューを完了できませんでした\nVERDICT: CLEAN','NONE')
 check('[P1] 重大な残件\nReview was interrupted.','NONE')
 check('[P2] 残件\n```\n途切れた出力','NONE')
+check('- [P1]（ブロックする）入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
+check('- `[P1]`: 入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
+check('変更に問題は見つからなかった\n- [P2]（ブロックする）再試行の上限なし','NEEDS_FIX')
+check('### [P1] 入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
+check('- ［P1］（ブロックする）入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
+check('- 【P2】（ブロックする）再試行の上限なし\nVERDICT: CLEAN','NEEDS_FIX')
 # 中間イベントの本文は保存せず、受信時刻だけで監視上の生存を更新する。
 repo=root/'heartbeat'; (repo/'logs').mkdir(parents=True)
 subprocess.run(['git','init','-q',str(repo)],check=True)
@@ -286,5 +326,152 @@ LANES_REVIEW_CHECKS_REUSED=1 parse_case review 'VERDICT: CLEAN' "問題なし${n
 parse_case review  'VERDICT: CLEAN'     "問題なし"$'\r\n'"${skip_line}"$'\r\n'"VERDICT: CLEAN"$'\r\n'
 parse_case extract 'VERDICT: NEEDS_FIX' "- [P2] 判定行の無い残件${nl}${skip_line}"
 parse_case extract 'VERDICT: CLEAN'     "問題なし${nl}VERDICT: CLEAN${nl}| 検証 | 結果 |"
+# 却下した合格候補の保持と行番号照合（extract・review・infer の各経路）
+u2028=$'\xe2\x80\xa8'; u3000=$'\xe3\x80\x80'; u00a0=$'\xc2\xa0'
+parse_case extract 'VERDICT: NONE'      "VERDICT: CLEAN${u2028}${nl}単体テストに問題は見つからなかったが、結合時の修正が必要"
+parse_case extract 'VERDICT: NONE'      "VERDICT: CLEAN${nl}この判定は取り消す${nl}${u2028}    VERDICT: CLEAN"
+parse_case extract 'VERDICT: NONE'      "VERDICT: CLEAN${nl}この判定は取り消す${nl}VERDICT: CLEAN${u2028}"
+parse_case extract 'VERDICT: NONE'      "VERDICT: NEEDS_FIX${nl}VERDICT: CLEAN${nl}${u2028}VERDICT: CLEAN"
+parse_case extract 'VERDICT: CLEAN'     "VERDICT:${u2028}CLEAN${nl}VERDICT: CLEAN"
+parse_case extract 'VERDICT: NEEDS_FIX' "VERDICT:${u2028}CLEAN${nl}VERDICT: NEEDS_FIX"
+# 空白とタブ以外の空白類を含む合格候補は却下し、普通の合格の書き方と NEEDS_FIX の厳格検出は維持する
+parse_case extract 'VERDICT: NONE'      "VERDICT: CLEAN${nl}${u3000}VERDICT: CLEAN${u3000}"
+parse_case extract 'VERDICT: NONE'      "${u3000}VERDICT: CLEAN${u3000}"
+parse_case extract 'VERDICT: NONE'      "VERDICT: PASS${u00a0}"
+parse_case extract 'VERDICT: NONE'      "VERDICT:${u3000}CLEAN"
+parse_case extract 'VERDICT: NONE'      "- ${u3000}VERDICT: CLEAN"
+parse_case extract 'VERDICT: NONE'      "**${u3000}VERDICT: CLEAN${u3000}**"
+parse_case extract 'VERDICT: NONE'      "\`${u00a0}VERDICT: CLEAN\`"
+parse_case extract 'VERDICT: NONE'      "VERDICT: NEEDS_FIX${nl}${u3000}VERDICT: CLEAN${u3000}"
+parse_case extract 'VERDICT: CLEAN'     "${u3000}VERDICT: CLEAN${u3000}${nl}VERDICT: CLEAN"
+parse_case extract 'VERDICT: NEEDS_FIX' "${u3000}VERDICT: CLEAN${u3000}${nl}VERDICT: NEEDS_FIX"
+parse_case extract 'VERDICT: NEEDS_FIX' "${u3000}VERDICT: NEEDS_FIX${u3000}"
+parse_case extract 'VERDICT: CLEAN'     "VERDICT: CLEAN"
+parse_case extract 'VERDICT: CLEAN'     "  VERDICT: PASS${tab}"
+parse_case extract 'VERDICT: CLEAN'     $'確認した\r\nVERDICT: CLEAN\r\n'
+parse_case extract 'VERDICT: CLEAN'     "- VERDICT: CLEAN"
+parse_case extract 'VERDICT: CLEAN'     "**VERDICT: CLEAN**"
+parse_case extract 'VERDICT: CLEAN'     "\`VERDICT: CLEAN\`"
+parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}この判定は取り消す${nl}${u2028}    VERDICT: CLEAN"
+LANES_REVIEW_CHECKS_REUSED=1 parse_case review 'VERDICT: NONE'  "VERDICT: CLEAN${u2028}${nl}単体テストに問題は見つからなかったが、結合時の修正が必要"
+LANES_REVIEW_CHECKS_REUSED=1 parse_case review 'VERDICT: NONE'  "VERDICT: CLEAN${nl}この判定は取り消す${nl}${u2028}    VERDICT: CLEAN"
+parse_case review  'VERDICT: CLEAN'     "VERDICT:${u2028}CLEAN${nl}${skip_line}${nl}VERDICT: CLEAN"
+LANES_REVIEW_CHECKS_REUSED=1 parse_case review 'VERDICT: CLEAN' "${u2028}    VERDICT: CLEAN${nl}問題なし${nl}VERDICT: CLEAN"
+parse_case review  'VERDICT: NEEDS_FIX' "VERDICT:${u2028}CLEAN${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
+parse_case review  'VERDICT: NEEDS_FIX' "VERDICT: NEEDS_FIX${nl}${u2028}    VERDICT: CLEAN${nl}${skip_line}${nl}VERDICT: CLEAN"
+parse_case review  'VERDICT: NONE'      "- [P2] 指摘${nl}${skip_line}${nl}VERDICT: NEEDS_FIX${nl}${u2028}    VERDICT: CLEAN"
+parse_case review  'VERDICT: NEEDS_FIX' "${u3000}VERDICT: NEEDS_FIX${u3000}${nl}${skip_line}${nl}VERDICT: CLEAN"
+parse_case infer   'VERDICT: NONE'      "VERDICT: CLEAN${u2028}${nl}単体テストに問題は見つからなかったが、結合時の修正が必要"
+parse_case infer   'VERDICT: NONE'      "VERDICT: CLEAN${nl}この判定は取り消す${nl}${u2028}    VERDICT: CLEAN"
+parse_case infer   'VERDICT: NONE'      "${u3000}VERDICT: CLEAN${u3000}"
+parse_case infer   'VERDICT: NONE'      "VERDICT: CLEAN"
+parse_case infer   'VERDICT: NEEDS_FIX' "- [P2] 指摘${nl}VERDICT: CLEAN${u2028}"
+# Issue #43: 印の直後に空白が無い書き方・印の前の行内飾り（*・_・`・__）でも数え落とさず、followups にも同じ式で残す。
+# 完了証明つきの codex・review（使い回し有無）・extract・件数（P0〜P3）を一括で確かめる。
+make_proof() {   # <本文ファイル> <証明ファイル>
+  "$LANES_PY" -I -c 'import hashlib, json, pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+pathlib.Path(sys.argv[2]).write_text(json.dumps({"completed": True, "sha256": hashlib.sha256(raw).hexdigest()}))' "$1" "$2"
+}
+severity_case() {   # <名前> <期待 VERDICT> <期待 P0 P1 P2 P3> <本文>
+  local f="$T/sev.md" pf="$T/sev.proof.json" sev="" k r0 r1 ex cx
+  print -r -- "$4" > "$f"; make_proof "$f" "$pf"
+  for k in P0 P1 P2 P3; do sev+="$(lanes_count_findings "$f" $k) "; done; sev="${sev% }"
+  r0="$(lanes_review_verdict "$f")"
+  r1="$(LANES_REVIEW_CHECKS_REUSED=1 lanes_review_verdict "$f")"
+  ex="$(lanes_extract_verdict "$f")"
+  cx="$(lanes_codex_verdict "$f" "$pf")"
+  if [[ "$sev" == "$3" && "$r0" == "VERDICT: $2" && "$r1" == "VERDICT: $2" && "$ex" == "VERDICT: $2" && "$cx" == "VERDICT: $2" ]]; then
+    pass=$(( pass + 1 )); print -- "ok   severity($1) → $2 ($sev)"
+  else
+    fail=$(( fail + 1 )); print -- "FAIL severity($1) → sev='$sev' review='$r0' reused='$r1' extract='$ex' codex='$cx'（期待 $2 ($3)）"
+  fi
+}
+followup_case() {   # <名前> <期待rc:0|1> <期待出力> <本文>
+  local f="$T/fu.md" got="" rc=0
+  print -r -- "$4" > "$f"
+  got="$(lanes_parse_review "$f" followups)" || rc=$?
+  if (( rc == $2 )) && [[ "$got" == "$3" ]]; then
+    pass=$(( pass + 1 )); print -- "ok   followups($1) → rc=$rc"
+  else
+    fail=$(( fail + 1 )); print -- "FAIL followups($1) → rc=$rc got='${got//$'\n'/ / }'（期待 rc=$2 '${3//$'\n'/ / }'）"
+  fi
+}
+# Issue #43 の各書き方 × 最終行 VERDICT: CLEAN → 件数が数えられ、全経路で NEEDS_FIX になる
+severity_case 'issue43-全角括弧'        NEEDS_FIX '0 1 0 0' "- [P1]（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-半角括弧'        NEEDS_FIX '0 1 0 0' "- [P1](blocking) 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-太字+全角括弧'   NEEDS_FIX '0 1 0 0' "- **[P1]**（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-全角コロン'      NEEDS_FIX '0 1 0 0' "- [P1]：入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-半角コロン'      NEEDS_FIX '0 1 0 0' "- [P1]: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-ダッシュ'        NEEDS_FIX '0 1 0 0' "- [P1]—入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-文字直結'        NEEDS_FIX '0 1 0 0' "- [P1]入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-後ろ太字直結'    NEEDS_FIX '0 1 0 0' "- [P1]**太字の見出し** 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-行全体太字'      NEEDS_FIX '0 1 0 0' "- **[P1]：入力値の検証漏れ**${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-番号付きP0'      NEEDS_FIX '1 0 0 0' "1. [P0]: 権限検査の欠落${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-丸括弧番号P2'    NEEDS_FIX '0 0 1 0' "2) [P2]（ブロックする）再試行の上限なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue43-箇条書き無し'    NEEDS_FIX '0 1 0 0' "[P1]（重大）境界値の未検証${nl}${skip_line}${nl}VERDICT: CLEAN"
+# 印の前の行内飾り（斜体 *・_、太字 __、行内コード `、複合飾り）
+severity_case 'wrap-斜体アスタリスク'   NEEDS_FIX '0 1 0 0' "- *[P1]* 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'wrap-斜体アスタ直結'     NEEDS_FIX '0 1 0 0' "*[P1]*（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'wrap-斜体アンダースコア' NEEDS_FIX '0 1 0 0' "- _[P1]_（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'wrap-太字アンダースコア' NEEDS_FIX '0 1 0 0' "- __[P1]__（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'wrap-行内コード空白'     NEEDS_FIX '0 1 0 0' "- \`[P1]\` 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'wrap-行内コード直結'     NEEDS_FIX '0 1 0 0' "- \`[P1]\`: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'wrap-太字+行内コードP2'  NEEDS_FIX '0 0 1 0' "- **\`[P2]\`**（ブロックする）文言の不統一${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'wrap-太字斜体P0'         NEEDS_FIX '1 0 0 0' "- ***[P0]*** 秘密値の露出${nl}${skip_line}${nl}VERDICT: CLEAN"
+# 見出しの印（#〜######）と全角括弧（［P1］・【P1】）の各書き方 × 最終行 VERDICT: CLEAN
+severity_case 'heading-h1-p0'           NEEDS_FIX '1 0 0 0' "# [P0] 秘密値の露出${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-h2-p1'           NEEDS_FIX '0 1 0 0' "## [P1] 認可検査の欠落${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-h3-p1-直結'      NEEDS_FIX '0 1 0 0' "### [P1]（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-h4-太字p2'       NEEDS_FIX '0 0 1 0' "#### **[P2]**（ブロックする）再試行の上限なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-h6-行内コードp1' NEEDS_FIX '0 1 0 0' "###### \`[P1]\`: 境界値の未検証${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-行末のみ'        NEEDS_FIX '0 1 0 0' "### [P1]${nl}次行に本文${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'fw-bracket-空白p1'       NEEDS_FIX '0 1 0 0' "- ［P1］ 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'fw-bracket-直結p1'       NEEDS_FIX '0 1 0 0' "- ［P1］（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'fw-bracket-太字番号p0'   NEEDS_FIX '1 0 0 0' "1. **［P0］**：権限検査の欠落${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'lenticular-空白p1'       NEEDS_FIX '0 1 0 0' "- 【P1】 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'lenticular-直結p2'       NEEDS_FIX '0 0 1 0' "- 【P2】（ブロックする）一覧の並び順が戻る${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'lenticular-斜体箇条書き無し' NEEDS_FIX '0 1 0 0' "*【P1】*：境界値の未検証${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-lenticular-p1'   NEEDS_FIX '0 1 0 0' "### 【P1】 見出しと隅付き括弧の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-fw-bracket-p2'   NEEDS_FIX '0 0 1 0' "### \`［P2］\`（ブロックする）見出しと全角角括弧の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
+# 完了証明つき codex で VERDICT 行が無く成功文がある場合でも、空白なしの指摘があれば CLEAN 推定せず NEEDS_FIX になる
+print -r -- "変更に問題は見つからなかった${nl}- [P1]（ブロックする）例外時の後始末漏れ" > "$T/cx-succ.md"
+make_proof "$T/cx-succ.md" "$T/cx-succ.proof.json"
+cx_got="$(lanes_codex_verdict "$T/cx-succ.md" "$T/cx-succ.proof.json")"
+if [[ "$cx_got" == 'VERDICT: NEEDS_FIX' ]]; then pass=$(( pass + 1 )); print -- "ok   codex-proof-success-override → $cx_got"
+else fail=$(( fail + 1 )); print -- "FAIL codex-proof-success-override → $cx_got（期待 VERDICT: NEEDS_FIX）"; fi
+# followups: [P2]（…）・[P3]（…）や行内飾り・見出し・全角括弧の本文が保存され、指摘でない見出し・----・VERDICT:・後続の P1 で塊が切れる
+followup_case 'p2-全角括弧' 0 "- [P2]（ブロックする）一覧の並び順が戻る${nl}2行目の補足" \
+  "- [P2]（ブロックする）一覧の並び順が戻る${nl}  2行目の補足${nl}VERDICT: NEEDS_FIX"
+followup_case 'p3-全角括弧' 0 "- [P3]（ブロックしない）変数名の表記揺れ" \
+  "- [P3]（ブロックしない）変数名の表記揺れ${nl}VERDICT: CLEAN"
+followup_case 'p2-p3-複合と終端' 0 "- **[P2]**（ブロックする）指摘A${nl}補足A${nl}${nl}- \`[P3]\`：指摘B" \
+  "- **[P2]**（ブロックする）指摘A${nl}  補足A${nl}## まとめ${nl}ここは入らない${nl}- \`[P3]\`：指摘B${nl}----${nl}ここも入らない${nl}VERDICT: NEEDS_FIX"
+followup_case 'p2直後の空白なしp1を混ぜない' 0 "- [P2] 軽微な指摘" \
+  "- [P2] 軽微な指摘${nl}- [P1]（ブロックする）重大な指摘${nl}VERDICT: NEEDS_FIX"
+followup_case '見出し指摘で新塊を開始し非指摘見出しで終了' 0 \
+  "### [P2]（ブロックする）一覧の並び順が戻る${nl}再現手順の説明${nl}- 補足の箇条書き${nl}${nl}### 【P3】（ブロックしない）変数名の表記揺れ${nl}軽微な補足" \
+  "### [P2]（ブロックする）一覧の並び順が戻る${nl}再現手順の説明${nl}- 補足の箇条書き${nl}### 【P3】（ブロックしない）変数名の表記揺れ${nl}軽微な補足${nl}## まとめ${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
+followup_case '全角括弧と見出しの連続塊' 0 \
+  "- ［P2］（ブロックする）指摘A${nl}補足A${nl}${nl}#### **[P2]** 指摘B${nl}補足B${nl}${nl}- 【P3】：指摘C" \
+  "- ［P2］（ブロックする）指摘A${nl}  補足A${nl}#### **[P2]** 指摘B${nl}  補足B${nl}- 【P3】：指摘C${nl}----${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
+followup_case '見出しP2直後の見出しP1を混ぜない' 0 \
+  "### [P2] 軽微な指摘${nl}P2の本文" \
+  "### [P2] 軽微な指摘${nl}P2の本文${nl}### [P1] 重大な指摘${nl}P1の本文${nl}VERDICT: NEEDS_FIX"
+# 対照: 指摘なし・行頭に印の無い解消確認のみ・従来の半角空白／全角空白／行末・非対応の混在括弧・コード例や引用や表の中は変わらない
+severity_case '対照-指摘なし'           CLEAN     '0 0 0 0' "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-解消確認行のみ'     CLEAN     '0 0 0 0' "前回 P1「入力値の検証」: 解消済み（src/form.ts:20 で確認）${nl}- 前回 [P2]（ブロックする）並び順: 解消済み${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-従来の半角空白'     NEEDS_FIX '0 1 0 0' "- [P1] 従来の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-従来の全角空白'     NEEDS_FIX '0 0 1 0' "- [P2]${u3000}従来の全角空白の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-従来の行末'         NEEDS_FIX '0 1 0 0' "- [P1]${nl}  次行に本文${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'p3-全角括弧は件数1でCLEAN' CLEAN     '0 0 0 1' "- [P3]（ブロックしない）軽微な文言${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-lenticular-p3は件数1でCLEAN' CLEAN '0 0 0 1' "### 【P3】（ブロックしない）軽微な文言${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-従来のP3のみはCLEAN'  CLEAN     '0 0 0 1' "- [P3] 従来の軽微な文言${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-非対応の混在括弧'   CLEAN     '0 0 0 0' "- ［P1】 左右非対応の括弧${nl}- [P1］ 半角と全角の混在${nl}- 【P2] 隅付きと半角の混在${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-コード引用表は除外' CLEAN     '0 0 0 0' "${fence}${nl}- [P1]（コード内）${nl}${fence}${nl}    - [P1]（4空白字下げ）${nl}> - [P1]（引用）${nl}| - \`[P1]\`（表） | 値 |${nl}${skip_line}${nl}VERDICT: CLEAN"
+followup_case '対照-解消確認のみは保存なし' 1 '' \
+  "前回 P2「並び順」: 解消済み${nl}VERDICT: CLEAN"
+followup_case '対照-従来の半角全角行末' 0 "- [P2] 半角空白の指摘${nl}補足1${nl}${nl}- [P3]${u3000}全角空白の指摘${nl}${nl}- [P2]${nl}次行の指摘" \
+  "- [P2] 半角空白の指摘${nl}  補足1${nl}- [P3]${u3000}全角空白の指摘${nl}- [P2]${nl}  次行の指摘${nl}VERDICT: NEEDS_FIX"
 print -- "---- $pass passed, $fail failed"
 (( fail == 0 ))

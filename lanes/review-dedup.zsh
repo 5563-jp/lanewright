@@ -179,6 +179,30 @@ print(h.hexdigest())
 PY_GUARD
 }
 
+# 混入の点検（review-history-inspect.py の read_ignore_case）と同じ読み方で、対象リポジトリで有効な core.ignoreCase を返す。
+# 標準エラーが空のときだけ採用し、設定あり → true / false、未設定（exit 1・標準出力も空）→ false（Git の既定）、それ以外（警告・不正値・エラー）→ error
+rvd_ignore_case() {
+  "${LANES_PY:-python3}" -IB - "$1" <<'PY_IC'
+import os, subprocess, sys
+try:
+    p = subprocess.run(['git', '-C', sys.argv[1], 'config', '--bool', '--get', 'core.ignoreCase'],
+                       stdin=subprocess.DEVNULL, capture_output=True, env=dict(os.environ, LC_ALL='C'), timeout=30)
+except (OSError, subprocess.SubprocessError):
+    p = None
+v = p.stdout.strip() if p and not p.stderr else b''
+if p and not p.stderr and p.returncode == 0 and v in (b'true', b'false'):
+    print(v.decode())
+elif p and not p.stderr and p.returncode == 1 and not p.stdout:
+    print('false')
+else:
+    print('error')
+PY_IC
+}
+# 開始時に読んだ core.ignoreCase が終了時も同じ有効値（true / false）ならそのまま返し、変わっていたら空にする（記録に残さず次の修正回を full にする）
+rvd_stable_ignore_case() {
+  [[ ( "${2:-}" == true || "${2:-}" == false ) && "$(rvd_ignore_case "$1")" == "$2" ]] && print -- "$2" || true
+}
+
 # 起点・案件指示・設定・実装・テンプレの内容を条件に含める（値そのものは記録しない）。
 # 検証の設定（LANES_CHECK_CMD の値・対象の .lanes/check.sh の中身・package.json の scripts のうち検証に関わるもの）も含める。
 # 検証が「未導入」で CLEAN になった後に検証を足したら、同じ HEAD でも前回の結果を使わずにレビューし直す。
@@ -188,16 +212,19 @@ PY_GUARD
 # 読み取り専用の制限の設定（Gemini の拒否の一覧・Claude の使えるツールと拒否・Codex の sandbox）も [制限の設定] で入れる。
 # 制限を強めたら、前の制限の下で出た CLEAN を同じ HEAD でも使わない。
 # commit の作者の照合に使う有効な作者の設定（git config user.name / user.email）の指紋も入れる（値は入れない）。
-# 混入の点検が合わせる大文字・小文字の設定（対象リポジトリで有効な core.ignoreCase）も入れる。
-# <root> <prompt> <base> <mode> <policy> <model> <effort> [worktree] [使い回しの鍵] [レビュー役] [制限の設定]
+# 混入の点検が合わせる大文字・小文字の設定（対象リポジトリで有効な core.ignoreCase。未設定も false）も入れる。
+# <root> <prompt> <base> <mode> <policy> <model> <effort> [worktree] [使い回しの鍵] [レビュー役] [制限の設定] [開始時の ignore_case]
 rvd_context() {
-  "$LANES_PY" -I - "$@" <<'PY_CONTEXT'
+  local ic="${12:-}"
+  [[ -z "${8:-}" || -n "$ic" ]] || ic="$(rvd_ignore_case "$8")"
+  "$LANES_PY" -I - "$ic" "$@" <<'PY_CONTEXT'
 import hashlib, json, os, pathlib, subprocess, sys
-root, prompt, base, mode, policy, model, effort = sys.argv[1:8]
-wt = sys.argv[8] if len(sys.argv) > 8 else ''
-reuse = sys.argv[9] if len(sys.argv) > 9 else ''
-kind = sys.argv[10] if len(sys.argv) > 10 else ''
-restrict = sys.argv[11] if len(sys.argv) > 11 else ''
+ic = sys.argv[1]
+root, prompt, base, mode, policy, model, effort = sys.argv[2:9]
+wt = sys.argv[9] if len(sys.argv) > 9 else ''
+reuse = sys.argv[10] if len(sys.argv) > 10 else ''
+kind = sys.argv[11] if len(sys.argv) > 11 else ''
+restrict = sys.argv[12] if len(sys.argv) > 12 else ''
 h = hashlib.sha256()
 for value in [base, mode, policy, model, effort, 'checks-reuse:' + reuse, 'reviewer:' + kind, 'restrict:' + restrict]: h.update(value.encode() + b'\0')
 h.update(pathlib.Path(prompt).read_bytes() + b'\0')
@@ -237,23 +264,19 @@ if wt:
         except (OSError, subprocess.SubprocessError):
             value = b'error'
         h.update(b'author-' + key.encode() + b':' + value + b'\0')
-    # 混入の点検（review-history-inspect.py）が合わせる、対象リポジトリで有効な core.ignoreCase（同じ読み方）。
-    # 設定を変えたら無視の判定が変わり得るので、同じ HEAD でも前回の結果を使わない
-    try:
-        p = subprocess.run(['git', '-C', wt, 'config', '--bool', '--get', 'core.ignoreCase'], stdin=subprocess.DEVNULL,
-                           capture_output=True, timeout=30)
-        value = b'rc:%d:' % p.returncode + p.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        value = b'error'
-    h.update(b'core.ignoreCase:' + value + b'\0')
+    # 混入の点検（review-history-inspect.py）が合わせる、対象リポジトリで有効な core.ignoreCase（rvd_ignore_case と同じ読み方）。
+    # 未設定と明示した false は同じ false にそろえ、設定を変えたときだけ前回の結果を使わない
+    h.update(b'core.ignoreCase:' + ic.encode() + b'\0')
 print(h.hexdigest())
 PY_CONTEXT
 }
 
-# 前回 CLEAN・条件一致・前後とも未保存変更なしの場合だけ省略または delta にする。
+# 前回 CLEAN・条件一致・有効な core.ignoreCase が確かめられる・前後とも未保存変更なしの場合だけ省略または delta にする。
 rvd_decide_mode() {
-  local wt="$1" prev="$2" verdict="${3:-}" context="${4:-}" old_context="${5:-}" tree="${6:-}" old_tree="${7:-}" head
+  local wt="$1" prev="$2" verdict="${3:-}" context="${4:-}" old_context="${5:-}" tree="${6:-}" old_tree="${7:-}" ic="${8:-}" head
   [[ "$verdict" == 'VERDICT: CLEAN' && -n "$context" && "$context" == "$old_context" && "$tree" == clean:* && "$old_tree" == clean:* ]] || { print -- full; return; }
+  [[ -n "$ic" ]] || ic="$(rvd_ignore_case "$wt")"
+  [[ "$ic" == true || "$ic" == false ]] || { print -- full; return; }
   [[ -n "$prev" ]] && git -C "$wt" rev-parse -q --verify "$prev^{commit}" >/dev/null 2>&1 || { print -- full; return; }
   head="$(git -C "$wt" rev-parse HEAD)"
   if [[ "$(git -C "$wt" rev-parse "$prev^{commit}")" == "$head" ]]; then
@@ -326,12 +349,13 @@ rvd_previous_followups() {
 
 # <logdir> <series> <round> <head> <verdict> <gate> <label> <context> <tree> <base> <report> [未解決本文] [前回の解消確認必須:0|1]
 #   [レビュー役: codex|claude|gemini]（入口の run-review.sh が、同じ系列の r2 以降を同じレビュー役で続けるのに読む。rvd_prev_reviewer）
+#   [有効な core.ignoreCase: true|false]（修正回の rvd_fix_mode が、無視設定の変更で全体を見直すのに読む）
 rvd_save_state() {
   [[ "$5" == 'VERDICT: CLEAN' || "$5" == 'VERDICT: NEEDS_FIX' ]] || return 1
   local f; f="$(rvd_state_file "$1" "$2")"
-  "$LANES_PY" -I - "$f" "$3" "$4" "$5" "$6" "$7" "${8:-}" "${9:-}" "${10:-}" "${11:-}" "${12:-}" "${13:-0}" "${14:-}" <<'PY_SAVE'
+  "$LANES_PY" -I - "$f" "$3" "$4" "$5" "$6" "$7" "${8:-}" "${9:-}" "${10:-}" "${11:-}" "${12:-}" "${13:-0}" "${14:-}" "${15:-}" <<'PY_SAVE'
 import json, os, pathlib, sys
-f, rnd, head, verdict, gate, label, context, tree, base, report, pending, blocking, reviewer = sys.argv[1:]
+f, rnd, head, verdict, gate, label, context, tree, base, report, pending, blocking, reviewer, ignore_case = sys.argv[1:]
 body = pathlib.Path(report).read_text(encoding='utf-8') if report else ''
 record = dict(last_round=rnd, last_head=head, last_verdict=verdict, last_gate=gate,
               last_label=label, last_context=context, last_tree=tree, last_base=base,
@@ -340,6 +364,9 @@ record = dict(last_round=rnd, last_head=head, last_verdict=verdict, last_gate=ga
 # レビュー役は分かるときだけ残す（渡されない旧の呼び出しは、読む側が証跡の見出しから判別する）
 if reviewer in ('codex', 'claude', 'gemini'):
     record['last_reviewer'] = reviewer
+# 有効な core.ignoreCase は true / false と分かるときだけ残す（読めない・渡されないときは残さず、次の修正回で full にする）
+if ignore_case in ('true', 'false'):
+    record['last_ignore_case'] = ignore_case
 tmp = pathlib.Path(f + '.tmp.' + str(os.getpid()))
 tmp.write_text(json.dumps(record, ensure_ascii=False) + '\n', encoding='utf-8')
 os.replace(tmp, f)
@@ -406,15 +433,19 @@ rvd_impl_gemini() {
 }
 
 # 前回 NEEDS_FIX の後の周回（round 2 以降）は差分だけを見る（1 回目は全体・2 回目からは差分）。
-# 前回レビューした HEAD が今の HEAD の祖先で、前後とも未保存変更が無く、比較起点（今の base == 前回の base）と
-# レビュー役（今の役 == 前回の役。rvd_record_reviewer）が同じだと確かめられるときだけ delta。
-# それ以外（起点変更・役の変更・役の分からない記録・旧記録・同じ HEAD・枝の作り直し・未保存変更）は full。
+# 前回レビューした HEAD が今の HEAD の祖先で、前後とも未保存変更が無く、比較起点（今の base == 前回の base）・
+# レビュー役（今の役 == 前回の役。rvd_record_reviewer）・有効な core.ignoreCase（rvd_ignore_case。未設定も false）が
+# 同じだと確かめられるときだけ delta。
+# それ以外（起点変更・役の変更・役の分からない記録・core.ignoreCase の変更や取得不能・旧記録・同じ HEAD・枝の作り直し・未保存変更）は full。
 # 役を変えたら、新しい役は元の変更を一度も見ていないので全体を見る（前回の指摘はどちらでも引き継ぐ）。
+# core.ignoreCase を変えたら、前の commit で足したパスの無視判定が変わり得るので全体を見直す。
 # 指示の変更（round 3 からの後回しの方針を含む）は前回の指摘の引き継ぎで足りるので、ここでは見ない。
-rvd_fix_mode() {   # <worktree> <前回の head> <今の tree> <前回の tree> <今の base> <前回の base> <今の役> <前回の役> → delta / full
-  local wt="$1" prev="$2" tree="${3:-}" old_tree="${4:-}" cur_base="${5:-}" prev_base="${6:-}" cur_kind="${7:-}" prev_kind="${8:-}"
+rvd_fix_mode() {   # <worktree> <前回の head> <今の tree> <前回の tree> <今の base> <前回の base> <今の役> <前回の役> <前回の ignore_case> [今の ignore_case] → delta / full
+  local wt="$1" prev="$2" tree="${3:-}" old_tree="${4:-}" cur_base="${5:-}" prev_base="${6:-}" cur_kind="${7:-}" prev_kind="${8:-}" prev_ic="${9:-}" cur_ic="${10:-}"
   [[ -n "$cur_kind" && "$cur_kind" == "$prev_kind" ]] || { print -- full; return; }
   [[ -n "$prev" && -n "$cur_base" && "$cur_base" == "$prev_base" && "$tree" == clean:* && "$old_tree" == clean:* ]] || { print -- full; return; }
+  [[ -n "$cur_ic" ]] || cur_ic="$(rvd_ignore_case "$wt")"
+  [[ ( "$cur_ic" == true || "$cur_ic" == false ) && "$cur_ic" == "$prev_ic" ]] || { print -- full; return; }
   git -C "$wt" rev-parse -q --verify "$prev^{commit}" >/dev/null 2>&1 || { print -- full; return; }
   [[ "$(git -C "$wt" rev-parse "$prev^{commit}")" != "$(git -C "$wt" rev-parse HEAD)" ]] || { print -- full; return; }
   git -C "$wt" merge-base --is-ancestor "$prev" HEAD 2>/dev/null && { print -- delta; return; }
@@ -437,8 +468,7 @@ rvd_unresolved_note() {
 rvd_delta_note() {
   local wt="$1" prev="$2" round="$3" base_ref="${4:-origin/${LANES_BASE_BRANCH:-develop}}" base_label own=""
   if [[ "$base_ref" =~ '^[0-9a-f]{40}$' ]]; then base_label="${base_ref:0:12}"; else base_label="$base_ref"; fi
-  if own="$(git -C "$wt" log --no-merges --format='- %h %s' "$prev..HEAD" --not "$base_ref" 2>/dev/null)"; then
-    own="$(print -r -- "$own" | head -40)"
+  if own="$(git -C "$wt" log --no-merges --max-count=40 --format='- %h %s' "$prev..HEAD" --not "$base_ref" 2>/dev/null)"; then
     [[ -n "$own" ]] || own="- （merge だけ）"
   else
     own="- （commit 一覧を取得できない。上の範囲の差分をそのまま読む）"
