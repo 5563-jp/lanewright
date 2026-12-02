@@ -94,7 +94,7 @@ zsh <kit>/lanes/detach-run.sh <launch.log> zsh <kit>/lanes/run-review.sh <worktr
   - 前回 `NEEDS_FIX` の未解決指摘がある再レビューは、モード（`delta` / `full`）によらず、全件解消を示す独立行 `RESOLVED_PREVIOUS_FINDINGS: YES` が出るまで `CLEAN` にしない（round 3 以降で前回の指摘も P2/P3 だけかつ必須検証成功のときを除く）。
 - **レビューのモード（何を読むか・全構成共通。仕組みは `<kit>/lanes/review-dedup.zsh` の 1 つ）**:
   - `--mode auto`（既定）で `full` / `delta` / 省略（`skip-same-head`）を自動で選ぶ。初回は `full`、2 回目以降は前回 `CLEAN`・`NEEDS_FIX` のどちらも原則として前回レビューした HEAD からの `delta`（前回 `NEEDS_FIX` の未解決指摘は常に全件引き継ぐ）、前回 `CLEAN` で同一 HEAD・条件一致・未保存変更なしなら省略（`skip-same-head`。やり直すときだけ `--force`）。
-  - 同じ HEAD のまま前回 `NEEDS_FIX` を再実行したときや、比較起点・レビュー役の変更、未保存変更などがあるときは `full` に戻る。条件の正本は `<kit>/docs/roles.md` の「モードの選び方」の表を参照。
+  - 同じ HEAD のまま前回 `NEEDS_FIX` を再実行したときや、比較起点・レビュー役・有効な `core.ignoreCase`（ファイル名の大文字・小文字を区別しない Git 設定）の変更、未保存変更などがあるときは `full` に戻る。条件の正本は `<kit>/docs/roles.md` の「モードの選び方」の表を参照。
   - 統合先の枝が無い repo では `--base <sha|branch>` を渡す（commit に解決できるもの）。
 - **必須検証の使い回し（どの構成でも）**: 最終 HEAD で `<kit>/lanes/chk-run.sh` を通した後のレビューは、ランチャが `chk-run.sh <worktree> --query` で記録を問い合わせ、同じ中身（tree・入力の指紋・確認コマンドの指紋）で通っていれば、レビュアーに typecheck / lint / unit を回させず済んだものとして判定する（`LANES_REVIEW_REUSE_CHECKS`。既定 1、0 で問い合わせない）。`chk-run.sh` とレビューは同じシェルから呼び、その間に作業ツリーを変えない。確かめたことになるのは確認コマンドに入れた項目だけ。
 - **記録が残ったことを確かめてからレビューを起動する**: `chk-run.sh` の出力に `recorded=` が出ていること（`record=no` なら理由を先に解決する）。記録が無いレビューは、読み取り専用の中で検証を回せず「必須検証が未完了」の指摘で終わり、直しのレーンでは直せない。`LANES_REVIEW_REQUIRE_CHECKS=1` の構成では、記録を使えないレビューは起動の前に止まる（`EXIT:2`。理由を解決して `chk-run.sh` からやり直す。回せない事情がある起動だけ `--allow-missing-checks`）

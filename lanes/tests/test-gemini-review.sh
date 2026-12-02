@@ -39,17 +39,18 @@ scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "$scratch_base" && -d "$scratch_base" ]] || { print -u2 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }
 T="$(mktemp -d "${scratch_base%/}/test-gemini-review.XXXXXX")"; T="${T:A}"
 trap 'st=$?; (( st != 0 )) || rm -rf -- "$T"' EXIT
-H="$T/home"; mkdir -p "$H/.gemini/antigravity-cli"
+H="$T/home"; mkdir -p "$H/.gemini/antigravity-cli" "$H/.config"
 STUBS="$LANES_DIR/tests/stubs"
-# 呼び出し元の設定を持ち込まない（LANES_ / STUB_ / GEMINI_ で始まる変数・CLI のパス・モデル指定・chk-run の記録の場所を外す）
+# 呼び出し元の設定を持ち込まない（LANES_ / STUB_ / GEMINI_ で始まる変数・git の追跡出力・CLI のパス・モデル指定・chk-run の記録の場所を外す）
 for v in ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CHK_*]} ${(k)parameters[(I)STUB_*]} ${(k)parameters[(I)GEMINI_*]} \
+    ${(k)parameters[(I)GIT_TRACE*]} ${(k)parameters[(I)GIT_DEBUG*]} GIT_CURL_VERBOSE \
     CLAUDE_BIN CODEX_BIN CLAUDE_MODEL CODEX_MODEL CLAUDE_EFFORT CODEX_EFFORT CLAUDE_IMPL_PERMISSION_MODE CLAUDE_IMPL_ALLOWED_TOOLS \
     CODEX_IMPL_SANDBOX CODEX_REVIEW_SANDBOX XDG_CONFIG_HOME XDG_STATE_HOME; do
   unset "$v" 2>/dev/null || true
 done
 LANES_DIR="${0:A:h:h}"
 export HOME="$H" PATH="$STUBS:$PATH" LANES_CONF="$T/no-such.conf" LANES_NOTIFY=0 LANES_TOOLS="claude codex gemini"
-export LANES_SCRATCH_ROOT="$T/scratch" TMPDIR="$T/" LANES_SCRATCH="$T" XDG_STATE_HOME="$T/state"
+export LANES_SCRATCH_ROOT="$T/scratch" TMPDIR="$T/" LANES_SCRATCH="$T" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$T/state"
 export CLAUDE_BIN="$STUBS/claude" CODEX_BIN="$STUBS/codex" GEMINI_BIN="$STUBS/agy"
 export CHK_CACHE="$T/chk-cache/passed.tsv" PYTHONPYCACHEPREFIX="$T/pycache"
 export GEMINI_POLL_SEC=1 GEMINI_IDLE_GRACE=5 GEMINI_IDLE_RESUME_GRACE=5 GEMINI_NOOUTPUT_SEC=30 GEMINI_REVIEW_PRINT_TIMEOUT=20s
@@ -647,17 +648,131 @@ GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 au2 --m
 [[ "$(calls)" == 1 ]] || fail "作者の設定を変えたのに、同じ HEAD の前回の結果を使った"
 argcheck "設定を変えた後の照合で不一致を数えない" '"commit 2 件のうち 2 件の作者が" in a[-1] and "changed@example.com" not in a[-1]'
 pass "作者の設定（user.name / user.email）を変えたら、同じ HEAD でも前回の結果を使わずに照合し直す"
-# 混入の点検が合わせる大文字・小文字の設定（対象リポの core.ignoreCase）を変えたら、同じ HEAD でも前回の結果を使わない
-# （新しい系列で見る。round 3 からは後回しの方針が変わり、それだけで条件が変わるため）
-GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 aic --mode full
+# 混入の点検が合わせる大文字・小文字の設定（対象リポの core.ignoreCase）:
+# - 未設定と明示した false は同じ false として扱い、同じ HEAD なら前回の結果を使う
+# - 値を変えたら、同じ HEAD でも前回の結果を使わず、前回 NEEDS_FIX の修正回でも delta でなく full で履歴全体を再点検する
+# - 読み取りに失敗・警告が出るときは未設定にせず、前回 CLEAN でも再利用しない。終了確認後に変わった値は記録に残さない
+# - last_ignore_case の無い旧記録は最初の修正回だけ full になり、保存された次の修正回からは delta に戻る
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/global.gitconfig"
+newrepo aicrepo; L="$wt/logs"
+print -r -- $'logs/\n*.tmp' > "$wt/.gitignore"; git -C "$wt" add .gitignore; git -C "$wt" commit -qm 'test: *.tmp を無視する'
+git -C "$wt" update-ref refs/remotes/origin/develop HEAD
+git -C "$wt" config --unset core.ignorecase 2>/dev/null || true
+STUB_AGY_RESPONSE="$CLEAN" grv 0 aic-r1
 [[ "$(calls)" == 1 ]] || fail "新しい系列の 1 回目で agy を起動しなかった"
-GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 aic --mode full
-[[ "$(calls)" == 0 ]] || fail "同じ HEAD・同じ core.ignoreCase なのに agy を起動した"
-[[ "$(git -C "$wt" config --bool --get core.ignoreCase 2>/dev/null)" == true ]] && ic_next=false || ic_next=true
-git -C "$wt" config core.ignoreCase "$ic_next"
-GIT_CONFIG_GLOBAL="$T/global.gitconfig" STUB_AGY_RESPONSE="$CLEAN" grv 0 aic --mode full
-[[ "$(calls)" == 1 ]] || fail "core.ignoreCase を変えたのに、同じ HEAD の前回の結果を使った"
-pass "混入の点検が合わせる core.ignoreCase を変えたら、同じ HEAD でも前回の結果を使わずに点検し直す"
+git -C "$wt" config core.ignoreCase false
+STUB_AGY_RESPONSE="$CLEAN" grv 0 aic-r2
+[[ "$(calls)" == 0 ]] || fail "未設定のリポで core.ignoreCase=false を明示しただけなのに agy を起動した"
+has "$L/aic-r2.done" 'skip-same-head'
+git -C "$wt" config --unset core.ignoreCase
+STUB_AGY_RESPONSE="$CLEAN" grv 0 aic-r2
+[[ "$(calls)" == 0 ]] || fail "明示の false を消して未設定に戻しただけなのに agy を起動した"
+git -C "$wt" config core.ignoreCase true
+STUB_AGY_RESPONSE="$CLEAN" grv 0 aic-r2
+[[ "$(calls)" == 1 ]] || fail "core.ignoreCase を true に変えたのに、同じ HEAD の前回の結果を使った"
+# 設定ファイルの指定先がフォルダ・壊れた設定ファイルのとき、CLEAN でも同じ HEAD を省略しない
+mkdir -p "$T/ic-dir-cfg"; print -r -- '[bad' > "$T/ic-broken-cfg"
+for err_tag err_cfg in dir "$T/ic-dir-cfg" broken "$T/ic-broken-cfg"; do
+  newrepo "aicerr-$err_tag"; L="$wt/logs"
+  git -C "$wt" config --unset core.ignorecase 2>/dev/null || true
+  GIT_CONFIG="$err_cfg" STUB_AGY_RESPONSE="$CLEAN" grv 0 "aice-$err_tag-r1"
+  GIT_CONFIG="$err_cfg" STUB_AGY_RESPONSE="$CLEAN" grv 0 "aice-$err_tag-r2"
+  [[ "$(calls)" == 1 ]] || fail "core.ignoreCase を読めない（$err_tag）のに同じ HEAD の CLEAN を再利用した"
+  has "$L/aice-$err_tag-r2.evidence.md" 'モード: full'
+done
+pass "core.ignoreCase の未設定と明示した false は同じ再利用の値になり（同じ HEAD は省略）、true への変更や読取失敗では同じ HEAD でも点検し直す"
+newrepo aicfix; L="$wt/logs"
+print -r -- $'logs/\n*.tmp' > "$wt/.gitignore"; git -C "$wt" add .gitignore; git -C "$wt" commit -qm 'test: *.tmp を無視する'
+git -C "$wt" update-ref refs/remotes/origin/develop HEAD
+git -C "$wt" config --unset core.ignorecase 2>/dev/null || true
+print -r -- 'cached' > "$wt/UP.TMP"; git -C "$wt" add -f UP.TMP; git -C "$wt" commit -qm 'test: false の時点では当たらない UP.TMP'
+STUB_AGY_RESPONSE=$'- [P2] a.txt:1 文言の指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icf-r1
+hasnt "$L/icf-r1.prompt.md" 'UP.TMP（その commit の .gitignore の規則'
+change 'a.txt だけ直す 1'
+git -C "$wt" config core.ignoreCase false
+STUB_AGY_RESPONSE=$'- [P2] a.txt:1 まだ残る指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icf-r2
+has "$L/icf-r2.evidence.md" 'モード: delta'
+change 'a.txt だけ直す 1b'
+GIT_CONFIG="$T/ic-dir-cfg" STUB_AGY_RESPONSE=$'- [P2] a.txt:1 まだ残る指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icf-r2
+has "$L/icf-r2.evidence.md" 'モード: full'
+has "$L/icf-r2.prompt.md" '対象リポジトリの core.ignoreCase を読めない'
+change 'a.txt だけ直す 1c'
+STUB_AGY_RESPONSE=$'- [P2] a.txt:1 まだ残る指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icf-r2
+change 'a.txt だけ直す 2'
+git -C "$wt" config core.ignoreCase true
+STUB_AGY_RESPONSE=$'RESOLVED_PREVIOUS_FINDINGS: YES\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN' grv 0 icf-r2
+has "$L/icf-r2.evidence.md" 'モード: full'
+has "$L/icf-r2.prompt.md" 'UP.TMP（その commit の .gitignore の規則 *.tmp（.gitignore 2 行目）で無視される'
+has "$L/icf-r2.prompt.md" 'まだ残る指摘'
+has "$L/icf-r2.done" 'VERDICT: CLEAN'
+# 履歴の混入点検（review-history-inspect.py）にもモード選択時の core.ignoreCase（error を含む）をそのまま渡す:
+# 開始時と終了時が true なのに点検の瞬間だけ git config が false を返しても、開始時の true で UP.TMP の混入を検出し、
+# 開始時が error なのに点検の瞬間だけ false を返しても、勝手に false で照合せず「読めない」にする
+newrepo aicinsp; L="$wt/logs"
+print -r -- $'logs/\n*.tmp' > "$wt/.gitignore"; git -C "$wt" add .gitignore; git -C "$wt" commit -qm 'test: *.tmp を無視する'
+git -C "$wt" update-ref refs/remotes/origin/develop HEAD
+git -C "$wt" config core.ignoreCase true
+print -r -- 'cached' > "$wt/UP.TMP"; git -C "$wt" add -f UP.TMP; git -C "$wt" commit -qm 'test: true で当たる UP.TMP'
+real_git_grv="$(whence -p git)"; iwrap="$T/grv-insp-git"; mkdir -p "$iwrap"
+print -rl -- '#!/bin/sh' \
+  'if [ "${GIT_NO_LAZY_FETCH:-}" = 1 ]; then' \
+  '  case " $* " in *" config --bool --get core.ignoreCase "*) printf "%s\n" "$GRV_INSPECT_IC"; exit 0 ;; esac' \
+  'fi' \
+  'exec "$GRV_REAL_GIT" "$@"' > "$iwrap/git"
+chmod +x "$iwrap/git"
+GIT_NO_LAZY_FETCH=0 PATH="$iwrap:$PATH" GRV_REAL_GIT="$real_git_grv" GRV_INSPECT_IC=false \
+  STUB_AGY_RESPONSE=$'- [P2] a.txt:1 別件の指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icinsp-r1
+has "$L/icinsp-r1.prompt.md" 'UP.TMP（その commit の .gitignore の規則 *.tmp（.gitignore 2 行目）で無視される'
+python3 -IB -c 'import json, sys; assert json.load(open(sys.argv[1], encoding="utf-8")).get("last_ignore_case") == "true"' "$L/.icinsp.review-state" \
+  || fail "開始時・終了時とも true なのに last_ignore_case=true が残らない"
+GIT_NO_LAZY_FETCH=0 PATH="$iwrap:$PATH" GRV_REAL_GIT="$real_git_grv" GRV_INSPECT_IC=false GIT_CONFIG="$T/ic-dir-cfg" \
+  STUB_AGY_RESPONSE=$'- [P2] a.txt:1 別件の指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icinsp-err-r1
+has "$L/icinsp-err-r1.prompt.md" '対象リポジトリの core.ignoreCase を読めない'
+hasnt "$L/icinsp-err-r1.prompt.md" '禁止・無視対象・巨大ファイルに当たるパスは見つからなかった'
+# 終了時の整合性確認のあと保存直前に false → true へ変わっても、偽の true を保存せず次の修正回は full になる
+# （作業パスに $ やコマンド置換の形が含まれても、固定本文＋環境変数の git ラッパーは再解釈せず正しい場所を見る）
+pwn_grv="$T/grv-race-pwn"; pwn_grv_cmd="$T/grv-race-pwn-cmd"
+print -rl -- '#!/bin/sh' ': > "$GRV_PWN_MARK"' > "$pwn_grv_cmd"; chmod +x "$pwn_grv_cmd"
+sp_dir="$T/sp-\$stub-\$(\$GRV_PWN_CMD)-\`\$GRV_PWN_CMD\`"
+mkdir -p "$sp_dir"
+base="$sp_dir/base-aicrace"; wt="$sp_dir/wt-aicrace"; L="$wt/logs"
+git init -q -b main "$base"; lanes_test_assert_repo "$base"
+print -r -- 'logs/' > "$base/.gitignore"; print -r -- '元の内容 aicrace' > "$base/a.txt"
+git -C "$base" add -A
+git -C "$base" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'test: 初期化'
+git -C "$base" worktree add -q -b feat/aicrace "$wt"
+git -C "$wt" config user.name "Test User"; git -C "$wt" config user.email you@example.com; git -C "$wt" config commit.gpgSign false
+git -C "$wt" update-ref refs/remotes/origin/develop HEAD
+git -C "$wt" config core.ignoreCase false
+rwrap="$T/grv-race-git"; mkdir -p "$rwrap"
+print -rl -- '#!/bin/sh' \
+  '[ -f "$GRV_RACE_EVIDENCE" ] && "$GRV_REAL_GIT" -C "$GRV_RACE_WT" config core.ignoreCase true' \
+  'exec "$GRV_REAL_GIT" "$@"' > "$rwrap/git"
+chmod +x "$rwrap/git"
+PATH="$rwrap:$PATH" GRV_REAL_GIT="$real_git_grv" GRV_RACE_EVIDENCE="$L/icr-r1.evidence.md" GRV_RACE_WT="$wt" \
+  GRV_PWN_CMD="$pwn_grv_cmd" GRV_PWN_MARK="$pwn_grv" \
+  STUB_AGY_RESPONSE=$'- [P2] a.txt:1 競合指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icr-r1
+[[ ! -e "$pwn_grv" && "$(git -C "$wt" config --get core.ignoreCase)" == true ]] \
+  || fail "特殊文字を含む作業パスで git ラッパーが展開されたか、競合変更が発火していない"
+python3 -IB -c 'import json, sys; assert "last_ignore_case" not in json.load(open(sys.argv[1], encoding="utf-8"))' "$L/.icr.review-state" \
+  || fail "終了確認後に変わった core.ignoreCase を記録に残した"
+change '競合後の修正'
+STUB_AGY_RESPONSE=$'RESOLVED_PREVIOUS_FINDINGS: YES\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN' grv 0 icr-r2
+has "$L/icr-r2.evidence.md" 'モード: full'
+# 旧い版の記録（last_ignore_case が無い .review-state）で続く系列は、最初の修正回だけ full で見直し、保存後は delta に戻る
+wt="$T/wt-aicfix"; L="$wt/logs"
+python3 -I -c 'import json, sys
+p = sys.argv[1]; d = json.load(open(p, encoding="utf-8"))
+d["last_verdict"] = "VERDICT: NEEDS_FIX"; d["last_report"] = "- [P2] a.txt:1 旧記録の指摘\nVERDICT: NEEDS_FIX"; d.pop("last_ignore_case", None)
+open(p, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=False) + "\n")' "$L/.icf.review-state"
+change '旧記録の後の修正 1'
+STUB_AGY_RESPONSE=$'- [P2] a.txt:1 次の指摘（起きる条件: 普通の入力）\\nVERDICT: NEEDS_FIX' grv 0 icf-r2
+has "$L/icf-r2.evidence.md" 'モード: full'
+change '旧記録の後の修正 2'
+STUB_AGY_RESPONSE=$'RESOLVED_PREVIOUS_FINDINGS: YES\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN' grv 0 icf-r2
+has "$L/icf-r2.evidence.md" 'モード: delta'
+unset GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+pass "前回 NEEDS_FIX の修正回でも core.ignoreCase が変われば full で前の commit の混入まで再点検する（未設定→false は delta、設定警告・終了後変更・旧記録は full）"
 # 指示書はコマンドの形で書き換えない。親がレビュー範囲の commit の一覧（短い SHA と件名）と変更統計（git diff --stat）を埋め込み、
 # 子には履歴・作者を表示し得るコマンドを使わないよう書く。テンプレの履歴・作者の確認の項目は、固定の文言のまま埋め込みを参照する
 # 文に差し替える（full・delta とも）。案件固有の指示・前回の指摘本文にある git の呼び出し（git blame を含む）はそのまま渡して起動する
@@ -966,5 +1081,83 @@ assert "commit " + crsha + ' の A "cr\\r/x.secret"（その commit の .gitigno
 assert "見つからなかった" not in t, t
 ENDH3
 pass "親フォルダの木は末尾の / を付けて問い合わせる（通常ファイルに置き換わったフォルダの本文を取得しない・末尾が復帰文字のフォルダの規則で照合する）"
+# .gitignore の応答は、親フォルダの木が「通常ファイル」と示した本文だけを Trees.blobs に残し、
+# フォルダ（木）・リンク・サブモジュールの応答は点検中に貯め込まない（配下が変わるたびに木が増えても残らず、点検結果も変わらない）
+h5="$T/hist5"; git init -q -b main "$h5"; lanes_test_assert_repo "$h5"
+git -C "$h5" config user.name "Test User"; git -C "$h5" config user.email you@example.com; git -C "$h5" config commit.gpgSign false
+h5c() { git -C "$h5" add -f -A 2>/dev/null; git -C "$h5" commit -qm "test: $1" 2>/dev/null; }
+print -r -- 'x' > "$h5/a.txt"; h5c '起点'
+h5from="$(git -C "$h5" rev-parse HEAD)"
+mkdir -p "$h5/d_dir/.gitignore" "$h5/d_ln" "$h5/d_sub" "$h5/d_reg"
+print -r -- '*.log' > "$h5/d_dir/.gitignore/f1.txt"; print -r -- 'x' > "$h5/d_dir/a.log"
+print -r -- '*.log' > "$h5/d_ln/rules"; ln -s rules "$h5/d_ln/.gitignore"; print -r -- 'x' > "$h5/d_ln/a.log"
+print -r -- 'x' > "$h5/d_sub/a.log"
+print -r -- '*.log' > "$h5/d_reg/.gitignore"; print -r -- 'x' > "$h5/d_reg/a.log"
+git -C "$h5" add -f -A
+git -C "$h5" update-index --add --cacheinfo "160000,$h5from,d_sub/.gitignore"
+git -C "$h5" commit -qm 'test: 4 種類の .gitignore（1 回目）'
+print -r -- '*.log' > "$h5/d_dir/.gitignore/f2.txt"; print -r -- 'y' > "$h5/d_dir/b.log"
+print -r -- 'y' > "$h5/d_reg/b.log"
+h5c 'フォルダの .gitignore の配下を変え、通常ファイルの規則は同じまま変更を足す'
+python3 -I "$LANES_DIR/review-history-inspect.py" "$h5" "$h5from" "$T" > "$T/hist5.out" || fail "4 種類の .gitignore の点検処理が動かない"
+mkdir -p "$T/rhi-copy"; cp "$LANES_DIR/review-history-inspect.py" "$T/rhi-copy/review-history-inspect.py"
+python3 -IB - "$LANES_DIR/review-history-inspect.py" "$h5" "$h5from" "$T/hist5.out" "$T/rhi-copy/review-history-inspect.py" <<'ENDH5' || fail "通常ファイル以外の .gitignore の本文が残っている、または点検結果が違う: $T/hist5.out"
+import importlib.util, os, sys
+for mod_path in (sys.argv[1], sys.argv[5]):
+    spec = importlib.util.spec_from_file_location("rhi", mod_path)
+    rhi = importlib.util.module_from_spec(spec); spec.loader.exec_module(rhi)
+assert not os.path.exists(os.path.join(os.path.dirname(sys.argv[5]), "__pycache__")), "__pycache__ が作られた"
+wt, start, out = sys.argv[2], sys.argv[3], open(sys.argv[4], encoding="utf-8").read()
+env = dict(os.environ, LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="lanes-no-transport")
+commits, head = rhi.read_changes(wt, start, env)
+targets = [ch for _, _, cs in commits for ch in cs if not ch.deleted]
+ignores = {(ch.sha, d) for ch in targets for d in rhi.dirs_of(ch.path) or []}
+trees = rhi.Trees(wt, ignores, head, [ch.path for ch in targets if ch.new], env)
+kept = [(k[1], v) for k, v in trees.blobs.items() if v is not None]
+assert len(kept) == 2 and all(d == b"d_reg/" and v[1] == b"blob" and v[2] == b"*.log\n" for d, v in kept), kept
+assert kept[0][1] is kept[1][1], "同じ通常ファイルの .gitignore 本文を共有していない"
+for c, d in sorted(ignores):
+    if d != b"d_reg/":
+        assert trees.blobs[(c, d)] is None and trees.gitignore(c, d) == (b"", ""), (d, trees.blobs[(c, d)])
+bad = out.split("- 規則に反する混入")[1].split("- 要確認候補")[0]
+assert "- 判定できなかったもの（照合に失敗した。「該当なし」ではない）: 0 件。" in out, out
+assert "d_reg/a.log（その commit の .gitignore の規則 *.log（d_reg/.gitignore 1 行目）で無視される" in bad, bad
+assert "d_reg/b.log（その commit の .gitignore の規則 *.log（d_reg/.gitignore 1 行目）で無視される" in bad, bad
+for untouched in ("d_dir/", "d_ln/", "d_sub/"):
+    assert untouched not in bad, (untouched, bad)
+ENDH5
+# read_ignore_case も rvd_ignore_case と同じく、設定先がフォルダ・壊れた設定・読めない設定（警告あり）では未設定にせず None を返し、
+# 第 4 引数で core.ignoreCase（true / false / error / 空）が渡されたときは渡された値（空は自分で読む）に従う
+mkdir -p "$T/h5-dircfg"; print -r -- '[bad' > "$T/h5-badcfg"
+print -r -- $'[core]\n\tignoreCase = true' > "$T/h5-unrcfg"; chmod 000 "$T/h5-unrcfg"
+git -C "$h5" config --unset core.ignorecase 2>/dev/null || true
+python3 -IB - "$LANES_DIR/review-history-inspect.py" "$h5" "$T/h5-dircfg" "$T/h5-badcfg" "$T/h5-unrcfg" "$hi" "$hfrom" "$T" <<'ENDH5IC' || fail "read_ignore_case または第 4 引数の core.ignoreCase の扱いが期待と違う"
+import importlib.util, os, subprocess, sys
+spec = importlib.util.spec_from_file_location("rhi", sys.argv[1])
+rhi = importlib.util.module_from_spec(spec); spec.loader.exec_module(rhi)
+wt, dircfg, badcfg, unrcfg, hi, hfrom, tmpd = sys.argv[2:9]
+base_env = dict(os.environ, LC_ALL="C", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+assert rhi.read_ignore_case(wt, base_env) == "false"
+for bad in (dircfg, badcfg, unrcfg):
+    assert rhi.read_ignore_case(wt, dict(base_env, GIT_CONFIG=bad)) is None, bad
+assert rhi.read_ignore_case(wt, dict(base_env, GIT_TRACE="2")) is None
+subprocess.run(["git", "-C", wt, "config", "core.ignoreCase", "false"], check=True)
+assert rhi.read_ignore_case(wt, dict(base_env, GIT_CONFIG_GLOBAL=dircfg)) is None
+def run_cli(*extra):
+    p = subprocess.run([sys.executable, "-IB", sys.argv[1], hi, hfrom, tmpd, *extra], env=base_env, capture_output=True, text=True, check=True)
+    return p.stdout
+subprocess.run(["git", "-C", hi, "config", "core.ignoreCase", "false"], check=True)
+assert "UP.TMP（その commit の .gitignore の規則 *.tmp" in run_cli("true")
+for empty_arg in ((), ("",)):
+    out_f = run_cli(*empty_arg)
+    assert "UP.TMP（その commit の .gitignore の規則 *.tmp" not in out_f and "対象リポジトリの core.ignoreCase を読めない" not in out_f
+assert "対象リポジトリの core.ignoreCase を読めない" in run_cli("error")
+subprocess.run(["git", "-C", hi, "config", "core.ignoreCase", "true"], check=True)
+assert "UP.TMP（その commit の .gitignore の規則 *.tmp" not in run_cli("false") and "対象リポジトリの core.ignoreCase を読めない" not in run_cli("false")
+for empty_arg in ((), ("",)):
+    assert "UP.TMP（その commit の .gitignore の規則 *.tmp" in run_cli(*empty_arg)
+ENDH5IC
+chmod 600 "$T/h5-unrcfg"
+pass "点検は通常ファイルの .gitignore の本文だけを保持し、.pyc を作らず、core.ignoreCase の読み取り警告も判定不能にする"
 
 print -r -- "PASS: $count 件 / EXIT:0"
