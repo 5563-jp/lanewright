@@ -123,10 +123,11 @@ git -C "$T/ctl-repo" config user.name "Test User"; git -C "$T/ctl-repo" config u
 rc_hook=0
 /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp/" git -C "$T/ctl-repo" commit --allow-empty -qm "ctl" >/dev/null 2>&1 || rc_hook=$?
 (( rc_hook != 0 )) || { chmod 700 "$T/ro"; fail "対照の .gitconfig（hooksPath / gpgSign）で git commit が失敗していない"; }
-sys_val="$(/usr/bin/env -i HOME="$T/ok-tmp" GIT_CONFIG_SYSTEM="$T/fake-sys.gitconfig" PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp/" \
-  git config --get user.name 2>"$T/sys-ctl.err")"
-[[ "$sys_val" == "SysLeaked" && -s "$T/sys-ctl.err" ]] \
-  || { chmod 700 "$T/ro"; fail "対照のシステム設定（GIT_CONFIG_SYSTEM / trace2.normalTarget）が効いていない: val=$sys_val"; }
+rc_sys=0
+sys_val="$(/usr/bin/env -i HOME="$T/ok-tmp" GIT_CEILING_DIRECTORIES="$T" GIT_CONFIG_SYSTEM="$T/fake-sys.gitconfig" PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp/" \
+  git -C "$T/ok-tmp" config --get user.name 2>"$T/sys-ctl.err")" || rc_sys=$?
+(( rc_sys == 0 )) && [[ "$sys_val" == "SysLeaked" && -s "$T/sys-ctl.err" ]] \
+  || { chmod 700 "$T/ro"; fail "対照のシステム設定（GIT_CONFIG_SYSTEM / trace2.normalTarget）が効いていない: rc=$rc_sys val=$sys_val"; }
 rm -rf -- "$T/wt/logs" "$leak" "$T/ctl-repo" "$T/sys-ctl.err"
 pass "対照: 隔離が無ければ XDG_CONFIG_HOME・BASH_ENV・.zshenv・.gitconfig・システム設定・書込不可 TMPPREFIX が実際に効く"
 
