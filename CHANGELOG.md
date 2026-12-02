@@ -6,6 +6,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
+
 ### 直したこと / Fixed
 - `lanes/tests/test-*.sh` を `selftest.sh` を通さず直接回したとき（`zsh -f lanes/tests/test-chk-run.sh` など）、利用者の設定ファイル
   （`${XDG_CONFIG_HOME:-~/.config}/lanewright/lanes.conf`）や呼び出し元の環境変数・子のシェルの起動設定（`BASH_ENV`・`~/.zshenv`）・本物の
