@@ -13,7 +13,9 @@
 #      git commit とシステム設定（HOME/.gitconfig・GIT_CONFIG_NOSYSTEM=1。明示した GIT_CONFIG_GLOBAL・GIT_CONFIG は効く）・
 #      Gemini 未ログインの呼び出し元 HOME・Python バイトコード出力・設定ファイル・汚染環境変数を遮断し、名前を決めたテストの制御の値だけを渡すこと。
 #      隔離済みの親から呼んだ子テストも必ず隔離し直し、制御の値（空の LANES_TEST_SOCKET_ROOT を含む）だけが届き、ほかの変数と親の一時 HOME は届かないこと。
-#      ソケット逃がし先未指定時は元の浅い一時領域を使い、子が一時領域に残したもの（終了コード 0 でも 77 でも）は消さず、空の作業領域だけを片付け、
+#      ソケット逃がし先未指定時は元の浅い一時領域を使い（指定は、リンクの絶対パスはそのまま・相対パスは作業場所からの絶対パスで届く）、
+#      成功（0）なら作業領域ごと消し、77 か、呼び出し元が LANES_TEST_KEEP_TMP=1 を付けた 0 なら子が一時領域に残したものを消さず
+#      （一時 HOME と偽 gh だけ消す）、その値は子へ届かないこと。
 #      生成・起動・一時領域のパスに $ や " や | や空白を含んでも壊れないこと
 #      （パスは区切り文字で切り分けず、子の中で比べるか別々のファイルで受け取る）。ソケットの上限はバイト数で測る（日本語の場所でも）
 #   3. 一時フォルダを作れない環境（書込不可の TMPDIR / LANES_SCRATCH）では、子の本体へ到達せず非 0 で即終了すること。
@@ -177,7 +179,9 @@ case "$mode" in
   rc77) exit 77 ;;
   rc5) exit 5 ;;
   rc77keep|rc0keep)
-    # 子が一時領域に残した調査ログ（$4 に場所）と一時 HOME（$5）は、区切り文字で並べず別々のファイルへ書く。終了コードは 77 か 0
+    # 子が一時領域に残した調査ログ（$4 に場所）と一時 HOME（$5）は、区切り文字で並べず別々のファイルへ書く。終了コードは 77 か 0。
+    # LANES_TEST_KEEP_TMP は呼び出し元の隔離の後片付けにだけ効き、子へは届かない
+    [ -z "${LANES_TEST_KEEP_TMP+x}" ] || { echo "LANES_TEST_KEEP_TMP reached the child" >&2; exit 35; }
     mkdir -p "$TMPDIR/diag"
     printf 'kept\n' > "$TMPDIR/diag/reason.log"
     printf '%s' "$TMPDIR/diag" > "$4"
@@ -283,8 +287,7 @@ rc_qa=0
 /bin/zsh -f "$lanes_dir/prepare-screen-qa.sh" "$t_dir/wt" "iso-qa" >/dev/null 2>&1 || rc_qa=$?
 [ "$rc_qa" = "2" ] || exit 25
 py_val="$(/bin/zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; source "$LANES_DIR/review-dedup.zsh"; cd "$LANES_DIR"; v="$(python3 -c "import vercel_autoredeploy as va; print(va.PROJECT)")"; print -r -- "$LANES_TOOLS|$v|$(rvd_escalate 6 \"VERDICT: NEEDS_FIX\" STOP_P0P1)"' _ "$lanes_dir")"
-# このプローブが一時領域に作ったものは自分で消す（隔離は、子が残したものを消さず、空の作業領域だけを片付けるため）
-find "${TMPDIR%/}" -mindepth 1 -delete
+# このプローブが一時領域に作ったもの（一時リポ・ログ）は消さずに終える。成功（0）なら隔離の後片付けが作業フォルダごと消す
 printf '%s\n' "$py_val"
 EOF_PROBE_BODY
   chmod +x "$dest"
@@ -416,16 +419,24 @@ for sh_kind in zsh bash; do
   (( rc77 == 77 && rc5 == 5 )) || { chmod 700 "$T/ro"; fail "$sh_kind の終了コード伝達に失敗（rc77=$rc77 rc5=$rc5）"; }
   [[ -z "$(ls -A "$T/run-root")" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の空の 77 / 5 の後に一時フォルダが残った"; }
 
-  # 子が一時領域に残した調査ログは、終了コードに依らず（77 でも 0 でも）残り、一時 HOME だけが消える。77 は | を含む一時領域で回す。
-  # 調査ログの場所と一時 HOME は別々のファイルで受け取る
-  for keep_kind in rc77keep rc0keep; do
-    rck=0
-    (cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" TMPDIR="$tricky_root/run" "${runner[@]}" "$tricky_probe" "$keep_kind" "$tricky_root" "$tricky_root/lanes" "$T/outk-diag" "$T/outk-home") || rck=$?
+  # 子が一時領域に残した調査ログは、77 なら残り、0 なら呼び出し元が LANES_TEST_KEEP_TMP=1 を付けたとき（親テストが成功した子の調査ログを
+  # 後から読むとき）だけ残る。どちらも一時 HOME と偽 gh は消える。付けずに 0 で終わったら、作業フォルダごと消えて何も残らない。
+  # | を含む一時領域で回す。調査ログの場所と一時 HOME は別々のファイルで受け取る
+  for keep_kind in rc77keep rc0keep rc0wipe; do
+    rck=0; keep_env=(); probe_mode="$keep_kind"; want_rc=77
+    [[ "$keep_kind" == rc0keep ]] && keep_env=(LANES_TEST_KEEP_TMP=1)
+    [[ "$keep_kind" == rc0wipe ]] && probe_mode=rc0keep
+    [[ "$keep_kind" == rc77keep ]] || want_rc=0
+    (cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" "${keep_env[@]}" TMPDIR="$tricky_root/run" "${runner[@]}" "$tricky_probe" "$probe_mode" "$tricky_root" "$tricky_root/lanes" "$T/outk-diag" "$T/outk-home") || rck=$?
     diagk="$(< "$T/outk-diag")"
     homek="$(< "$T/outk-home")"
-    want_rc=77; [[ "$keep_kind" == rc0keep ]] && want_rc=0
-    (( rck == want_rc )) && [[ "$diagk" == "$tricky_root/run/"* && -f "$diagk/reason.log" && -n "$homek" && ! -d "$homek" && ! -d "${homek%/h}/g" ]] \
-      || { chmod 700 "$T/ro"; fail "$sh_kind の $keep_kind で、子が残した調査ログが消えたか、一時 HOME・偽 gh が残った（rc=$rck diag=$diagk）"; }
+    if [[ "$keep_kind" == rc0wipe ]]; then
+      (( rck == 0 )) && [[ "$diagk" == "$tricky_root/run/"* && ! -e "$diagk" && -z "$(ls -A "$tricky_root/run")" ]] \
+        || { chmod 700 "$T/ro"; fail "$sh_kind で、LANES_TEST_KEEP_TMP 無しで成功した子の一時領域が残った（rc=$rck diag=$diagk）"; }
+    else
+      (( rck == want_rc )) && [[ "$diagk" == "$tricky_root/run/"* && -f "$diagk/reason.log" && -n "$homek" && ! -d "$homek" && ! -d "${homek%/h}/g" ]] \
+        || { chmod 700 "$T/ro"; fail "$sh_kind の $keep_kind で、子が残した調査ログが消えたか、一時 HOME・偽 gh が残った（rc=$rck diag=$diagk）"; }
+    fi
     rm -rf -- "$tricky_root/run"/*(N) "$T/outk-diag" "$T/outk-home"
   done
   rm -rf -- "$T/run-root"/*(N) "$tricky_root"

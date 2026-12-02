@@ -20,6 +20,8 @@
 #       同じ終了コードで終える。利用者が内部用の引数を手で付けて起動した場合は隔離しない（内部の入口を意図して使った扱い）。
 #       構成（LANES_TOOLS）: --keep-tools なら呼び出し元の LANES_TOOLS、無ければ LANES_TEST_TOOLS（selftest.sh が構成ごとに付け、子へ引き継ぐ
 #       テスト用の名前）、どちらも無ければ claude codex gemini。利用者の端末に残った LANES_TOOLS で --keep-tools の無いテストの構成は変わらない。
+#       後片付け: 終了コード 0 なら lt.XXXXXX を丸ごと消す。0 以外か、呼び出し元が LANES_TEST_KEEP_TMP=1 を付けたとき（親テストが、成功した
+#       子テストの調査ログを後から読むとき）は、一時 HOME と偽 gh だけを消し、テストが一時領域に残したものは残す。
 #     → lanes_test_git_isolate [<base_dir>]:
 #       リポの場所・設定を差し替える git の環境変数を一時ファイル無しで外し、GIT_CEILING_DIRECTORIES（git がリポを探して上へ上がらない境目）を
 #       一時領域（<base_dir> か $LANES_SCRATCH か $TMPDIR）に置き、GIT_ALLOW_PROTOCOL=file（ローカルのパスどうしだけ）と
@@ -208,11 +210,17 @@ lanes_test_conf_isolate() {
   _lt_rc=0
   lanes_test_exec_isolated --reexec "$_lt_work/h" "$_lt_work/t" "$_lt_work/g" "$_lt_sock" "$_lt_tools" "$_lt_script" "$@" || _lt_rc=$?
   trap - INT TERM HUP
-  # 後片付け: 隔離が作った一時 HOME と偽 gh を消し、一時領域と作業フォルダは空なら消す。テストが一時領域に残したもの
-  # （調査ログなど）は、終了コードに依らず残す（親テストが、子が成功で終わった後に読むことがある）
-  rm -rf -- "$_lt_work/h" "$_lt_work/g" 2>/dev/null || true
-  rmdir "$_lt_work/t" 2>/dev/null || true
-  rmdir "$_lt_work" 2>/dev/null || true
+  # 後片付け: 成功（終了コード 0）なら作業フォルダを丸ごと消す（直接実行の後に一時領域へ何も残さない）。
+  # 失敗（0 以外。77 を含む）のときと、呼び出し元が LANES_TEST_KEEP_TMP=1 を付けたとき（親のテストが、成功で終わった子のテストの
+  # 調査ログを後から読むとき）は、隔離が作った一時 HOME と偽 gh だけを消し、テストが一時領域に残したもの（調査ログなど）は残す
+  # （一時領域と作業フォルダは空なら消す）。この値は後片付けにだけ効き、起動し直しは省かない。子へも引き継がない
+  if [ "$_lt_rc" = 0 ] && [ "${LANES_TEST_KEEP_TMP:-}" != 1 ]; then
+    rm -rf -- "$_lt_work" 2>/dev/null || true
+  else
+    rm -rf -- "$_lt_work/h" "$_lt_work/g" 2>/dev/null || true
+    rmdir "$_lt_work/t" 2>/dev/null || true
+    rmdir "$_lt_work" 2>/dev/null || true
+  fi
   exit "$_lt_rc"
 }
 

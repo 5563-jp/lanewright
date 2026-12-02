@@ -20,8 +20,9 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   生存中のプロセス番号があっても隔離は省かれない。`LANES_CHECK_CMD`・`LANES_CONF`・`BASH_ENV`・`ZDOTDIR`・認証の変数・`GIT_CONFIG*` は子へ渡さない。
   使う CLI の組み合わせは `selftest.sh --every-profile` が構成ごとに置く `LANES_TEST_TOOLS` で決め、利用者の `LANES_TOOLS` は `--keep-tools` の
   テストでだけ使う。テスト内で明示した `GIT_CONFIG_GLOBAL`・`GIT_CONFIG` は保たれる。ソケット逃がし先未指定時は元の浅い一時領域を使い
-  （`selftest.sh` はシンボリックリンクを展開しない短いパスのまま）、空の指定は空のまま渡す。子が終わったら一時 `HOME` などを終了コードにかかわらず消し、
-  子が残した調査ログは残す。一時ディレクトリを作れないときは未隔離のまま進めず非 0 で終了し、Git 変数の除去も一時ファイルに依存しない）。
+  （`selftest.sh` はシンボリックリンクを展開しない短いパスのまま）、空の指定は空のまま、指定した絶対パスはリンクを展開せずに渡す。成功（終了コード 0）なら
+  一時領域ごと消し、失敗（77 を含む）のときと、親のテストが成功した子の調査ログを後から読むために `LANES_TEST_KEEP_TMP=1` を付けたときは、一時 `HOME`
+  などだけを消して子が残した調査ログは残す。一時ディレクトリを作れないときは未隔離のまま進めず非 0 で終了し、Git 変数の除去も一時ファイルに依存しない）。
   `selftest.sh` 自身も、git 変数を外した直後に `GIT_CONFIG_NOSYSTEM=1` を置き、キットの状態確認の `git` が git のシステム設定を読まないようにした。
   `tests/test-selftest-guard.sh` のソケット逃がし先の確認は、`/tmp/` で始まるかではなく、呼び出し元が許した一時領域の中にあるかで見るようにした
   （`TMPDIR=/tmp/<専用フォルダ>` を明示した実行を誤って赤にしない）。
@@ -39,9 +40,10 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   PIDs cannot skip isolation; `LANES_CHECK_CMD`, `LANES_CONF`, `BASH_ENV`, `ZDOTDIR`, credentials, and `GIT_CONFIG*` are never passed. Tool selection
   comes from `LANES_TEST_TOOLS` (set per profile by `selftest.sh --every-profile`), and the caller's `LANES_TOOLS` is used only by `--keep-tools`
   tests; explicit `GIT_CONFIG_GLOBAL` / `GIT_CONFIG` overrides inside tests stay intact; default socket fallback uses the original shallow temporary
-  directory (kept as the short, unresolved symlink path in `selftest.sh`) and an empty override stays empty; the temporary `HOME` is removed
-  regardless of exit code while diagnostics the child left are kept; uncreatable temporary directories fail immediately, and Git variable clearing
-  uses no temporary files. `selftest.sh` itself now sets `GIT_CONFIG_NOSYSTEM=1` right after clearing Git variables so its kit-state `git` calls
+  directory (kept as the short, unresolved symlink path in `selftest.sh`), an empty override stays empty, and an explicit absolute path is passed
+  without resolving symlinks; a successful run (exit 0) removes its whole temporary area, while a failed run (including 77) or a child started with
+  `LANES_TEST_KEEP_TMP=1` (used when a parent test reads a successful child's diagnostics) removes only the temporary `HOME` and keeps what the child
+  left; uncreatable temporary directories fail immediately, and Git variable clearing uses no temporary files. `selftest.sh` itself now sets `GIT_CONFIG_NOSYSTEM=1` right after clearing Git variables so its kit-state `git` calls
   ignore system Git configuration, and `tests/test-selftest-guard.sh` checks that the socket fallback stays inside the caller-allowed temporary
   area instead of rejecting any `/tmp/` prefix (an explicit `TMPDIR=/tmp/<dedicated dir>` no longer fails).
 
