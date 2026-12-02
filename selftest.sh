@@ -180,7 +180,8 @@ if [[ -n "$kit_holder" ]]; then
     print -u2 -r -- "ERROR: キットのリポを git が読めない（キットのリポ: $kit_holder / git が見ているリポ: ${kit_top:-なし}）。"
     print -u2 -r -- "  テストの前後でキットのリポが変わっていないかを比べられないので、テストを始めずに止める"
     for kl in "${(@)${(@f)kit_why}[1,8]}"; do [[ -z "$kl" ]] || print -u2 -r -- "  git の答え: $kl"; done
-    print -u2 -r -- "  直し方: 自分が持ち主の場所へ clone して回すか、その作業ツリーを git の共通設定で許してから回す（git config --global --add safe.directory <git の答えにある場所>）。"
+    print -u2 -r -- "  直し方: 自分が持ち主の場所へ clone して回すか、キットの .git を今の利用者が読めるようにしてから回す"
+    print -u2 -r -- "  （所有者が違うだけなら、git の共通設定で許す: git config --global --add safe.directory <git の答えにある場所>）。"
     print -u2 -r -- "  selftest.sh は git のシステム設定（/etc/gitconfig など）を読まないので、そこにある safe.directory では許されない"
     exit 2
   fi

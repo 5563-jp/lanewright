@@ -721,10 +721,11 @@ nosys_all_one "$T/gitspy/calls.log" \
 # 守りを外すと赤になる対照: 小型キットの写しで selftest.sh の GIT_CONFIG_NOSYSTEM=1 を空の値・0・未設定に書き換えて偽の git の下で回すと、
 # 記録の確かめが不合格になり、selftest.sh も成功しない（偽の git が本物を起動しないので、キットのリポを読めずに止まる）
 for nosys_kind in empty zero unset; do
+  # nosys_want: 偽の git の記録に出るはずの値（空の値は空の行）。記録が無いまま合格しないよう、その行があることも確かめる
   case "$nosys_kind" in
-    empty) nosys_line='export GIT_CONFIG_NOSYSTEM=' ;;
-    zero)  nosys_line='export GIT_CONFIG_NOSYSTEM=0' ;;
-    unset) nosys_line='unset GIT_CONFIG_NOSYSTEM' ;;
+    empty) nosys_line='export GIT_CONFIG_NOSYSTEM='; nosys_want='' ;;
+    zero)  nosys_line='export GIT_CONFIG_NOSYSTEM=0'; nosys_want='0' ;;
+    unset) nosys_line='unset GIT_CONFIG_NOSYSTEM'; nosys_want='unset' ;;
   esac
   mini_nosys="$T/minikit-nosys-$nosys_kind"
   cp -R "$mini" "$mini_nosys"
@@ -740,6 +741,8 @@ for nosys_kind in empty zero unset; do
       HOME="$T/fakehome" PATH="$T/gitspy-$nosys_kind:$SAFE_PATH" TMPDIR="$T/st-tmp" TMPPREFIX="$T/st-tmp/zsh" \
       /bin/zsh -f "$mini_nosys/selftest.sh" --profile claude-only --test tests/test-probe-st-only.sh > "$T/st-nosys-$nosys_kind.out" 2>&1
   ) || rc_nosys=$?
+  grep -qx -- "$nosys_want" "$T/gitspy-$nosys_kind/calls.log" 2>/dev/null \
+    || { cat "$T/st-nosys-$nosys_kind.out" >&2; fail "守りを外した selftest.sh（$nosys_kind）の git の呼び出しが、偽の git の記録に残っていない（用意が誤り）"; }
   ! nosys_all_one "$T/gitspy-$nosys_kind/calls.log" \
     || { cat "$T/st-nosys-$nosys_kind.out" >&2; fail "selftest.sh の GIT_CONFIG_NOSYSTEM を $nosys_kind にしても、記録の確かめが赤にならない"; }
   (( rc_nosys != 0 )) || { cat "$T/st-nosys-$nosys_kind.out" >&2; fail "selftest.sh の GIT_CONFIG_NOSYSTEM を $nosys_kind にしたのに、selftest.sh が成功した"; }
