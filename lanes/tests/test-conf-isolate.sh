@@ -24,7 +24,9 @@
 #      LANES_TEST_PG_FAILURE_EXPECTED 等は渡さない）で、壊した写し（小型キット内）では対象テストが起動して汚染・構成ずれで赤になること。
 #      書込不可の TMPPREFIX から --every-profile 無しで回しても構成ごとのテストが 4 構成とも動き（selftest.sh 自身の TMPPREFIX）、
 #      短いシンボリックリンクの TMPDIR ではソケットの逃がし先がリンク側の短いパスのままであること。
-#      selftest.sh 自身の git も、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1）こと。
+#      selftest.sh 自身の git も、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1）こと。その確かめ（偽の git の記録）は、
+#      出力の空・非空ではなく終了コードで判定し、空の値・0・未設定の呼び出しが 1 回でもあれば赤にする（selftest.sh の写しで守りを外して確かめる）。
+#      偽の git は 1 以外の呼び出しでは本物の git を起動しない（守りを外した試験でも、手元の本物のシステム設定に触れない）。
 #      lanes/tests/test-*.sh 全本がコメントではない実行行の先頭で lanes_test_conf_isolate [--keep-tools] "$0" "$@"; shift を呼んでいること
 #   5. 作り物の汚染環境・未ログイン偽 HOME の下で実テストを直接回して緑になり、既存の lanes/__pycache__/ を誤検出しないこと
 set -euo pipefail
@@ -646,13 +648,55 @@ mkdir -p "$T/st-tmp-real-directory-with-a-much-longer-name-for-sockets"
 ln -s "$T/st-tmp-real-directory-with-a-much-longer-name-for-sockets" "$T/stl"
 rm -f -- "$T/st-plain.log" "$T/st-each.log" "$T/st-plain-sock.log" "$T/st-each-sock.log"
 # selftest.sh 自身の git（前後比較の git status など）も git のシステム設定を読まないことを、PATH の先頭に置いた偽の git で確かめる。
-# 偽の git は、呼ばれたときの GIT_CONFIG_NOSYSTEM を記録してから本物の git に渡す（呼び出し元は GIT_CONFIG_NOSYSTEM=0 で来る）
+# 偽の git は、呼ばれたときの GIT_CONFIG_NOSYSTEM を記録し（未設定は unset、空の値は空の行）、1 のときだけ本物の git に渡す
+# （1 以外では本物を起動せずに 97 で終える。守りを外した試験でも、手元の本物の git のシステム設定に触れない）。呼び出し元は GIT_CONFIG_NOSYSTEM=0 で来る
 real_git="$(command -v git)" || fail "git が無い"
-mkdir -p "$T/gitspy"
-print -r -- '#!/bin/sh' > "$T/gitspy/git"
-print -r -- 'printf '"'"'%s\n'"'"' "${GIT_CONFIG_NOSYSTEM-unset}" >> "${0%/*}/calls.log"' >> "$T/gitspy/git"
-print -r -- "exec ${(qq)real_git} \"\$@\"" >> "$T/gitspy/git"
-chmod +x "$T/gitspy/git"
+make_gitspy() {   # <dir>: <dir>/git を偽の git にする。記録は <dir>/calls.log
+  mkdir -p "$1"
+  print -r -- '#!/bin/sh' > "$1/git"
+  print -r -- 'printf '"'"'%s\n'"'"' "${GIT_CONFIG_NOSYSTEM-unset}" >> "${0%/*}/calls.log"' >> "$1/git"
+  print -r -- '[ "${GIT_CONFIG_NOSYSTEM-}" = 1 ] || { echo "偽の git: GIT_CONFIG_NOSYSTEM が 1 でない呼び出しなので、本物の git を起動しない" >&2; exit 97; }' >> "$1/git"
+  print -r -- "exec ${(qq)real_git} \"\$@\"" >> "$1/git"
+  chmod +x "$1/git"
+}
+# 偽の git の記録が 1 行以上あり、全部の行が「1」のときだけ真。出力の空・非空ではなく grep の終了コードで判定する
+# （$(...) は改行を取り除くので、空の値の行（git は 0 と同じに扱い、システム設定を読む）を見逃す）。
+# grep の終了コード: 0 = 1 以外の行がある / 1 = 無い / 2 = 読めない。1 のときだけ合格にする（読めないときも不合格）
+nosys_all_one() {
+  local rc=0
+  [[ -s "$1" ]] || return 1
+  grep -qvx 1 "$1" || rc=$?
+  (( rc == 1 ))
+}
+# 確かめの道具そのものの対照: 記録に「1」以外の値（空・0・unset）が 1 行でも混ざれば不合格、空の記録も不合格。
+# 偽の git は 1 なら本物を起動し、空・0・未設定なら起動しない（本物の git --version の出力が出ない）
+make_gitspy "$T/gitspy-unit"
+for v in 1 '' 0 unset; do
+  print -r -- 1 > "$T/nosys-unit.log"; print -r -- "$v" >> "$T/nosys-unit.log"
+  if [[ "$v" == 1 ]]; then
+    nosys_all_one "$T/nosys-unit.log" || fail "記録が全部 1 なのに、GIT_CONFIG_NOSYSTEM の確かめが不合格"
+  else
+    ! nosys_all_one "$T/nosys-unit.log" || fail "記録に GIT_CONFIG_NOSYSTEM の「${v}」（1 以外）が混ざっているのに、確かめが合格した"
+  fi
+done
+: > "$T/nosys-unit.log"
+! nosys_all_one "$T/nosys-unit.log" || fail "記録が空（git が一度も呼ばれていない）なのに、GIT_CONFIG_NOSYSTEM の確かめが合格した"
+for v in 1 '' 0 unset; do
+  rm -f -- "$T/gitspy-unit/calls.log"; rc_spy=0
+  if [[ "$v" == unset ]]; then
+    spy_out="$(/usr/bin/env -u GIT_CONFIG_NOSYSTEM "$T/gitspy-unit/git" --version 2>/dev/null)" || rc_spy=$?
+  else
+    spy_out="$(GIT_CONFIG_NOSYSTEM="$v" "$T/gitspy-unit/git" --version 2>/dev/null)" || rc_spy=$?
+  fi
+  if [[ "$v" == 1 ]]; then
+    (( rc_spy == 0 )) && [[ "$spy_out" == "git version"* ]] && nosys_all_one "$T/gitspy-unit/calls.log" \
+      || fail "偽の git が GIT_CONFIG_NOSYSTEM=1 の呼び出しを本物へ渡していない（rc=$rc_spy）"
+  else
+    (( rc_spy == 97 )) && [[ -z "$spy_out" ]] && ! nosys_all_one "$T/gitspy-unit/calls.log" \
+      || fail "偽の git が GIT_CONFIG_NOSYSTEM「${v}」の呼び出しで本物の git を起動したか、記録しなかった（rc=$rc_spy）"
+  fi
+done
+make_gitspy "$T/gitspy"
 chmod 500 "$T/ro"
 rc_st2=0
 (
@@ -672,8 +716,37 @@ for sock_seen in "${(@f)$(< "$T/st-each-sock.log")}" "${(@f)$(< "$T/st-plain-soc
   [[ "$sock_seen" == "$T/stl/st."* && "${sock_seen#"$T/stl/st."}" != */* ]] \
     || fail "selftest.sh の既定のソケット逃がし先が、短いリンク側の TMPDIR のままでない（実体の長いパスへ展開した疑い）: $sock_seen"
 done
-[[ -s "$T/gitspy/calls.log" && -z "$(grep -vx 1 "$T/gitspy/calls.log")" ]] \
+nosys_all_one "$T/gitspy/calls.log" \
   || fail "selftest.sh かテストの git が、git のシステム設定を読む状態で動いた（GIT_CONFIG_NOSYSTEM が 1 でない呼び出し: $(LC_ALL=C sort "$T/gitspy/calls.log" 2>/dev/null | uniq -c | tr '\n' ' ')）"
+# 守りを外すと赤になる対照: 小型キットの写しで selftest.sh の GIT_CONFIG_NOSYSTEM=1 を空の値・0・未設定に書き換えて偽の git の下で回すと、
+# 記録の確かめが不合格になり、selftest.sh も成功しない（偽の git が本物を起動しないので、キットのリポを読めずに止まる）
+for nosys_kind in empty zero unset; do
+  # nosys_want: 偽の git の記録に出るはずの値（空の値は空の行）。記録が無いまま合格しないよう、その行があることも確かめる
+  case "$nosys_kind" in
+    empty) nosys_line='export GIT_CONFIG_NOSYSTEM='; nosys_want='' ;;
+    zero)  nosys_line='export GIT_CONFIG_NOSYSTEM=0'; nosys_want='0' ;;
+    unset) nosys_line='unset GIT_CONFIG_NOSYSTEM'; nosys_want='unset' ;;
+  esac
+  mini_nosys="$T/minikit-nosys-$nosys_kind"
+  cp -R "$mini" "$mini_nosys"
+  lanes_test_assert_repo "$mini_nosys"
+  sed "s/^export GIT_CONFIG_NOSYSTEM=1\$/$nosys_line/" "$mini/selftest.sh" > "$mini_nosys/selftest.sh"
+  grep -qx "$nosys_line" "$mini_nosys/selftest.sh" && ! grep -qx 'export GIT_CONFIG_NOSYSTEM=1' "$mini_nosys/selftest.sh" \
+    || fail "守りを外した selftest.sh の写しを作れていない（用意が誤り: $nosys_kind）"
+  make_gitspy "$T/gitspy-$nosys_kind"
+  rc_nosys=0
+  (
+    cd "$T/caller-cwd" && /usr/bin/env -i \
+      GIT_CONFIG_NOSYSTEM="0" GIT_CONFIG_SYSTEM="$T/fake-sys.gitconfig" \
+      HOME="$T/fakehome" PATH="$T/gitspy-$nosys_kind:$SAFE_PATH" TMPDIR="$T/st-tmp" TMPPREFIX="$T/st-tmp/zsh" \
+      /bin/zsh -f "$mini_nosys/selftest.sh" --profile claude-only --test tests/test-probe-st-only.sh > "$T/st-nosys-$nosys_kind.out" 2>&1
+  ) || rc_nosys=$?
+  grep -qx -- "$nosys_want" "$T/gitspy-$nosys_kind/calls.log" 2>/dev/null \
+    || { cat "$T/st-nosys-$nosys_kind.out" >&2; fail "守りを外した selftest.sh（$nosys_kind）の git の呼び出しが、偽の git の記録に残っていない（用意が誤り）"; }
+  ! nosys_all_one "$T/gitspy-$nosys_kind/calls.log" \
+    || { cat "$T/st-nosys-$nosys_kind.out" >&2; fail "selftest.sh の GIT_CONFIG_NOSYSTEM を $nosys_kind にしても、記録の確かめが赤にならない"; }
+  (( rc_nosys != 0 )) || { cat "$T/st-nosys-$nosys_kind.out" >&2; fail "selftest.sh の GIT_CONFIG_NOSYSTEM を $nosys_kind にしたのに、selftest.sh が成功した"; }
+done
 
 # 守りを外すと赤になる対照確認: 小型キットの写しの中で selftest.sh の lanes_test_exec_isolated 呼び出しを外すと、
 # スタブ不在の exit 2 ではなく、対象テストが実際に起動して PROBE_POLLUTED（rc=13）で exit 1 になることを照合する
@@ -722,7 +795,7 @@ sed 's/"\$@"; shift;/"$@"; shift 2;/' "$LANES_DIR/tests/test-doctor.sh" > "$T/ba
 for bad_h in "$T"/bad-hdr*.sh; do
   ! check_isolate_header "$bad_h" || fail "コメント化または --keep-tools 不一致のヘッダを見逃した: ${bad_h:t}"
 done
-pass "selftest.sh は README の 3 項目だけを渡し、自身の git もシステム設定を読まず、小型キット対照試験とコメント除外の冒頭検査（全 28 本）が通る"
+pass "selftest.sh は README の 3 項目だけを渡し、自身の git もシステム設定を読まず（空の値・0・未設定の守り外しは赤）、小型キット対照試験とコメント除外の冒頭検査（全 28 本）が通る"
 
 # ---- 5. 作り物の汚染環境・未ログイン偽 HOME の下で実テストを直接回し、既存の __pycache__ を誤検出しない ----
 pycache_state() {
