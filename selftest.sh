@@ -16,7 +16,7 @@
 #   （ほかの LANES_* はテストに持ち込まない。この 3 つだけは例外）
 # 本物の CLI・ネットワークには触らない（CLAUDE_BIN / CODEX_BIN / GEMINI_BIN をスタブに向け、PATH に偽の gh を置き、
 # API キーと GitHub の認証関連の環境変数は外す）。
-# 終了コード: 0 = 全部緑か対象外 / 1 = 赤がある / 2 = 使い方の誤り
+# 終了コード: 0 = 全部緑か対象外 / 1 = 赤がある / 2 = 使い方の誤りか、回せない環境（キットのリポを git が読めないなど。テストは始めない）
 # 一時領域は mktemp -d（$TMPDIR の下）に作る。全部緑なら消し、赤があればログを残して場所を出す。
 # テストが本物のリポを書き換えていないことも確かめる: 実行前後でキットの HEAD・いまの枝・ref（リモート追跡・他の worktree の枝も）・
 # stash・worktree・git status（無視対象を含む）・ファイルの中身と索引の指紋・git の設定ファイル・info/ と objects/info/alternates と
@@ -24,6 +24,8 @@
 # 同じリポで並行して別の作業が枝・worktree を動かしたり fetch したりすると赤になるので、ほかの作業が動いているリポでは、clone した場所で回す。
 # テストへ渡す環境では git の通信を file（ローカルのパスどうし）だけにし（GIT_ALLOW_PROTOCOL=file）、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1。各テストも同じ値を置き直す）。
 # selftest.sh 自身の git（前後比較の git status など）も、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1）。
+# キットのリポ（キットか上のフォルダの .git）を git が読めないとき（所有者の違う共有の作業ツリーなど。システム設定の safe.directory の許可は読まない）は、
+# 比べずに「変化なし」と言わないよう、テストを始めずに理由と直し方を出して exit 2 で止める（.git がどこにも無いキットは止めない）。
 # 一時領域（TMPDIR）がキットの中にあると、作業フォルダがキットの中にできて前後比較が赤になるので、使い方の誤り（exit 2）として止める。
 set -euo pipefail
 KIT="${0:A:h}"
@@ -159,6 +161,30 @@ PY_CONTENT
       fi ;;
   esac
 }
+# kit_state の前提: キットのリポを git が読めること。キットから上へ見て最初に .git（フォルダ・ファイル・リンク）がある場所を「キットのリポ」とし、
+# git が見ているリポの最上位がそこと同じ実体でなければ（読み取りを拒まれた・.git が読めず外側の別のリポを見ている）、テストを始める前に止める。
+# 止めないと kit_state は前後とも「(git 管理外)」か外側のリポの状態になり、比べずに「変化なし」と報告してしまう
+# （例: 所有者の違う共有の作業ツリーを git のシステム設定の safe.directory で許している環境。上で GIT_CONFIG_NOSYSTEM=1 にしたので、その許可は読まない）。
+# .git がどこにも無いキット（git の管理外）は、今までどおり止めない。ここではヒアドキュメント・<<< を使わない（TMPPREFIX がまだ呼び出し元のもの）
+kit_holder=""
+kd="${KIT:A}"
+while :; do
+  if [[ -e "$kd/.git" || -L "$kd/.git" ]]; then kit_holder="$kd"; break; fi
+  if [[ "$kd" == / ]]; then break; fi
+  kd="${kd:h}"
+done
+if [[ -n "$kit_holder" ]]; then
+  kit_top="$(git -C "$KIT" rev-parse --show-toplevel 2>/dev/null)" || kit_top=""
+  if [[ -z "$kit_top" ]] || ! [[ "$kit_top" -ef "$kit_holder" ]]; then
+    kit_why="$(git -C "$KIT" rev-parse --show-toplevel 2>&1 >/dev/null)" || true
+    print -u2 -r -- "ERROR: キットのリポを git が読めない（キットのリポ: $kit_holder / git が見ているリポ: ${kit_top:-なし}）。"
+    print -u2 -r -- "  テストの前後でキットのリポが変わっていないかを比べられないので、テストを始めずに止める"
+    for kl in "${(@)${(@f)kit_why}[1,8]}"; do [[ -z "$kl" ]] || print -u2 -r -- "  git の答え: $kl"; done
+    print -u2 -r -- "  直し方: 自分が持ち主の場所へ clone して回すか、その作業ツリーを git の共通設定で許してから回す（git config --global --add safe.directory <git の答えにある場所>）。"
+    print -u2 -r -- "  selftest.sh は git のシステム設定（/etc/gitconfig など）を読まないので、そこにある safe.directory では許されない"
+    exit 2
+  fi
+fi
 # ソケットの逃がし先（任意）。キットの中だと前後比較が赤になり、無いフォルダには置けないので、使い方の誤りとして止める
 sock_root_in="${LANES_TEST_SOCKET_ROOT:-}"
 if [[ -n "$sock_root_in" ]]; then

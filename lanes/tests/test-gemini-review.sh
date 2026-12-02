@@ -772,6 +772,8 @@ change '旧記録の後の修正 2'
 STUB_AGY_RESPONSE=$'RESOLVED_PREVIOUS_FINDINGS: YES\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN' grv 0 icf-r2
 has "$L/icf-r2.evidence.md" 'モード: delta'
 unset GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+# 隔離の既定（冒頭の lanes_test_git_isolate が置く GIT_CONFIG_NOSYSTEM=1）に戻す（後半も git のシステム設定を読まない）
+export GIT_CONFIG_NOSYSTEM=1
 pass "前回 NEEDS_FIX の修正回でも core.ignoreCase が変われば full で前の commit の混入まで再点検する（未設定→false は delta、設定警告・終了後変更・旧記録は full）"
 # 指示書はコマンドの形で書き換えない。親がレビュー範囲の commit の一覧（短い SHA と件名）と変更統計（git diff --stat）を埋め込み、
 # 子には履歴・作者を表示し得るコマンドを使わないよう書く。テンプレの履歴・作者の確認の項目は、固定の文言のまま埋め込みを参照する
@@ -1159,5 +1161,8 @@ for empty_arg in ((), ("",)):
 ENDH5IC
 chmod 600 "$T/h5-unrcfg"
 pass "点検は通常ファイルの .gitignore の本文だけを保持し、.pyc を作らず、core.ignoreCase の読み取り警告も判定不能にする"
+
+# 途中で設定を差し替えた確認（core.ignoreCase の場面など）の後も、終わりまで git のシステム設定を読まない状態が続いている
+[[ "${GIT_CONFIG_NOSYSTEM-}" == 1 ]] || fail "テストの途中で GIT_CONFIG_NOSYSTEM=1 が外れたまま後半を回した（git のシステム設定を読む状態）"
 
 print -r -- "PASS: $count 件 / EXIT:0"

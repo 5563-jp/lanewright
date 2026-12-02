@@ -18,6 +18,10 @@
 #     浅い場所（selftest.sh に渡した TMPDIR の直下の st.XXXXXX）がテストへ届くこと。無いフォルダ・キットの中なら exit 2
 #   - 呼び出し元に GIT_ALLOW_PROTOCOL=lanes-no-transport（レビュー・QA のランチャが付ける通信の禁止）が残っていても、
 #     隔離したテストの中では一時リポ間の file の push が通ること（ssh・https は許さないまま）
+#   - キットのリポを git が読めないとき（所有者の違うコピー・その worktree・所有者の違う外側のリポの下に置いたキット・キットの .git が読めず
+#     外側の別のリポを見ている）は、比べずに「変化なし」と言わず、テストを始めずに理由と直し方を出して exit 2 になること。
+#     所有者が違っても git の共通設定の safe.directory で許せば進んで本当に比べ（書き換える偽テストは赤）、読める外側のリポの下に置いたキットは
+#     外側を比べて進むこと（所有者違いは GIT_TEST_ASSUME_DIFFERENT_OWNER=1 で模擬。見ない git では LANES_PARTIAL で省く）
 # 本物のキットのリポには触らない（コピーにだけ書く）。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
@@ -263,9 +267,63 @@ rc=0; out="$(LANES_PRIVATE_DENYLIST="$T/deny2.txt" zsh -f "$KIT/tests/test-no-pr
 (( rc == 1 )) && [[ "$out" == *"a.md:1: [禁止語]"* && "$out" != *"acme-widgets"* ]] || { print -r -- "$out" >&2; fail "禁止語ファイルの語を拾わない・語をそのまま出した（$rc）"; }
 pass "固有名の検査は禁止語ファイルの語も拾い（語そのものは出さない）、無いときはその旨を出す"
 
+# ---- キットのリポを git が読めないとき（所有者の違う作業ツリーなど）は、比べずに「変化なし」と言わず、テストを始めずに exit 2 ----
+# selftest.sh 自身の git の共通設定は、作り物の HOME で決める（XDG_CONFIG_HOME は外す。直接実行でも利用者の ~/.gitconfig の safe.directory に
+# 左右されない）。所有者違いは git 自身のテスト用の値 GIT_TEST_ASSUME_DIFFERENT_OWNER=1 で模擬する（本物の持ち主・設定は変えない。テストへは届かない）
+typeset -a partial_reasons
+partial_reasons=()
+fake test-zz-ran.sh 'print -r -- ran >> '"${(q)T}"'/ran.log'
+mkdir -p "$T/fh" "$T/fh-safe"
+git config --file "$T/fh-safe/.gitconfig" safe.directory '*'
+st_home() {   # <HOME> <selftest.sh> <テスト> [環境変数...]: 作り物の HOME で selftest.sh を 1 本だけ回す。出力は OUT、終了コードは ST_RC
+  local h="$1" st="$2" t="$3"; shift 3
+  rm -f -- "$T/ran.log"; ST_RC=0
+  /usr/bin/env -u XDG_CONFIG_HOME HOME="$h" "$@" zsh -f "$st" --profile claude-only --test "$t" > "$T/unread.out" 2>&1 || ST_RC=$?
+  OUT="$(< "$T/unread.out")"
+}
+expect_unreadable() {   # <selftest.sh> <説明> [環境変数...]: exit 2・理由と直し方あり・「変化なし」無し・偽テストは動かない
+  local st="$1" what="$2"; shift 2
+  st_home "$T/fh" "$st" tests/test-zz-ran.sh "$@"
+  (( ST_RC == 2 )) && [[ "$OUT" == *"キットのリポを git が読めない"*"直し方:"* && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "$what で、git が読めないキットのリポを比べずに進んだ（rc=$ST_RC）"; }
+  pass "$what: キットのリポを git が読めないので、テストを始めずに理由と直し方を出して exit 2"
+}
+# 外側のリポの下のフォルダに置いたキット（キットに .git は無い）は、外側のリポが読めれば、それを比べて進む（止めない対照）
+outer="$T/outer"
+git init -q -b main "$outer"; lanes_test_assert_repo "$outer"
+rsync -a --exclude .git "$copy/" "$outer/vendor/kit/"
+st_home "$T/fh" "$outer/vendor/kit/selftest.sh" tests/test-zz-ran.sh
+(( ST_RC == 0 )) && [[ "$OUT" == *"キットのリポ: 変化なし"* && -e "$T/ran.log" ]] \
+  || { print -r -- "$OUT" >&2; fail "読める外側のリポの下に置いたキットで、selftest.sh が進まない（rc=$ST_RC）"; }
+pass "読める外側のリポの下に置いたキットは、外側のリポを比べて進む"
+# キットの .git が読めない（ここでは空のフォルダ。git はそれを飛ばして外側のリポを見る）→ git が見ているのはキットのリポではないので止める
+rsync -a --exclude .git "$copy/" "$outer/vendor/kit2/"; mkdir "$outer/vendor/kit2/.git"
+expect_unreadable "$outer/vendor/kit2/selftest.sh" "キットの .git を git が読めず、外側の別のリポを見ている"
+if /usr/bin/env -u XDG_CONFIG_HOME HOME="$T/fh" GIT_TEST_ASSUME_DIFFERENT_OWNER=1 git -C "$copy" rev-parse --show-toplevel >/dev/null 2>&1; then
+  partial_reasons+=("この git は GIT_TEST_ASSUME_DIFFERENT_OWNER を見ない（所有者の確かめの無い古い git など）ため、所有者の違う作業ツリーの模擬を省略")
+else
+  expect_unreadable "$copy/selftest.sh" "所有者の違う作業ツリー" GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+  git -C "$copy" worktree add -q --detach "$T/kitwt"
+  expect_unreadable "$T/kitwt/selftest.sh" "所有者の違う worktree（.git がファイル）" GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+  git -C "$copy" worktree remove --force "$T/kitwt"
+  expect_unreadable "$outer/vendor/kit/selftest.sh" "所有者の違う外側のリポの下に置いたキット" GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+  # 止まらない対照: 所有者が違っても git の共通設定の safe.directory で許せば進み、本当に比べる（何もしない偽テストは変化なし・キットに書く偽テストは赤）
+  st_home "$T/fh-safe" "$copy/selftest.sh" tests/test-zz-ran.sh GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+  (( ST_RC == 0 )) && [[ "$OUT" == *"キットのリポ: 変化なし"* && -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "共通設定の safe.directory で許した所有者違いの作業ツリーで、selftest.sh が進まない（rc=$ST_RC）"; }
+  rm -f -- "$copy/leak.txt"
+  st_home "$T/fh-safe" "$copy/selftest.sh" tests/test-zz-leak-dirty.sh GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+  rm -f -- "$copy/leak.txt"
+  (( ST_RC == 1 )) && [[ "$OUT" == *"キットのリポが変わった"*"status"* ]] \
+    || { print -r -- "$OUT" >&2; fail "共通設定の safe.directory で許した所有者違いの作業ツリーで、キットに書く偽テストを赤にしない（rc=$ST_RC）"; }
+  pass "所有者が違っても git の共通設定の safe.directory で許せば進み、前後を本当に比べる（書き換える偽テストは赤）"
+fi
+rm -rf -- "$outer"
+
 # 片付けたあとは、何もしない偽テストがまた緑（見張りが前の状態を引きずらない）
 run_guard 0 test-zz-clean.sh
 [[ "$OUT" == *"キットのリポ: 変化なし"* ]] || fail "片付けたあとの何もしない偽テストで「変化なし」が出ない"
 pass "片付けたあとは何もしない偽テストが緑"
 
+(( ! ${#partial_reasons} )) || print -r -- "LANES_PARTIAL: ${(j:・:)partial_reasons}"
 print -r -- "PASS: $count 件 / EXIT:0"

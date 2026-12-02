@@ -46,6 +46,23 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   left; uncreatable temporary directories fail immediately, and Git variable clearing uses no temporary files. `selftest.sh` itself now sets `GIT_CONFIG_NOSYSTEM=1` right after clearing Git variables so its kit-state `git` calls
   ignore system Git configuration, and `tests/test-selftest-guard.sh` checks that the socket fallback stays inside the caller-allowed temporary
   area instead of rejecting any `/tmp/` prefix (an explicit `TMPDIR=/tmp/<dedicated dir>` no longer fails).
+- `selftest.sh`: キットのリポを git が読めないとき（所有者の違う共有の作業ツリーを、git のシステム設定の `safe.directory` で許していた環境など。
+  上の直しで `selftest.sh` 自身もシステム設定を読まなくなったため、git に読み取りを拒まれる）、前後の比べが「git の管理外」どうしになり、比べずに
+  「キットのリポ: 変化なし」と報告していた（Issue #49）。キットから上へ見て最初に `.git` がある場所を git が読めないとき、または git がそこではなく
+  外側の別のリポを見ているときは、テストを始めずに理由（git の答え）と直し方（自分が持ち主の clone で回す・git の共通設定の `safe.directory` で許す）を出して
+  exit 2 で止まるようにした（`.git` がどこにも無いキットと、読めるリポでは今までどおり）。あわせて、`selftest.sh` 自身の git が
+  `GIT_CONFIG_NOSYSTEM=1` で動くことの確かめ（`lanes/tests/test-conf-isolate.sh`）が空の値を見逃していたのを、終了コードで判定して空の値・`0`・未設定の
+  どれでも赤にするようにし（確かめの偽の `git` は `1` 以外の呼び出しで本物の git を起動しない）、`lanes/tests/test-gemini-review.sh` の途中で
+  `GIT_CONFIG_NOSYSTEM` を外した後も `1` に戻して、後半も git のシステム設定を読まないようにした。
+  / `selftest.sh`: when Git could not read the kit's repository (for example, a shared working tree owned by another user that was allowed only
+  through `safe.directory` in system Git configuration, which `selftest.sh` no longer reads after the fix above), both kit-state snapshots became
+  "not a Git repository" and it reported "kit repository unchanged" without comparing anything (Issue #49). If Git cannot read the nearest `.git`
+  above the kit, or reads a different outer repository instead, `selftest.sh` now exits with 2 before running any test, printing Git's message and
+  how to fix it (run from a clone you own, or allow it through `safe.directory` in your global Git configuration); kits with no `.git` anywhere and
+  readable repositories behave as before. The check that `selftest.sh`'s own `git` runs with `GIT_CONFIG_NOSYSTEM=1`
+  (`lanes/tests/test-conf-isolate.sh`) missed an empty value; it now judges by exit status and fails on empty, `0`, or unset values (its fake `git`
+  no longer starts the real git for any value other than `1`), and `lanes/tests/test-gemini-review.sh` restores `GIT_CONFIG_NOSYSTEM=1` after
+  unsetting it mid-test so its later part also ignores system Git configuration.
 - `lanes/_common.sh`（`lanes_parse_review`）: 重大度の印（`[P0]`〜`[P3]`）の数え方が、箇条書き・番号の後の印（または太字の `**`）の直後が空白か行末である行だけを対象にしていたため、
   `- [P1]（ブロックする）…`・`- **[P1]**（…）`・`- [P1]：…`・`- [P1]: …`・`- [P1]—…`・`- [P1]入力…` のように直後に空白が無い書き方、
   斜体・行内コード・アンダースコアの太字（`*[P1]*`・`_[P1]_`・`` `[P1]` ``・`__[P1]__`）で囲んだ書き方、
