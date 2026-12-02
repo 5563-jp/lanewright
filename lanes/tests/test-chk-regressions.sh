@@ -2,7 +2,7 @@
 # 省略判定と検証前後の入力照合を、模擬 npm（LANES_CHECK_CMD から呼ぶ）・使い捨て repo で検証する。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 export TEST_LANES="${0:A:h:h}"
 python3 - <<'PY'
 import os, pathlib, socket, subprocess, sys, tempfile, time

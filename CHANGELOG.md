@@ -7,6 +7,45 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 ## [Unreleased]
 
 ### 直したこと / Fixed
+- `lanes/tests/test-*.sh` を `selftest.sh` を通さず直接回したとき（`zsh -f lanes/tests/test-chk-run.sh` など）、利用者の設定ファイル
+  （`${XDG_CONFIG_HOME:-~/.config}/lanewright/lanes.conf`）や呼び出し元の環境変数・子のシェルの起動設定（`BASH_ENV`・`~/.zshenv`）・本物の
+  `HOME` の設定（`.gitconfig`・`.gemini/antigravity-cli`）・git のシステム設定（`/etc/gitconfig` などの `trace2.*`・フック・署名）を読んで赤になり、
+  「未設定」を試す場面で利用者の確認コマンド（`LANES_CHECK_CMD`）などが実際に動いていた（Issue #25）。`lanes/tests/_git-isolate.sh` に `selftest.sh` と共通の
+  隔離実行処理（`lanes_test_exec_isolated` / `lanes_test_conf_isolate`）を置き、直接実行でも `selftest.sh` や親のテストからの起動でも毎回、
+  空の環境（`env -i`）から決めた変数（`.config` と空の `.gemini/antigravity-cli` を持つ一時 `HOME`・一時 `TMPDIR` / `TMPPREFIX`・スタブ CLI と
+  偽 `gh`・`PYTHONDONTWRITEBYTECODE=1`・`GIT_ALLOW_PROTOCOL=file`・`GIT_CONFIG_NOSYSTEM=1`・`LANES_PRIVATE_DENYLIST` / `LANES_TEST_SOCKET_ROOT` /
+  `LANES_LINT_STRICT` と、親のテストが子へ渡す決まった一覧の制御値、試験専用の `LANES_TEST_TOOLS`）だけを渡して自分自身を起動し直すようにし、
+  `lanes/tests/test-*.sh` の全本で `lanes_test_conf_isolate … "$0" "$@"; shift` と呼ぶようにした（起動し直した子は先頭の内部引数
+  `--lanes-internal-reexec` だけで見分け、環境変数・`HOME` の中のファイル・プロセス番号では見分けないため、受け継いだ印・似せた証票・無関係な
+  生存中のプロセス番号があっても隔離は省かれない。`LANES_CHECK_CMD`・`LANES_CONF`・`BASH_ENV`・`ZDOTDIR`・認証の変数・`GIT_CONFIG*` は子へ渡さない。
+  使う CLI の組み合わせは `selftest.sh --every-profile` が構成ごとに置く `LANES_TEST_TOOLS` で決め、利用者の `LANES_TOOLS` は `--keep-tools` の
+  テストでだけ使う。テスト内で明示した `GIT_CONFIG_GLOBAL`・`GIT_CONFIG` は保たれる。ソケット逃がし先未指定時は元の浅い一時領域を使い
+  （`selftest.sh` はシンボリックリンクを展開しない短いパスのまま）、空の指定は空のまま、指定した絶対パスはリンクを展開せずに渡す。成功（終了コード 0）なら
+  一時領域ごと消し、失敗（77 を含む）のときと、親のテストが成功した子の調査ログを後から読むために `LANES_TEST_KEEP_TMP=1` を付けたときは、一時 `HOME`
+  などだけを消して子が残した調査ログは残す。一時ディレクトリを作れないときは未隔離のまま進めず非 0 で終了し、Git 変数の除去も一時ファイルに依存しない）。
+  `selftest.sh` 自身も、git 変数を外した直後に `GIT_CONFIG_NOSYSTEM=1` を置き、キットの状態確認の `git` が git のシステム設定を読まないようにした。
+  `tests/test-selftest-guard.sh` のソケット逃がし先の確認は、`/tmp/` で始まるかではなく、呼び出し元が許した一時領域の中にあるかで見るようにした
+  （`TMPDIR=/tmp/<専用フォルダ>` を明示した実行を誤って赤にしない）。
+  / Running a test under `lanes/tests/test-*.sh` directly without `selftest.sh` (such as `zsh -f lanes/tests/test-chk-run.sh`) read the user's
+  config file (`${XDG_CONFIG_HOME:-~/.config}/lanewright/lanes.conf`), caller environment variables, child shell startup files (`BASH_ENV`,
+  `~/.zshenv`), real `HOME` state (`.gitconfig`, `.gemini/antigravity-cli`), and system Git configuration (such as `trace2.*`, hooks, or signing in
+  `/etc/gitconfig`), causing failures and running the user's real `LANES_CHECK_CMD` during unconfigured-case checks (Issue #25). Added shared
+  clean-environment execution (`lanes_test_exec_isolated` / `lanes_test_conf_isolate`) in `lanes/tests/_git-isolate.sh` used by both `selftest.sh`
+  and direct runs so every `lanes/tests/test-*.sh` (calling `lanes_test_conf_isolate … "$0" "$@"; shift`) re-executes itself every time — on direct
+  runs, under `selftest.sh`, and when started by a parent test — under `env -i` with only explicit variables and a temporary `HOME` (with `.config`
+  and an empty `.gemini/antigravity-cli`, temporary `TMPDIR` / `TMPPREFIX`, stub CLIs and fake `gh`, `PYTHONDONTWRITEBYTECODE=1`,
+  `GIT_ALLOW_PROTOCOL=file`, `GIT_CONFIG_NOSYSTEM=1`, the three documented `selftest.sh` pass-through variables, a fixed list of parent-to-child test
+  control variables, and the test-only `LANES_TEST_TOOLS`). The re-executed child is recognized only by the leading internal argument
+  `--lanes-internal-reexec`, never by environment variables, files in `HOME`, or process IDs, so inherited markers, spoofed stamps, and unrelated live
+  PIDs cannot skip isolation; `LANES_CHECK_CMD`, `LANES_CONF`, `BASH_ENV`, `ZDOTDIR`, credentials, and `GIT_CONFIG*` are never passed. Tool selection
+  comes from `LANES_TEST_TOOLS` (set per profile by `selftest.sh --every-profile`), and the caller's `LANES_TOOLS` is used only by `--keep-tools`
+  tests; explicit `GIT_CONFIG_GLOBAL` / `GIT_CONFIG` overrides inside tests stay intact; default socket fallback uses the original shallow temporary
+  directory (kept as the short, unresolved symlink path in `selftest.sh`), an empty override stays empty, and an explicit absolute path is passed
+  without resolving symlinks; a successful run (exit 0) removes its whole temporary area, while a failed run (including 77) or a child started with
+  `LANES_TEST_KEEP_TMP=1` (used when a parent test reads a successful child's diagnostics) removes only the temporary `HOME` and keeps what the child
+  left; uncreatable temporary directories fail immediately, and Git variable clearing uses no temporary files. `selftest.sh` itself now sets `GIT_CONFIG_NOSYSTEM=1` right after clearing Git variables so its kit-state `git` calls
+  ignore system Git configuration, and `tests/test-selftest-guard.sh` checks that the socket fallback stays inside the caller-allowed temporary
+  area instead of rejecting any `/tmp/` prefix (an explicit `TMPDIR=/tmp/<dedicated dir>` no longer fails).
 - `lanes/_common.sh`（`lanes_parse_review`）: 重大度の印（`[P0]`〜`[P3]`）の数え方が、箇条書き・番号の後の印（または太字の `**`）の直後が空白か行末である行だけを対象にしていたため、
   `- [P1]（ブロックする）…`・`- **[P1]**（…）`・`- [P1]：…`・`- [P1]: …`・`- [P1]—…`・`- [P1]入力…` のように直後に空白が無い書き方、
   斜体・行内コード・アンダースコアの太字（`*[P1]*`・`_[P1]_`・`` `[P1]` ``・`__[P1]__`）で囲んだ書き方、

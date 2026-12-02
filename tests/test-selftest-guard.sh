@@ -15,7 +15,7 @@
 #   - 出力に「LANES_PARTIAL: <理由>」を出した緑のテストは、表で「緑(一部)」になり、理由が表の下に出ること
 #   - LANES_PRIVATE_DENYLIST（固有名の検査の禁止語ファイル）は、渡したときだけ絶対パスでテストへ届き、ほかの LANES_* は届かないこと
 #   - LANES_TEST_SOCKET_ROOT（一時 PostgreSQL のソケットの逃がし先）は、渡せばそのまま、渡さなければ selftest の一時領域の中の
-#     浅い場所がテストへ届くこと。無いフォルダ・キットの中なら exit 2
+#     浅い場所（selftest.sh に渡した TMPDIR の直下の st.XXXXXX）がテストへ届くこと。無いフォルダ・キットの中なら exit 2
 #   - 呼び出し元に GIT_ALLOW_PROTOCOL=lanes-no-transport（レビュー・QA のランチャが付ける通信の禁止）が残っていても、
 #     隔離したテストの中では一時リポ間の file の push が通ること（ssh・https は許さないまま）
 # 本物のキットのリポには触らない（コピーにだけ書く）。
@@ -237,13 +237,15 @@ rc=0; zsh -f "$copy/selftest.sh" --profile claude-only --test tests/test-zz-node
 rc=0; LANES_PRIVATE_DENYLIST="$T/no-such-deny.txt" zsh -f "$copy/selftest.sh" --profile claude-only --test tests/test-zz-clean.sh > "$T/baddeny.out" 2>&1 || rc=$?
 (( rc == 2 )) || fail "無い禁止語ファイルを渡しても使い方の誤り（exit 2）にならない（$rc）"
 pass "禁止語ファイルは渡したときだけ絶対パスでテストに届き、無いファイルは使い方の誤りになる"
-# ソケットの逃がし先は、渡せばそのまま、渡さなければ selftest の一時領域の中の浅い既存フォルダ（$work 直下）がテストへ届く（/tmp ではない）
-mkdir -p "$T/sock"
+# ソケットの逃がし先は、渡せばそのまま、渡さなければ selftest の一時領域の中の浅い既存フォルダ（$work 直下）がテストへ届く。
+# 「一時領域の中」は、selftest.sh に渡した一時領域（TMPDIR）の直下の st.XXXXXX かで比べる（/tmp などの接頭辞では決めない。
+# 呼び出し元が TMPDIR=/tmp/<専用フォルダ> を渡したときは、正しい置き場所も /tmp/ で始まる）
+mkdir -p "$T/sock" "$T/sockdef-tmp"
 fake test-zz-sock.sh '[[ "$LANES_TEST_SOCKET_ROOT" == '"${(q)T}"'/sock ]]'
-fake test-zz-sock-default.sh '[[ -d "$LANES_TEST_SOCKET_ROOT" && "$LANES_TEST_SOCKET_ROOT" == "${TMPDIR%/1/t/}" && "$LANES_TEST_SOCKET_ROOT" != /tmp/* ]]'
+fake test-zz-sock-default.sh 'allowed='"${(q)T}"'/sockdef-tmp; [[ -d "$LANES_TEST_SOCKET_ROOT" && "$LANES_TEST_SOCKET_ROOT" == "${TMPDIR%/1/t/}" && "$LANES_TEST_SOCKET_ROOT" == "$allowed"/st.* && "${LANES_TEST_SOCKET_ROOT#"$allowed"/st.}" != */* ]]'
 rc=0; LANES_TEST_SOCKET_ROOT="$T/sock" zsh -f "$copy/selftest.sh" --profile claude-only --test tests/test-zz-sock.sh > "$T/sock.out" 2>&1 || rc=$?
 (( rc == 0 )) || { cat "$T/sock.out" >&2; fail "渡した LANES_TEST_SOCKET_ROOT がテストへ届かない（$rc）"; }
-rc=0; zsh -f "$copy/selftest.sh" --profile claude-only --test tests/test-zz-sock-default.sh > "$T/sockdef.out" 2>&1 || rc=$?
+rc=0; TMPDIR="$T/sockdef-tmp" zsh -f "$copy/selftest.sh" --profile claude-only --test tests/test-zz-sock-default.sh > "$T/sockdef.out" 2>&1 || rc=$?
 (( rc == 0 )) || { cat "$T/sockdef.out" >&2; fail "渡さないとき selftest の一時領域の浅い場所がテストへ届かない（$rc）"; }
 rc=0; LANES_TEST_SOCKET_ROOT="$T/no-such-sock" zsh -f "$copy/selftest.sh" --profile claude-only --test tests/test-zz-clean.sh > "$T/badsock.out" 2>&1 || rc=$?
 (( rc == 2 )) || { cat "$T/badsock.out" >&2; fail "無い LANES_TEST_SOCKET_ROOT で exit 2 にならない（$rc）"; }

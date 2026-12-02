@@ -3,7 +3,7 @@
 # 実行: zsh -f lanes/tests/test-review-dedup.sh（キットのルートから）
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 # 普段のシェルの git 追跡・診断出力（GIT_TRACE* など）も外す（警告の場面だけテスト内で明示的に作る）
 for _v in ${(k)parameters[(I)GIT_TRACE*]} ${(k)parameters[(I)GIT_DEBUG*]} GIT_CURL_VERBOSE; do unset "$_v" 2>/dev/null || true; done

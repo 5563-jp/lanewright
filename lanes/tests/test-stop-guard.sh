@@ -2,7 +2,7 @@
 # Claude Code の Stop フック（lanes/hooks/claude-stop-watch-guard.sh）のテスト。
 # 本物の見張りは使わず、--check の出力を返す偽の lanes-watch.sh と、一時ファイルのやりとりの記録だけで確かめる。
 set -euo pipefail
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 LANES_DIR="${0:A:h:h}"
 scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "$scratch_base" && -d "$scratch_base" ]] || { print -u2 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }

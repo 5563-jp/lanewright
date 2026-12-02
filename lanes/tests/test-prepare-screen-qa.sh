@@ -1,6 +1,7 @@
 #!/bin/zsh -f
 # prepare-screen-qa.sh の対応表・引数での決定、IPv6 接続先保持・認証情報除去と、chk-run.sh の実行権限変更検知・生成物の定義の分け方の自己テスト
 set -euo pipefail
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR LANES_SCREEN_QA_MAP LANES_CHECK_CMD
 
 L="${0:A:h:h}"
@@ -9,7 +10,7 @@ base_tmp="${base_tmp%/}"
 [[ -d "$base_tmp" ]] || { print -u2 -- "一時領域の親ディレクトリが無い: $base_tmp"; exit 1; }
 real_base="${base_tmp:A}"
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate "$real_base"
+lanes_test_git_isolate "$real_base"
 
 root="$(TMPDIR="$real_base" mktemp -d "$real_base/test-prepare-screen-qa.XXXXXX")"
 real_root="${root:A}"

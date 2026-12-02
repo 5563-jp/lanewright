@@ -22,7 +22,8 @@
 # stash・worktree・git status（無視対象を含む）・ファイルの中身と索引の指紋・git の設定ファイル・info/ と objects/info/alternates と
 # hooks（下のフォルダも）を比べ、変わっていたら赤にする（比べるものの詳しい範囲は下の kit_state の説明）。
 # 同じリポで並行して別の作業が枝・worktree を動かしたり fetch したりすると赤になるので、ほかの作業が動いているリポでは、clone した場所で回す。
-# テストへ渡す環境では git の通信を file（ローカルのパスどうし）だけにする（GIT_ALLOW_PROTOCOL=file。各テストも同じ値を置き直す）。
+# テストへ渡す環境では git の通信を file（ローカルのパスどうし）だけにし（GIT_ALLOW_PROTOCOL=file）、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1。各テストも同じ値を置き直す）。
+# selftest.sh 自身の git（前後比較の git status など）も、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1）。
 # 一時領域（TMPDIR）がキットの中にあると、作業フォルダがキットの中にできて前後比較が赤になるので、使い方の誤り（exit 2）として止める。
 set -euo pipefail
 KIT="${0:A:h}"
@@ -63,22 +64,22 @@ else
 fi
 (( ${#tests} )) || { print -u2 -- "ERROR: テストが見つからない"; exit 2; }
 # 固有名の検査の禁止語ファイル（任意）。HOME を一時 HOME に替えて回すので、絶対パスに直して渡す
-typeset -a deny_env
-deny_env=()
 if [[ -n "${LANES_PRIVATE_DENYLIST:-}" ]]; then
   [[ -f "$LANES_PRIVATE_DENYLIST" ]] || { print -u2 -- "ERROR: 禁止語ファイルが無い: $LANES_PRIVATE_DENYLIST"; exit 2; }
-  deny_env=(LANES_PRIVATE_DENYLIST="${LANES_PRIVATE_DENYLIST:A}")
+  export LANES_PRIVATE_DENYLIST="${LANES_PRIVATE_DENYLIST:A}"
   print -r -- "禁止語ファイル: あり（固有名の検査に渡す）"
 else
   print -r -- "禁止語ファイル: なし（固有名の検査は汎用のパターンだけ。公開前は LANES_PRIVATE_DENYLIST=<ファイル> を付けて回す）"
 fi
 
-# git の場所を差し替える環境変数（GIT_DIR など）を、この自己テスト自身からもテストからも外す。
-# 外から入ったままだと、テストの一時リポ作成が本物のリポへ届く（キットの .git/config に core.worktree が書かれた事故があった）
-typeset -a git_drop
-git_drop=(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
-          GIT_NAMESPACE GIT_PREFIX GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM ${(k)parameters[(I)GIT_CONFIG*]})
-for v in "${git_drop[@]}"; do unset "$v" 2>/dev/null || true; done
+# git の場所を差し替える環境変数（GIT_DIR など）を、この自己テスト自身からも外す。
+# 外から入ったままだと、テストの一時リポ作成が本物のリポへ届く（キットの .git/config に core.worktree が書かれた事故があった）。
+# git 変数の除去と、各テストへ渡す隔離環境の組み立ては lanes/tests/_git-isolate.sh の 1 か所に置く
+source "$KIT/lanes/tests/_git-isolate.sh"
+lanes_test_git_unset
+# selftest.sh 自身が回す git（下の kit_state の git status など）も、git のシステム設定（/etc/gitconfig などの追跡ログの出力先・変更監視の
+# コマンド・フック）を読まない。外から GIT_CONFIG_NOSYSTEM=0 で来ても、上で外した直後にここで置き直す
+export GIT_CONFIG_NOSYSTEM=1
 
 # キットのリポの状態。種類ごとに 1 つの文字列を返し、前後で比べる。値そのもの（設定の中身・ファイルの中身）は出さず、指紋だけにする
 #   head      HEAD の commit
@@ -176,40 +177,20 @@ if [[ -n "$tmp_base" && -d "$tmp_base" ]]; then
     exit 2
   fi
 fi
-typeset -A kit_before
-for k in "${kit_kinds[@]}"; do kit_before[$k]="$(kit_state $k)"; done
-
 # macOS の mktemp はひな形を渡さないと $TMPDIR を見ないことがあるので、$TMPDIR があれば明示する
 # パスは短くする（テストの一時 PostgreSQL の Unix ソケットのパスは 103 バイトまで。深いと PG の試験ができず赤になる）
+# 絶対パスにはするが、シンボリックリンクは展開しない（:a。:A だと短いリンク経由の TMPDIR が実体の長いパスになり、ソケットの逃がし先が深くなる）
+# selftest 自身のヒアドキュメント・<<< も /tmp/zsh ではなくこの一時領域に置く（kit_state の前に TMPPREFIX を切り替える）
 if [[ -n "${TMPDIR:-}" && -d "$TMPDIR" ]]; then work="$(mktemp -d "${TMPDIR%/}/st.XXXXXX")"; else work="$(mktemp -d)"; fi
+work="${work:a}"
+TMPPREFIX="$work/zsh"
 red=0
 trap 'if (( red )); then print -r -- "ログ: $work"; else rm -rf -- "$work"; fi' EXIT
+typeset -A kit_before
+for k in "${kit_kinds[@]}"; do kit_before[$k]="$(kit_state $k)"; done
 # テストの一時 PostgreSQL のソケットの逃がし先。構成ごとの一時領域（$work/<番号>/t/s.XXXXXX）より浅い $work 直下を既定にする
 # （テストはその下に p.XXXXX を作る。一時領域の中なので後片付けで消える。それでも 103 バイトに収まらなければ、そのテストは対象外と理由を出す）
 if [[ -n "$sock_root_in" ]]; then socket_root="$sock_root_in"; else socket_root="$work"; fi
-# 偽の gh（GitHub の CLI）。テストが gh を呼んでも外部へ通信しない（未ログインと同じ終了コード 4 を返す）。
-# スタブのフォルダとは分ける（gh が「無い」場合を試すテストが、gh のあるフォルダを PATH から外しても他のスタブを失わないため）
-mkdir -p "$work/g"
-print -r -- $'#!/bin/sh\necho "selftest の偽 gh: 外部へは通信しない（未ログイン扱い）" >&2\nexit 4' > "$work/g/gh"
-chmod +x "$work/g/gh"
-
-# テストに持ち込まない変数（呼び出し元の設定・レーンの作業場所・API キー・CLI のパスとモデル）
-typeset -a drop
-# CLAUDE_* / CODEX_* / GEMINI_* / CHK_* はまとめて外す（CLI のパス・モデル・前置きの省略・Gemini の待ち時間・chk-run のキャッシュの場所など。
-# 本物のキャッシュへ書いたり、利用者の値で誤って赤になったりしないように。CLI のパスは下でスタブを置き直す）
-drop=("${git_drop[@]}" ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CLAUDE_*]} ${(k)parameters[(I)CODEX_*]}
-      ${(k)parameters[(I)GEMINI_*]} ${(k)parameters[(I)CHK_*]} XDG_CONFIG_HOME XDG_STATE_HOME
-      ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
-      GOOGLE_APPLICATION_CREDENTIALS AGY_ADC_AUTH XAI_API_KEY GROK_API_KEY
-      GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST GH_CONFIG_DIR GH_REPO
-      PYTHONPYCACHEPREFIX)
-typeset -a unset_args
-for v in "${drop[@]}"; do unset_args+=(-u "$v"); done
-# 持ち込む設定（LANES_* はまとめて外すので、テストの動きを決めるものだけ明示して渡し直す）。
-# LANES_LINT_STRICT=1: tests/test-lint.sh で shellcheck が未導入なら赤にする（公開前の確認など）
-typeset -a keep_env
-keep_env=()
-[[ -z "${LANES_LINT_STRICT:-}" ]] || keep_env+=(LANES_LINT_STRICT="$LANES_LINT_STRICT")
 
 # 表示名（キットのルートからの相対パス）
 name_of() { print -r -- "${1#$KIT/}"; }
@@ -224,7 +205,7 @@ for p in "${profiles[@]}"; do
   # 構成ごとの領域は番号の 1 文字（構成名にするとパスが長くなる）。ログの名前には構成名を付ける
   n_profile=$(( n_profile + 1 ))
   base="$work/$n_profile"; home="$base/h"; tmp="$base/t"
-  mkdir -p "$home/.gemini/antigravity-cli" "$home/.config" "$tmp"
+  mkdir -p "$base"
   print -r -- "== 構成 $p（LANES_TOOLS=\"${tools_of[$p]}\"）"
   for t in "${tests[@]}"; do
     n="$(name_of "$t")"; log="$base/$p-${${n//\//_}%.sh}.log"
@@ -235,17 +216,10 @@ for p in "${profiles[@]}"; do
       print -r -- "  ${(r:8:)result[$k]} $n（${profiles[1]} の結果を流用）"
       continue
     fi
-    # シェバン（先頭行）でシェルを選ぶ。zsh は -f（利用者の設定を読まない）
-    first="$(head -1 "$t")"
-    if [[ "$first" == *bash* ]]; then runner=(bash); else runner=(zsh -f); fi
     t0=$SECONDS; rc=0
-    # PYTHONDONTWRITEBYTECODE: キットの Python を読み込むテストが、キットの中に __pycache__ を作らない（見張りの status で赤になるため）
-    # GIT_ALLOW_PROTOCOL=file: テストの git の通信をローカルのパスどうしだけにする（各テストも置き直す。二重の守り）
-    env "${unset_args[@]}" HOME="$home" PATH="$stubs:$work/g:$PATH" PYTHONDONTWRITEBYTECODE=1 GIT_ALLOW_PROTOCOL=file \
-      LANES_TOOLS="${tools_of[$p]}" LANES_CONF="$home/.config/lanewright/lanes.conf" LANES_NOTIFY=0 \
-      CLAUDE_BIN="$stubs/claude" CODEX_BIN="$stubs/codex" GEMINI_BIN="$stubs/agy" \
-      TMPDIR="$tmp/" LANES_SCRATCH="$tmp" LANES_TEST_SOCKET_ROOT="$socket_root" "${deny_env[@]}" "${keep_env[@]}" \
-      "${runner[@]}" "$t" < /dev/null > "$log" 2>&1 || rc=$?
+    # テストへ渡す環境と一時 HOME・偽 gh は lanes/tests/_git-isolate.sh の lanes_test_exec_isolated（直接実行と共用）で組み立てる。
+    # lanes/tests/test-*.sh は、その中でさらに自分を起動し直す（どこから起動されても同じ隔離。構成は LANES_TEST_TOOLS で届く）
+    lanes_test_exec_isolated "$home" "$tmp" "$work/g" "$socket_root" "${tools_of[$p]}" "$t" > "$log" 2>&1 || rc=$?
     secs=$(( SECONDS - t0 ))
     case "$rc" in
       0)

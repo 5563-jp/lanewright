@@ -22,22 +22,24 @@
 #      detach-run.sh は、起動ログが FIFO・ハードリンク・symlink なら、その先へ書かずに起動を断る）
 #   9. python3 の入口が環境変数を書き換える Mac（Xcode の /usr/bin/python3・pyenv の shims など）でも使い回す。
 #      detach-run.sh は、呼び出し元の環境変数をそのまま子へ渡す（入口が足した・書き換えた分を渡さない）。
-#      同じ確認を、そのまま回しても chk-run.sh の確認コマンドの中から回しても、結果は同じ（回す場所で緑と赤が変わらない）。
-#      PATH の先頭に置く偽の入口を通るのは、ランチャと chk-run.sh（detach-run.sh は PATH の python3 を使わない。
+#      同じ確認を、そのまま回しても、入口を一度通った後の環境で chk-run.sh の確認コマンドの中から回しても、結果は同じ
+#      （回す場所で緑と赤が変わらない）。
+#      PATH の先頭に置く偽の入口を通るのは、ランチャと chk-run.sh が Python の実体を確かめるときと、9 で確認コマンドの先頭に挟んだ
+#      python3（ランチャと chk-run.sh は確かめた実体に固定して動く。detach-run.sh は PATH の python3 を使わない。
 #      detach-run.sh 自身の入口が環境変数を書き換える形は、test-detach-run-helper.sh の 5 が見る）
 # 使い方: test-review-reuse-launch.sh [--core]
 #   --core: 1 の最初の確認（Codex のレビューの、chk-run.sh の直後の本物の起動）だけを回して終わる。
 #           9 が、同じ確認を回す場所を変えて回すのに使う（selftest.sh は引数なしで全部を回す）
 # 偽の CLI（tests/stubs）と一時リポだけを使う。本物の CLI・ネットワークには触らない。全データを一時領域に置く。
 set -euo pipefail
+# git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 core_only=0
 case "${1:-}" in
   '') ;;
   --core) core_only=1 ;;
   *) print -u2 -- "使い方: test-review-reuse-launch.sh [--core]"; exit 2 ;;
 esac
-# git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate
 LANES_DIR="${0:A:h:h}"
 SELF="${0:A}"   # このテスト自身の場所（9 が --core で呼び直す。作業場所を変える前に絶対パスにしておく）
 scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
@@ -128,7 +130,11 @@ for tools in "claude codex" "claude"; do
   python3 -IB -c 'import json, pathlib, sys; assert json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")).get("last_ignore_case") in ("true", "false")' "$wt/logs/.rev-$kind.review-state" \
     || fail "[$kind] 初回レビューの記録に有効な last_ignore_case（true / false）が残っていない"
   pass "[$kind] chk-run.sh の直後に detach-run.sh 経由で起動したレビューが、親の記録を使い回す（node_modules・dist あり）"
-  if (( core_only )); then print -r -- "合格 $count 件（--core）"; exit 0; fi
+  if (( core_only )); then
+    print -r -- "core-pyshim: grow=${FAKE_PY_GROW-} dir=${FAKE_PY_DIR:+1}"
+    print -r -- "合格 $count 件（--core）"
+    exit 0
+  fi
 
   # レビューが logs/ に記録を書いた後も、chk-run.sh は同じ確認を省き、問い合わせも合う
   chk "$wt"; [[ "$REPLY" == *'skip=same-tree'* ]] || fail "[$kind] レビューの後の chk-run.sh が同じ確認を省かない: $REPLY"
@@ -188,6 +194,8 @@ for tools in "claude codex" "claude"; do
   chk "$wt_ic"
   launch "$wt_ic" launch.log run-review.sh "rev-icfix-$kind-r2" --base origin/develop --round 2
   unset STUB_CODEX_REVIEW STUB_CLAUDE_RESULT GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+  # 隔離の既定（冒頭の lanes_test_git_isolate が置く GIT_CONFIG_NOSYSTEM=1）に戻す（後半も git のシステム設定を読まない）
+  export GIT_CONFIG_NOSYSTEM=1
   reused "$wt_ic" "rev-icfix-$kind-r2" "[$kind] core.ignoreCase 変更後の修正回"
   grep -q '^- モード: full /' "$wt_ic/logs/rev-icfix-$kind-r2.evidence.md" \
     || { grep 'モード' "$wt_ic/logs/rev-icfix-$kind-r2.evidence.md" >&2 || true; fail "[$kind] core.ignoreCase 変更後の修正回が full になっていない"; }
@@ -584,20 +592,32 @@ cmp -s "$T/env-direct.txt" "$T/env-detached.txt" \
   || { diff "$T/env-direct.txt" "$T/env-detached.txt" >&2 || true; fail "detach-run.sh 経由で起動したコマンドの環境変数が、直に起動したときと違う（python3 の入口が書き換えた分が子に渡っている・呼び出し元の変数が落ちた・値が変わった）"; }
 pass "detach-run.sh は、呼び出し元の環境変数をそのまま子へ渡す（python3 の入口が足した・書き換えた分を渡さない。k・log という名前や空の値・改行を含む値も、直に起動したときと同じ）"
 
-# 同じ確認（--core = 1 の最初の確認だけ）を、そのまま回しても、chk-run.sh の確認コマンドの中から回しても、同じ結果（緑）になる。
-# chk-run.sh は確認コマンドを python3 の監督役の下で起動するので、確認コマンドの中は「入口を一度通った後」の環境になる
-# （LANES_CHK_ENV_LOADED・lanes.env が export する設定キー・LANES_CHECK_PORT・LANES_CHECK_OUTDIR も持ち込まれ、作業場所は worktree）
+# 同じ確認（--core = 1 の最初の確認だけ）を、そのまま回しても、python3 の入口を一度通った後の環境で chk-run.sh の確認コマンドの中から
+# 回しても、同じ結果（緑）になる。確認コマンドの中には LANES_CHK_ENV_LOADED・lanes.env が export する設定キー・LANES_CHECK_PORT・
+# LANES_CHECK_OUTDIR も持ち込まれ、作業場所は worktree になる。
+# chk-run.sh は監督役の Python を実体の絶対パスに固定して起動する（入口を通らない）ので、確認コマンドの先頭に PATH の python3（偽の入口）を
+# 明示して挟み、そこから --core に入る（入口が足した FAKE_PY_GROW・FAKE_PY_DIR を持った環境で始まる）。
+# どちらの --core も冒頭で隔離し直すが、FAKE_PY_GROW・FAKE_PY_DIR はテストの制御の値として子へ引き継がれる（PATH の偽の入口と作業場所も届く。
+# chk-run.sh が持ち込む LANES_* / CHK_* は、--core が冒頭で全部外すので、届いても届かなくても --core の中身は変わらない）。
+# 届いたことを、--core が始まったときの FAKE_PY_* で確かめる（引き継ぐ名前から外すと、隔離し直しで消えて赤になる）
 out="$(zsh -f "$SELF" --core 2>&1)" || { print -u2 -r -- "$out"; fail "そのまま回した --core が赤"; }
 [[ "$out" == *'合格 1 件（--core）'* ]] || { print -u2 -r -- "$out"; fail "そのまま回した --core が、確認を 1 件通していない（用意が誤り）"; }
+grep -qx 'core-pyshim: grow= dir=' <<< "$out" || { print -u2 -r -- "$out"; fail "そのまま回した --core の開始時環境が想定外"; }
 mkdir -p "$T/host-xdg/git"; print -r -- '*.ts' > "$T/host-xdg/git/ignore"
 out="$(XDG_CONFIG_HOME="$T/host-xdg" GIT_TRACE=1 GIT_TRACE2_EVENT=2 zsh -f "$SELF" --core 2>&1)" \
   || { print -u2 -r -- "$out"; fail "XDG の git/ignore や GIT_TRACE* がある環境から回した --core が赤"; }
 [[ "$out" == *'合格 1 件（--core）'* ]] || { print -u2 -r -- "$out"; fail "XDG / GIT_TRACE* 付きの --core が、確認を 1 件通していない"; }
 mkrepo wt-outer; wt="$REPLY"
-rc=0; out="$(LANES_CHECK_CMD="zsh -f ${(qq)SELF} --core" bash "$LANES_DIR/chk-run.sh" "$wt" 49996 "$T/chk-out-outer" 2>&1)" || rc=$?
+py_exec='import os, sys; os.execvp(sys.argv[1], sys.argv[1:])'
+rc=0; out="$(LANES_CHECK_CMD="python3 -I -c ${(qq)py_exec} zsh -f ${(qq)SELF} --core" bash "$LANES_DIR/chk-run.sh" "$wt" 49996 "$T/chk-out-outer" 2>&1)" || rc=$?
 [[ "$rc" == 0 && "$out" == *'check=0（LANES_CHECK_CMD）'* ]] \
   || { print -u2 -r -- "$out"; tail -5 "$T/chk-out-outer/check.log" >&2 2>/dev/null || true; fail "chk-run.sh の確認コマンドの中から回した --core が赤（回す場所で結果が変わる。rc=$rc）"; }
 grep -qx '合格 1 件（--core）' "$T/chk-out-outer/check.log" || fail "chk-run.sh の中から回した --core が、確認を 1 件通していない（用意が誤り）"
+grep -q '^core-pyshim: grow=hop:.* dir=1$' "$T/chk-out-outer/check.log" \
+  || { cat "$T/chk-out-outer/check.log" >&2 2>/dev/null || true; fail "chk-run.sh の中から回した --core に Python 入口の環境差（FAKE_PY_GROW / FAKE_PY_DIR）が届いていない"; }
 pass "同じ確認（--core）を、そのまま回しても chk-run.sh の確認コマンドの中から回しても、結果は同じ（緑。回す場所で変わらない）"
+
+# 途中で設定を差し替えた確認（core.ignoreCase の場面など）の後も、終わりまで git のシステム設定を読まない状態が続いている
+[[ "${GIT_CONFIG_NOSYSTEM-}" == 1 ]] || fail "テストの途中で GIT_CONFIG_NOSYSTEM=1 が外れたまま後半を回した（git のシステム設定を読む状態）"
 
 print -r -- "合格 $count 件"

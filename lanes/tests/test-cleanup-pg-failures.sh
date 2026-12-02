@@ -4,7 +4,7 @@
 # 逃がし先が指定されていないときに /tmp などの一時領域の外へソケットを作らないことも確かめる。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_git_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 TEST_DIR="${0:A:h}"
 scratch_base="${LANES_SCRATCH:-$TMPDIR}"
 T="$(mktemp -d "$scratch_base/pf.XXXXXX")"
@@ -45,8 +45,10 @@ for kind in init start long noroot short-root; do
     esac
   fi
   # 起動失敗は模擬なので、後片付け試験の完走だけを確かめる（本番の試験では PG 起動失敗は FAIL）。
+  # 子は自分を隔離し直すので、成功（0）で終わっても子が残した原因ログを後で読めるよう、LANES_TEST_KEEP_TMP=1 で子の隔離の後片付けに残させる
+  # （残ったものは、このテストの一時領域の中にあり、このテストの隔離の後片付けで消える）
   rc=0
-  LANES_SCRATCH="$test_base" TMPDIR="$test_base/" LANES_TEST_PGBIN="$T/bin" LANES_TEST_SOCKET_LIMIT="$socket_limit" LANES_TEST_SOCKET_ROOT="$socket_root" PG_TEST_FAILURE="$kind" LANES_TEST_PG_FAILURE_EXPECTED=1 \
+  LANES_SCRATCH="$test_base" TMPDIR="$test_base/" LANES_TEST_PGBIN="$T/bin" LANES_TEST_SOCKET_LIMIT="$socket_limit" LANES_TEST_SOCKET_ROOT="$socket_root" PG_TEST_FAILURE="$kind" LANES_TEST_PG_FAILURE_EXPECTED=1 LANES_TEST_KEEP_TMP=1 \
     zsh "$TEST_DIR/test-scratch-cleanup.sh" > "$T/$kind.log" 2>&1 || rc=$?
   if [[ "$kind" == short-root ]] && (( rc == 77 )) && grep -q '^SKIP: .*対象外' "$T/$kind.log"; then
     # 指定された逃がし先でも上限に収まらない環境（逃がし先そのものが深い）。赤にせず、一部だけ試したことを理由付きで出す

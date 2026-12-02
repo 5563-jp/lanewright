@@ -6,7 +6,7 @@
 # Codex のランチャが「この構成では使えない」で exit 2 になり .done を残すことを確かめる。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_git_isolate
+source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate --keep-tools "$0" "$@"; shift; lanes_test_git_isolate
 test_dir="$(cd "$(dirname "$0")" && pwd)"
 export LANES_TOOLS="${LANES_TOOLS:-claude codex gemini}"
 python3 - "$test_dir/.." <<'PY'
