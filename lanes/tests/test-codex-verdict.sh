@@ -151,6 +151,9 @@ check('[P2] 残件\n```\n途切れた出力','NONE')
 check('- [P1]（ブロックする）入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
 check('- `[P1]`: 入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
 check('変更に問題は見つからなかった\n- [P2]（ブロックする）再試行の上限なし','NEEDS_FIX')
+check('### [P1] 入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
+check('- ［P1］（ブロックする）入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
+check('- 【P2】（ブロックする）再試行の上限なし\nVERDICT: CLEAN','NEEDS_FIX')
 # 中間イベントの本文は保存せず、受信時刻だけで監視上の生存を更新する。
 repo=root/'heartbeat'; (repo/'logs').mkdir(parents=True)
 subprocess.run(['git','init','-q',str(repo)],check=True)
@@ -416,13 +419,28 @@ severity_case 'wrap-行内コード空白'     NEEDS_FIX '0 1 0 0' "- \`[P1]\` �
 severity_case 'wrap-行内コード直結'     NEEDS_FIX '0 1 0 0' "- \`[P1]\`: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case 'wrap-太字+行内コードP2'  NEEDS_FIX '0 0 1 0' "- **\`[P2]\`**（ブロックする）文言の不統一${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case 'wrap-太字斜体P0'         NEEDS_FIX '1 0 0 0' "- ***[P0]*** 秘密値の露出${nl}${skip_line}${nl}VERDICT: CLEAN"
+# 見出しの印（#〜######）と全角括弧（［P1］・【P1】）の各書き方 × 最終行 VERDICT: CLEAN
+severity_case 'heading-h1-p0'           NEEDS_FIX '1 0 0 0' "# [P0] 秘密値の露出${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-h2-p1'           NEEDS_FIX '0 1 0 0' "## [P1] 認可検査の欠落${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-h3-p1-直結'      NEEDS_FIX '0 1 0 0' "### [P1]（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-h4-太字p2'       NEEDS_FIX '0 0 1 0' "#### **[P2]**（ブロックする）再試行の上限なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-h6-行内コードp1' NEEDS_FIX '0 1 0 0' "###### \`[P1]\`: 境界値の未検証${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-行末のみ'        NEEDS_FIX '0 1 0 0' "### [P1]${nl}次行に本文${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'fw-bracket-空白p1'       NEEDS_FIX '0 1 0 0' "- ［P1］ 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'fw-bracket-直結p1'       NEEDS_FIX '0 1 0 0' "- ［P1］（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'fw-bracket-太字番号p0'   NEEDS_FIX '1 0 0 0' "1. **［P0］**：権限検査の欠落${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'lenticular-空白p1'       NEEDS_FIX '0 1 0 0' "- 【P1】 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'lenticular-直結p2'       NEEDS_FIX '0 0 1 0' "- 【P2】（ブロックする）一覧の並び順が戻る${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'lenticular-斜体箇条書き無し' NEEDS_FIX '0 1 0 0' "*【P1】*：境界値の未検証${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-lenticular-p1'   NEEDS_FIX '0 1 0 0' "### 【P1】 見出しと隅付き括弧の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-fw-bracket-p2'   NEEDS_FIX '0 0 1 0' "### \`［P2］\`（ブロックする）見出しと全角角括弧の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
 # 完了証明つき codex で VERDICT 行が無く成功文がある場合でも、空白なしの指摘があれば CLEAN 推定せず NEEDS_FIX になる
 print -r -- "変更に問題は見つからなかった${nl}- [P1]（ブロックする）例外時の後始末漏れ" > "$T/cx-succ.md"
 make_proof "$T/cx-succ.md" "$T/cx-succ.proof.json"
 cx_got="$(lanes_codex_verdict "$T/cx-succ.md" "$T/cx-succ.proof.json")"
 if [[ "$cx_got" == 'VERDICT: NEEDS_FIX' ]]; then pass=$(( pass + 1 )); print -- "ok   codex-proof-success-override → $cx_got"
 else fail=$(( fail + 1 )); print -- "FAIL codex-proof-success-override → $cx_got（期待 VERDICT: NEEDS_FIX）"; fi
-# followups: [P2]（…）・[P3]（…）や行内飾りの本文が保存され、見出し・----・VERDICT:・後続の P1 で塊が切れる
+# followups: [P2]（…）・[P3]（…）や行内飾り・見出し・全角括弧の本文が保存され、指摘でない見出し・----・VERDICT:・後続の P1 で塊が切れる
 followup_case 'p2-全角括弧' 0 "- [P2]（ブロックする）一覧の並び順が戻る${nl}2行目の補足" \
   "- [P2]（ブロックする）一覧の並び順が戻る${nl}  2行目の補足${nl}VERDICT: NEEDS_FIX"
 followup_case 'p3-全角括弧' 0 "- [P3]（ブロックしない）変数名の表記揺れ" \
@@ -431,14 +449,25 @@ followup_case 'p2-p3-複合と終端' 0 "- **[P2]**（ブロックする）指�
   "- **[P2]**（ブロックする）指摘A${nl}  補足A${nl}## まとめ${nl}ここは入らない${nl}- \`[P3]\`：指摘B${nl}----${nl}ここも入らない${nl}VERDICT: NEEDS_FIX"
 followup_case 'p2直後の空白なしp1を混ぜない' 0 "- [P2] 軽微な指摘" \
   "- [P2] 軽微な指摘${nl}- [P1]（ブロックする）重大な指摘${nl}VERDICT: NEEDS_FIX"
-# 対照: 指摘なし・行頭に印の無い解消確認のみ・従来の半角空白／全角空白／行末・コード例や引用や表の中は変わらない
+followup_case '見出し指摘で新塊を開始し非指摘見出しで終了' 0 \
+  "### [P2]（ブロックする）一覧の並び順が戻る${nl}再現手順の説明${nl}- 補足の箇条書き${nl}${nl}### 【P3】（ブロックしない）変数名の表記揺れ${nl}軽微な補足" \
+  "### [P2]（ブロックする）一覧の並び順が戻る${nl}再現手順の説明${nl}- 補足の箇条書き${nl}### 【P3】（ブロックしない）変数名の表記揺れ${nl}軽微な補足${nl}## まとめ${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
+followup_case '全角括弧と見出しの連続塊' 0 \
+  "- ［P2］（ブロックする）指摘A${nl}補足A${nl}${nl}#### **[P2]** 指摘B${nl}補足B${nl}${nl}- 【P3】：指摘C" \
+  "- ［P2］（ブロックする）指摘A${nl}  補足A${nl}#### **[P2]** 指摘B${nl}  補足B${nl}- 【P3】：指摘C${nl}----${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
+followup_case '見出しP2直後の見出しP1を混ぜない' 0 \
+  "### [P2] 軽微な指摘${nl}P2の本文" \
+  "### [P2] 軽微な指摘${nl}P2の本文${nl}### [P1] 重大な指摘${nl}P1の本文${nl}VERDICT: NEEDS_FIX"
+# 対照: 指摘なし・行頭に印の無い解消確認のみ・従来の半角空白／全角空白／行末・非対応の混在括弧・コード例や引用や表の中は変わらない
 severity_case '対照-指摘なし'           CLEAN     '0 0 0 0' "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-解消確認行のみ'     CLEAN     '0 0 0 0' "前回 P1「入力値の検証」: 解消済み（src/form.ts:20 で確認）${nl}- 前回 [P2]（ブロックする）並び順: 解消済み${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-従来の半角空白'     NEEDS_FIX '0 1 0 0' "- [P1] 従来の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-従来の全角空白'     NEEDS_FIX '0 0 1 0' "- [P2]${u3000}従来の全角空白の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-従来の行末'         NEEDS_FIX '0 1 0 0' "- [P1]${nl}  次行に本文${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case 'p3-全角括弧は件数1でCLEAN' CLEAN     '0 0 0 1' "- [P3]（ブロックしない）軽微な文言${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'heading-lenticular-p3は件数1でCLEAN' CLEAN '0 0 0 1' "### 【P3】（ブロックしない）軽微な文言${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-従来のP3のみはCLEAN'  CLEAN     '0 0 0 1' "- [P3] 従来の軽微な文言${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-非対応の混在括弧'   CLEAN     '0 0 0 0' "- ［P1】 左右非対応の括弧${nl}- [P1］ 半角と全角の混在${nl}- 【P2] 隅付きと半角の混在${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-コード引用表は除外' CLEAN     '0 0 0 0' "${fence}${nl}- [P1]（コード内）${nl}${fence}${nl}    - [P1]（4空白字下げ）${nl}> - [P1]（引用）${nl}| - \`[P1]\`（表） | 値 |${nl}${skip_line}${nl}VERDICT: CLEAN"
 followup_case '対照-解消確認のみは保存なし' 1 '' \
   "前回 P2「並び順」: 解消済み${nl}VERDICT: CLEAN"
