@@ -194,6 +194,8 @@ for tools in "claude codex" "claude"; do
   chk "$wt_ic"
   launch "$wt_ic" launch.log run-review.sh "rev-icfix-$kind-r2" --base origin/develop --round 2
   unset STUB_CODEX_REVIEW STUB_CLAUDE_RESULT GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+  # 隔離の既定（冒頭の lanes_test_git_isolate が置く GIT_CONFIG_NOSYSTEM=1）に戻す（後半も git のシステム設定を読まない）
+  export GIT_CONFIG_NOSYSTEM=1
   reused "$wt_ic" "rev-icfix-$kind-r2" "[$kind] core.ignoreCase 変更後の修正回"
   grep -q '^- モード: full /' "$wt_ic/logs/rev-icfix-$kind-r2.evidence.md" \
     || { grep 'モード' "$wt_ic/logs/rev-icfix-$kind-r2.evidence.md" >&2 || true; fail "[$kind] core.ignoreCase 変更後の修正回が full になっていない"; }
@@ -614,5 +616,8 @@ grep -qx '合格 1 件（--core）' "$T/chk-out-outer/check.log" || fail "chk-ru
 grep -q '^core-pyshim: grow=hop:.* dir=1$' "$T/chk-out-outer/check.log" \
   || { cat "$T/chk-out-outer/check.log" >&2 2>/dev/null || true; fail "chk-run.sh の中から回した --core に Python 入口の環境差（FAKE_PY_GROW / FAKE_PY_DIR）が届いていない"; }
 pass "同じ確認（--core）を、そのまま回しても chk-run.sh の確認コマンドの中から回しても、結果は同じ（緑。回す場所で変わらない）"
+
+# 途中で設定を差し替えた確認（core.ignoreCase の場面など）の後も、終わりまで git のシステム設定を読まない状態が続いている
+[[ "${GIT_CONFIG_NOSYSTEM-}" == 1 ]] || fail "テストの途中で GIT_CONFIG_NOSYSTEM=1 が外れたまま後半を回した（git のシステム設定を読む状態）"
 
 print -r -- "合格 $count 件"
