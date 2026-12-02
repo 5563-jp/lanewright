@@ -346,7 +346,7 @@ for sh_kind in zsh bash; do
   [[ "$got" == "claude codex gemini||ESCALATE" ]] || { chmod 700 "$T/ro"; fail "$sh_kind（--keep-tools 無し）の既定値・構成が期待と違う: $got"; }
   [[ ! -e "$leak" && ! -e "$T/zshenv-leaked" && ! -d "$T/fake-pyc" ]] \
     || { chmod 700 "$T/ro"; fail "$sh_kind で設定ファイル・.zshenv・キャッシュ先が漏れた"; }
-  [[ -z "$(ls -A "$T/run-root")" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の正常終了後に、隔離の一時 HOME・偽 gh・空の作業領域が残った"; }
+  [[ -z "$(ls -A "$T/run-root")" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の正常終了後に、隔離の作業領域（一時 HOME・偽 gh・テストが一時領域に残したもの）が残った"; }
 
   # 呼び出し元に前の形の印・中身の合う証票（生きている無関係な番号・範囲外の番号）・印に似た環境変数が残っていても、必ず隔離する
   for fake_iso in \
@@ -428,8 +428,10 @@ for sh_kind in zsh bash; do
     [[ "$keep_kind" == rc0wipe ]] && probe_mode=rc0keep
     [[ "$keep_kind" == rc77keep ]] || want_rc=0
     (cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" "${keep_env[@]}" TMPDIR="$tricky_root/run" "${runner[@]}" "$tricky_probe" "$probe_mode" "$tricky_root" "$tricky_root/lanes" "$T/outk-diag" "$T/outk-home") || rck=$?
-    diagk="$(< "$T/outk-diag")"
-    homek="$(< "$T/outk-home")"
+    # プローブが途中で止まって書かなかったときは空として扱い、下の FAIL で終了コードを出す（ここで読めずに落ちない）
+    diagk=""; homek=""
+    [[ -f "$T/outk-diag" ]] && diagk="$(< "$T/outk-diag")"
+    [[ -f "$T/outk-home" ]] && homek="$(< "$T/outk-home")"
     if [[ "$keep_kind" == rc0wipe ]]; then
       (( rck == 0 )) && [[ "$diagk" == "$tricky_root/run/"* && ! -e "$diagk" && -z "$(ls -A "$tricky_root/run")" ]] \
         || { chmod 700 "$T/ro"; fail "$sh_kind で、LANES_TEST_KEEP_TMP 無しで成功した子の一時領域が残った（rc=$rck diag=$diagk）"; }
