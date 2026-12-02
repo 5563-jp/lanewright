@@ -5,16 +5,21 @@
 #   2. テストを直接回したとき（zsh -f lanes/tests/test-*.sh など）、利用者の設定ファイル（~/.config/lanewright/lanes.conf）や
 #      呼び出し元の環境変数・子のシェルの起動設定（BASH_ENV・~/.zshenv）・本物の HOME の設定（.gitconfig・.gemini）・git のシステム設定を読んで赤になり、
 #      未設定を試す場面で利用者の確認コマンドが実際に走った事故があった（Issue #25）。
-#      「外すもの」を並べるやり方では別経路の漏れが尽きないため、直接実行時も selftest.sh と同じ共通関数（lanes_test_exec_isolated）で
-#      空の環境（env -i）から決めた変数と一時 HOME だけを渡してテスト自身を起動し直す形にする。
-# 使い方（テストの冒頭、set -euo pipefail / set -u の直後、LANES_DIR などの変数代入より前）:
-#   source "<このファイル>"; lanes_test_conf_isolate [--keep-tools] "$0" "$@"; lanes_test_git_isolate
+#      「外すもの」を並べるやり方では別経路の漏れが尽きないため、テストは selftest.sh と同じ共通関数（lanes_test_exec_isolated）で
+#      空の環境（env -i）から決めた変数と一時 HOME だけを渡して自分自身を起動し直す形にする。
+#   3. 「隔離済みの親の下なら起動し直しを省く」判定を、環境変数や HOME の中の証票で作ると、呼び出し元が残した・似せた値で省かれた
+#      （受け継いだ印・親が落ちた後の証票・無関係な生きている番号）。省く判定は持たず、どこから起動されても（直接・selftest.sh・親テストの子）
+#      毎回起動し直す。起動し直した子だけは、先頭の内部用の引数（_LANES_TEST_REEXEC_ARG）で自分がそれだと分かる。
+#      引数は環境変数・HOME・ファイルからは入らず、孫へも受け継がれない（子は冒頭の shift で外す）。
+# 使い方（テストの冒頭、set -euo pipefail / set -u の直後、引数を読む前・LANES_DIR などの変数代入より前。1 行で書く）:
+#   source "<このファイル>"; lanes_test_conf_isolate [--keep-tools] "$0" "$@"; shift; lanes_test_git_isolate
 #     → lanes_test_conf_isolate [--keep-tools] "$0" "$@":
-#       今も動いている隔離の親の下（下の lanes_test_isolation_alive が真）でなければ、一時領域の下に一時 HOME（.config・空の
-#       .gemini/antigravity-cli・証票ファイル付き）と一時 TMPDIR / TMPPREFIX / LANES_SCRATCH と偽 gh を作り、lanes_test_exec_isolated（env -i）で
-#       同じテスト自身を起動し直して同じ終了コードで終える（外から受け継いだ環境変数だけ・証票ファイルがあるだけ・親が落ちた後の残骸では省略しない）。
-#       今も動いている隔離の親の下（selftest.sh や隔離済みの親テストからの実行）なら、引数検査だけ通して何もしない
-#       （selftest.sh が渡した構成ごとの LANES_TOOLS や一時 LANES_CONF、親テストが渡した変数を消さない）。
+#       テストの最初の引数が内部用の引数なら（自分が起動し直した子なら）、何もせずに戻る。続く shift でその引数を外す。
+#       そうでなければ、一時領域の下に lt.XXXXXX/{h,t,g}（.config・空の .gemini/antigravity-cli を持つ一時 HOME・一時 TMPDIR / TMPPREFIX /
+#       LANES_SCRATCH・偽 gh）を作り、lanes_test_exec_isolated --reexec（env -i）で同じテスト自身を内部用の引数付きで起動し直し、
+#       同じ終了コードで終える。利用者が内部用の引数を手で付けて起動した場合は隔離しない（内部の入口を意図して使った扱い）。
+#       構成（LANES_TOOLS）: --keep-tools なら呼び出し元の LANES_TOOLS、無ければ LANES_TEST_TOOLS（selftest.sh が構成ごとに付け、子へ引き継ぐ
+#       テスト用の名前）、どちらも無ければ claude codex gemini。利用者の端末に残った LANES_TOOLS で --keep-tools の無いテストの構成は変わらない。
 #     → lanes_test_git_isolate [<base_dir>]:
 #       リポの場所・設定を差し替える git の環境変数を一時ファイル無しで外し、GIT_CEILING_DIRECTORIES（git がリポを探して上へ上がらない境目）を
 #       一時領域（<base_dir> か $LANES_SCRATCH か $TMPDIR）に置き、GIT_ALLOW_PROTOCOL=file（ローカルのパスどうしだけ）と
@@ -29,6 +34,8 @@ else
 fi
 _LANES_TEST_ISOLATE_DIR="$(cd "$(dirname "$_lt_src")" && pwd -P)"
 unset _lt_src
+# 起動し直した子に付ける内部用の引数（テストの最初の引数）
+_LANES_TEST_REEXEC_ARG="--lanes-internal-reexec"
 
 # git の場所・設定を差し替える環境変数を現在のシェルから外す（一時ファイル・外部コマンドを使わない。selftest.sh と共用）
 lanes_test_git_unset() {
@@ -59,49 +66,51 @@ lanes_test_git_isolate() {
   unset _lt_base
 }
 
-# 決めた環境（env -i）と一時 HOME・証票でテストスクリプト 1 本を実行する（selftest.sh と lanes_test_conf_isolate の共通の入口）。
-# 使い方: lanes_test_exec_isolated [--direct-vars] <home> <tmp> <gh_dir> <socket_root> <tools> <script> [args...]
-#   selftest.sh は --direct-vars 無しで呼び、外から引き継ぐのは README の 3 つ（LANES_TEST_SOCKET_ROOT・LANES_PRIVATE_DENYLIST・LANES_LINT_STRICT）だけ。
-#   直接実行（lanes_test_conf_isolate）は --direct-vars 付きで呼び、単体実行用の明示 3 変数（TEST_CHK_RUN_ROOT・LANES_TEST_PGBIN・LANES_TEST_SOCKET_LIMIT）も渡す。
+# 決めた環境（env -i）と一時 HOME でテストスクリプト 1 本を実行する（selftest.sh と lanes_test_conf_isolate の共通の入口）。
+# 使い方: lanes_test_exec_isolated [--reexec] <home> <tmp> <gh_dir> <socket_root> <tools> <script> [args...]
+# 子へ渡す名前は、ここ 1 か所に固定する（ほかの名前は env -i で全部落ちる）:
+#   - 隔離が決める値: HOME・PATH（スタブと偽 gh を先頭に）・LANG・TMPDIR / TMPPREFIX / LANES_SCRATCH・LANES_CONF（一時 HOME の中の無いファイル）・
+#     LANES_NOTIFY=0・CLAUDE_BIN / CODEX_BIN / GEMINI_BIN（スタブ）・PYTHONDONTWRITEBYTECODE=1・GIT_ALLOW_PROTOCOL=file・GIT_CONFIG_NOSYSTEM=1
+#   - 構成: LANES_TOOLS と LANES_TEST_TOOLS（どちらも <tools>）。ソケットの逃がし先: LANES_TEST_SOCKET_ROOT=<socket_root>（空なら空のまま）
+#   - selftest.sh が外から受け取る値: LANES_PRIVATE_DENYLIST（絶対パスに直す）・LANES_LINT_STRICT（呼び出し元に空でない値があれば）
+#   - --reexec のときだけ: テストの制御の値（下の for の名前。呼び出し元にあれば、空でもそのまま）と、テストの先頭の内部用の引数
+# selftest.sh は --reexec 無しで呼ぶ（外から受け取るのは README の 3 つだけ。テストは中で自分を起動し直す）。
+# 利用者の設定の値（LANES_CHECK_CMD・呼び出し元の LANES_CONF・BASH_ENV・ZDOTDIR・認証の変数・GIT_CONFIG* など）は名前を挙げて引き継がない。
 lanes_test_exec_isolated() (
-  _lt_direct=0
-  if [ "${1:-}" = "--direct-vars" ]; then
-    _lt_direct=1
+  _lt_reexec=0
+  if [ "${1:-}" = "--reexec" ]; then
+    _lt_reexec=1
     shift
   fi
   _lt_home="$1"; _lt_tmp="$2"; _lt_gh="$3"; _lt_sock="$4"; _lt_tools="$5"; _lt_script="$6"
   shift 6
   mkdir -p "$_lt_home/.gemini/antigravity-cli" "$_lt_home/.config" "$_lt_tmp" "$_lt_gh" || exit 1
   _lt_home_real="$(cd "$_lt_home" && pwd -P)" || exit 1
-  # 証票: 一時 HOME の直下に「lanes-isolated:<でたらめな値>:<隔離の親の番号>」。印（_LANES_TEST_ISOLATED）は「<証票の名前>:<でたらめな値>」。
-  # 親の番号はサブシェルの中の $$（bash・zsh とも呼び出したシェル自身 = 子の終了を待つ selftest.sh か直接実行の外側）。照合は lanes_test_isolation_alive
-  _lt_nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || exit 1
-  case "$_lt_nonce" in
-    ????????????????????????????????) case "$_lt_nonce" in *[!0-9a-f]*) exit 1 ;; esac ;;
-    *) exit 1 ;;
-  esac
-  _lt_stamp="$(mktemp "$_lt_home_real/.lanes-iso.XXXXXX")" || exit 1
-  _lt_tok="${_lt_stamp##*/}"
-  printf '%s\n' "lanes-isolated:$_lt_nonce:$$" > "$_lt_stamp" || { rm -f -- "$_lt_stamp"; exit 1; }
   if [ ! -x "$_lt_gh/gh" ]; then
-    printf '%s\n' '#!/bin/sh' 'echo "selftest の偽 gh: 外部へは通信しない（未ログイン扱い）" >&2' 'exit 4' > "$_lt_gh/gh" || { rm -f -- "$_lt_stamp"; exit 1; }
-    chmod +x "$_lt_gh/gh" || { rm -f -- "$_lt_stamp"; exit 1; }
+    printf '%s\n' '#!/bin/sh' 'echo "selftest の偽 gh: 外部へは通信しない（未ログイン扱い）" >&2' 'exit 4' > "$_lt_gh/gh" || exit 1
+    chmod +x "$_lt_gh/gh" || exit 1
   fi
+  [ "$_lt_reexec" = 0 ] || set -- "$_LANES_TEST_REEXEC_ARG" "$@"
   IFS= read -r _lt_first < "$_lt_script" || _lt_first=""
   case "$_lt_first" in
     *bash*) set -- /bin/bash -- "$_lt_script" "$@" ;;
     *)      set -- /bin/zsh -f -- "$_lt_script" "$@" ;;
   esac
-  if [ "$_lt_direct" = 1 ]; then
-    [ -z "${TEST_CHK_RUN_ROOT:-}" ] || set -- TEST_CHK_RUN_ROOT="$TEST_CHK_RUN_ROOT" "$@"
-    [ -z "${LANES_TEST_PGBIN:-}" ] || set -- LANES_TEST_PGBIN="$LANES_TEST_PGBIN" "$@"
-    [ -z "${LANES_TEST_SOCKET_LIMIT:-}" ] || set -- LANES_TEST_SOCKET_LIMIT="$LANES_TEST_SOCKET_LIMIT" "$@"
+  if [ "$_lt_reexec" = 1 ]; then
+    # テストの制御の値（直接実行で 1 本だけ回すときの指定と、親テストが子テストへ渡す値）。名前はテスト用のものだけ
+    for _lt_v in TEST_CHK_RUN_ROOT LANES_TEST_PGBIN LANES_TEST_SOCKET_LIMIT LANES_TEST_PG_FAILURE_EXPECTED PG_TEST_FAILURE FAKE_PY_GROW FAKE_PY_DIR; do
+      _lt_has='' _lt_val=''
+      eval "_lt_has=\${$_lt_v+1}"
+      if [ -n "$_lt_has" ]; then
+        eval "_lt_val=\${$_lt_v}"
+        set -- "$_lt_v=$_lt_val" "$@"
+      fi
+    done
   fi
-  [ -z "${_lt_sock:-}" ] || set -- LANES_TEST_SOCKET_ROOT="$_lt_sock" "$@"
   [ -z "${LANES_LINT_STRICT:-}" ] || set -- LANES_LINT_STRICT="$LANES_LINT_STRICT" "$@"
   if [ -n "${LANES_PRIVATE_DENYLIST:-}" ]; then
     if [ -f "$LANES_PRIVATE_DENYLIST" ]; then
-      _lt_ddir="$(cd "$(dirname "$LANES_PRIVATE_DENYLIST")" && pwd -P)" || { rm -f -- "$_lt_stamp"; exit 1; }
+      _lt_ddir="$(cd "$(dirname "$LANES_PRIVATE_DENYLIST")" && pwd -P)" || exit 1
       _lt_deny="$_lt_ddir/$(basename "$LANES_PRIVATE_DENYLIST")"
     else
       _lt_deny="$LANES_PRIVATE_DENYLIST"
@@ -110,7 +119,6 @@ lanes_test_exec_isolated() (
   fi
   _lt_stubs="$_LANES_TEST_ISOLATE_DIR/stubs"
   exec /usr/bin/env -i \
-    _LANES_TEST_ISOLATED="$_lt_tok:$_lt_nonce" \
     HOME="$_lt_home_real" \
     PATH="$_lt_stubs:$_lt_gh:${PATH:-/usr/bin:/bin}" \
     LANG=en_US.UTF-8 \
@@ -120,6 +128,8 @@ lanes_test_exec_isolated() (
     LANES_CONF="$_lt_home_real/.config/lanewright/lanes.conf" \
     LANES_NOTIFY=0 \
     LANES_TOOLS="$_lt_tools" \
+    LANES_TEST_TOOLS="$_lt_tools" \
+    LANES_TEST_SOCKET_ROOT="$_lt_sock" \
     CLAUDE_BIN="$_lt_stubs/claude" \
     CODEX_BIN="$_lt_stubs/codex" \
     GEMINI_BIN="$_lt_stubs/agy" \
@@ -128,28 +138,6 @@ lanes_test_exec_isolated() (
     GIT_CONFIG_NOSYSTEM=1 \
     "$@" < /dev/null
 )
-
-# 今も動いている隔離の親の下か（隔離を省略してよいか）を 1 か所で判定する。次の全部がそろうときだけ真。迷ったら偽（隔離する側）:
-#   1. 印 _LANES_TEST_ISOLATED が「<.lanes-iso. で始まる名前>:<値>」で、どちらも [A-Za-z0-9._-] だけ（/ や : を含まない）
-#   2. 現在の HOME の実パスの直下に、その名前の通常ファイル（シンボリックリンクではない）がある
-#   3. その 1 行目が「lanes-isolated:<印の値>:<番号>」と完全に一致し、番号は 0 始まりでない数字だけ（kill -0 0 はプロセスグループ宛てに成功するため）
-#   4. kill -0 <番号> が成功する（隔離の親が今いる。親が kill -9 などで落ちて証票だけ残った場合は省略しない。/bin/ps は使わない）
-lanes_test_isolation_alive() {
-  _lt_iso="${_LANES_TEST_ISOLATED:-}"
-  case "$_lt_iso" in .lanes-iso.?*:?*) ;; *) return 1 ;; esac
-  _lt_iso_tok="${_lt_iso%%:*}"
-  _lt_iso_val="${_lt_iso#*:}"
-  case "$_lt_iso_tok$_lt_iso_val" in *[!A-Za-z0-9._-]*) return 1 ;; esac
-  [ -n "${HOME:-}" ] && [ -d "$HOME" ] || return 1
-  _lt_cur_home="$(cd "$HOME" 2>/dev/null && pwd -P)" || return 1
-  _lt_stamp="$_lt_cur_home/$_lt_iso_tok"
-  [ -f "$_lt_stamp" ] && [ ! -L "$_lt_stamp" ] || return 1
-  IFS= read -r _lt_line < "$_lt_stamp" 2>/dev/null || return 1
-  _lt_pid="${_lt_line##*:}"
-  case "$_lt_pid" in ''|0*|*[!0-9]*) return 1 ;; esac
-  [ "$_lt_line" = "lanes-isolated:$_lt_iso_val:$_lt_pid" ] || return 1
-  kill -0 "$_lt_pid" 2>/dev/null
-}
 
 lanes_test_conf_isolate() {
   _lt_keep_tools=0
@@ -165,11 +153,12 @@ lanes_test_conf_isolate() {
     echo "FAIL: lanes_test_conf_isolate: テストスクリプトのパス（\"\$0\" \"\$@\"）が必要: ${1:-（なし）}" >&2
     exit 2
   fi
-  if lanes_test_isolation_alive; then
-    unset _lt_keep_tools _lt_iso _lt_iso_tok _lt_iso_val _lt_cur_home _lt_stamp _lt_line _lt_pid
+  # 自分が起動し直した子（テストの最初の引数が内部用の引数）なら、何もせずに戻る。呼び出し元は続けて shift でその引数を外す。
+  # 環境変数・HOME の中のファイル・親から受け継いだ値は見ない（呼び出し元が残した・似せた値で隔離を省かない）
+  if [ "${2-}" = "$_LANES_TEST_REEXEC_ARG" ]; then
+    unset _lt_keep_tools
     return 0
   fi
-  unset _lt_iso _lt_iso_tok _lt_iso_val _lt_cur_home _lt_stamp _lt_line _lt_pid
   _lt_script="$1"; shift
   _lt_has_base=1
   if [ -n "${LANES_SCRATCH:-}" ]; then
@@ -196,15 +185,19 @@ lanes_test_conf_isolate() {
   _lt_work="$(cd "$_lt_work" && pwd -P)" || { rm -rf -- "$_lt_work" 2>/dev/null || true; exit 1; }
   if [ "$_lt_keep_tools" = 1 ] && [ -n "${LANES_TOOLS:-}" ]; then
     _lt_tools="$LANES_TOOLS"
+  elif [ -n "${LANES_TEST_TOOLS:-}" ]; then
+    _lt_tools="$LANES_TEST_TOOLS"
   else
     _lt_tools="claude codex gemini"
   fi
-  if [ -n "${LANES_TEST_SOCKET_ROOT:-}" ]; then
-    if [ -d "$LANES_TEST_SOCKET_ROOT" ]; then
-      _lt_sock="$(cd "$LANES_TEST_SOCKET_ROOT" && pwd -P)" || { rm -rf -- "$_lt_work" 2>/dev/null || true; exit 1; }
-    else
-      _lt_sock="$LANES_TEST_SOCKET_ROOT"
-    fi
+  # ソケットの逃がし先: 呼び出し元にあれば空でもそのまま（親テストが「未指定」を試すため空を区別する）。無ければ元の浅い一時領域。
+  # 絶対パスはリンクを展開せずに渡す（selftest.sh が渡す短いリンク側のパスを、起動し直すたびに長い実体へ延ばさない）。
+  # 相対パスだけ、今の作業場所（リンクは展開しない）を前に付けて絶対パスにする
+  if [ -n "${LANES_TEST_SOCKET_ROOT+x}" ]; then
+    case "$LANES_TEST_SOCKET_ROOT" in
+      ''|/*) _lt_sock="$LANES_TEST_SOCKET_ROOT" ;;
+      *)     _lt_sock="$(pwd)/$LANES_TEST_SOCKET_ROOT" ;;
+    esac
   elif [ "$_lt_has_base" = 1 ]; then
     _lt_sock="$_lt_base_real"
   else
@@ -213,13 +206,13 @@ lanes_test_conf_isolate() {
   trap 'rm -rf -- "$_lt_work" 2>/dev/null || true; exit 130' INT
   trap 'rm -rf -- "$_lt_work" 2>/dev/null || true; exit 143' TERM HUP
   _lt_rc=0
-  lanes_test_exec_isolated --direct-vars "$_lt_work/h" "$_lt_work/t" "$_lt_work/g" "$_lt_sock" "$_lt_tools" "$_lt_script" "$@" || _lt_rc=$?
+  lanes_test_exec_isolated --reexec "$_lt_work/h" "$_lt_work/t" "$_lt_work/g" "$_lt_sock" "$_lt_tools" "$_lt_script" "$@" || _lt_rc=$?
   trap - INT TERM HUP
-  if [ "$_lt_rc" = 0 ] || rmdir "$_lt_work/t" 2>/dev/null; then
-    rm -rf -- "$_lt_work" 2>/dev/null || true
-  else
-    rm -rf -- "$_lt_work/h" "$_lt_work/g" 2>/dev/null || true
-  fi
+  # 後片付け: 隔離が作った一時 HOME と偽 gh を消し、一時領域と作業フォルダは空なら消す。テストが一時領域に残したもの
+  # （調査ログなど）は、終了コードに依らず残す（親テストが、子が成功で終わった後に読むことがある）
+  rm -rf -- "$_lt_work/h" "$_lt_work/g" 2>/dev/null || true
+  rmdir "$_lt_work/t" 2>/dev/null || true
+  rmdir "$_lt_work" 2>/dev/null || true
   exit "$_lt_rc"
 }
 

@@ -1,17 +1,20 @@
 #!/bin/zsh -f
-# テストを直接回したときも selftest.sh と同じ共通部品（env -i＋一時 HOME＋証票照合）で隔離されることのテスト（Issue #25）。
+# テストをどこから回しても（直接・selftest.sh・親テストの子として）、selftest.sh と同じ共通部品（env -i＋一時 HOME）で必ず起動し直して
+# 隔離されることのテスト（Issue #25）。起動し直しを省く判定は無く、起動し直した子だけが先頭の内部用の引数で自分だと分かる。
 # 実行: zsh -f lanes/tests/test-conf-isolate.sh
 # 確かめること:
 #   1. 対照（守りが無い場合）: 作り物の lanes.conf（XDG_CONFIG_HOME）・BASH_ENV・HOME/.zshenv・HOME/.gitconfig（失敗する hooksPath）・
 #      システム設定 GIT_CONFIG_SYSTEM（trace2.normalTarget・失敗 hooksPath）・書込不可の TMPPREFIX を置くと、隔離なしではそれぞれが実際に読まれ・発動・失敗して結果が変わる
-#   2. 直接実行で、zsh / bash の両方とも lanes_test_conf_isolate が env -i＋一時 HOME＋TMPPREFIX＋GIT_CONFIG_NOSYSTEM=1 で再起動し、
-#      呼び出し元に LANES_TEST_ISOLATED=1 や似せた _LANES_TEST_ISOLATED が残っていても隔離を省略せず、
-#      中身の合う証票でも隔離の親が kill -9 で落ちた後なら省略しない（親が生きている間は省略する対照つき）。
+#      （対照でも本物の git のシステム設定は読まない。使わない対照では空の作り物を GIT_CONFIG_SYSTEM で明示する）
+#   2. 直接実行で、zsh / bash の両方とも lanes_test_conf_isolate が env -i＋一時 HOME＋TMPPREFIX＋GIT_CONFIG_NOSYSTEM=1 で起動し直し、
+#      呼び出し元に前の形の印（LANES_TEST_ISOLATED=1・_LANES_TEST_ISOLATED）・中身の合う証票（生きている無関係な番号・範囲外の番号 4294967296）・
+#      印に似た環境変数が残っていても必ず隔離すること。
 #      子の bash（BASH_ENV）・-f 無しの子の zsh（HOME/.zshenv・ZDOTDIR/.zshenv）・zsh のヒアドキュメント（TMPPREFIX）・
 #      git commit とシステム設定（HOME/.gitconfig・GIT_CONFIG_NOSYSTEM=1。明示した GIT_CONFIG_GLOBAL・GIT_CONFIG は効く）・
-#      Gemini 未ログインの呼び出し元 HOME・Python バイトコード出力・設定ファイル・汚染環境変数を遮断し、
-#      隔離済みの親から呼んだ子テストでは親の環境を保ち、ソケット逃がし先未指定時は元の浅い一時領域を使い、
-#      終了コード 77 でも調査ログが残っていれば保持し、生成・起動・一時領域のパスに $ や " や | や空白を含んでも壊れないこと
+#      Gemini 未ログインの呼び出し元 HOME・Python バイトコード出力・設定ファイル・汚染環境変数を遮断し、名前を決めたテストの制御の値だけを渡すこと。
+#      隔離済みの親から呼んだ子テストも必ず隔離し直し、制御の値（空の LANES_TEST_SOCKET_ROOT を含む）だけが届き、ほかの変数と親の一時 HOME は届かないこと。
+#      ソケット逃がし先未指定時は元の浅い一時領域を使い、子が一時領域に残したもの（終了コード 0 でも 77 でも）は消さず、空の作業領域だけを片付け、
+#      生成・起動・一時領域のパスに $ や " や | や空白を含んでも壊れないこと
 #      （パスは区切り文字で切り分けず、子の中で比べるか別々のファイルで受け取る）。ソケットの上限はバイト数で測る（日本語の場所でも）
 #   3. 一時フォルダを作れない環境（書込不可の TMPDIR / LANES_SCRATCH）では、子の本体へ到達せず非 0 で即終了すること。
 #      lanes_test_git_unset は一時ファイル無しで GIT_* / GIT_CONFIG* を除去できること。不正引数は exit 2
@@ -19,10 +22,11 @@
 #      LANES_TEST_PG_FAILURE_EXPECTED 等は渡さない）で、壊した写し（小型キット内）では対象テストが起動して汚染・構成ずれで赤になること。
 #      書込不可の TMPPREFIX から --every-profile 無しで回しても構成ごとのテストが 4 構成とも動き（selftest.sh 自身の TMPPREFIX）、
 #      短いシンボリックリンクの TMPDIR ではソケットの逃がし先がリンク側の短いパスのままであること。
-#      lanes/tests/test-*.sh 全本がコメントではない実行行の先頭で lanes_test_conf_isolate [--keep-tools] "$0" "$@" を呼んでいること
+#      selftest.sh 自身の git も、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1）こと。
+#      lanes/tests/test-*.sh 全本がコメントではない実行行の先頭で lanes_test_conf_isolate [--keep-tools] "$0" "$@"; shift を呼んでいること
 #   5. 作り物の汚染環境・未ログイン偽 HOME の下で実テストを直接回して緑になり、既存の lanes/__pycache__/ を誤検出しないこと
 set -euo pipefail
-source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 LANES_DIR="${0:A:h:h}"
 KIT="${LANES_DIR:h}"
 scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
@@ -89,6 +93,8 @@ git config --file "$T/fakehome/.gitconfig" gpg.program /nonexistent/gpg
 git config --file "$T/fake-sys.gitconfig" trace2.normalTarget 2
 git config --file "$T/fake-sys.gitconfig" core.hooksPath "$T/hooks"
 git config --file "$T/fake-sys.gitconfig" user.name "SysLeaked"
+# システム設定を使わない対照で、本物の git のシステム設定（/etc/gitconfig など）を読まないための空の作り物
+: > "$T/empty-sys.gitconfig"
 
 # このテスト自身も冒頭の lanes_test_conf_isolate で一時 HOME・TMPPREFIX に入っているため、最初の git commit も本物の HOME を見ない
 [[ "$HOME" != "$T/fakehome" && -d "$HOME/.gemini/antigravity-cli" && "${TMPPREFIX:-}" == "${TMPDIR%/}/zsh" ]] \
@@ -104,7 +110,7 @@ leak="$T/leak-control"
 rm -f -- "$leak"
 rc=0
 out="$(/usr/bin/env -i HOME="$T/fakehome" XDG_CONFIG_HOME="$T/xdg" CONF_ISOLATE_LEAK="$leak" PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp/" TMPPREFIX="$T/ok-tmp/zsh" \
-  /bin/bash "$LANES_DIR/chk-run.sh" "$T/wt" --query 2>&1)" || rc=$?
+  GIT_CONFIG_SYSTEM="$T/empty-sys.gitconfig" /bin/bash "$LANES_DIR/chk-run.sh" "$T/wt" --query 2>&1)" || rc=$?
 [[ -e "$leak" && "$out" == *"reason=no-record"* ]] || { chmod 700 "$T/ro"; fail "対照の chk-run.sh --query が XDG_CONFIG_HOME の lanes.conf を読んでいない（rc=$rc out=$out）"; }
 
 v_be="$(/usr/bin/env -i HOME="$T/fakehome" BASH_ENV="$T/bashenv.sh" PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp/" /bin/bash -c 'printf "%s" "${LANES_CHECK_CMD:-}"')"
@@ -121,7 +127,8 @@ mkdir -p "$T/ctl-repo"
 git -C "$T/ctl-repo" init -q -b main; lanes_test_assert_repo "$T/ctl-repo"
 git -C "$T/ctl-repo" config user.name "Test User"; git -C "$T/ctl-repo" config user.email "you@example.com"
 rc_hook=0
-/usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp/" git -C "$T/ctl-repo" commit --allow-empty -qm "ctl" >/dev/null 2>&1 || rc_hook=$?
+/usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp/" GIT_CONFIG_SYSTEM="$T/empty-sys.gitconfig" \
+  git -C "$T/ctl-repo" commit --allow-empty -qm "ctl" >/dev/null 2>&1 || rc_hook=$?
 (( rc_hook != 0 )) || { chmod 700 "$T/ro"; fail "対照の .gitconfig（hooksPath / gpgSign）で git commit が失敗していない"; }
 rc_sys=0
 sys_val="$(/usr/bin/env -i HOME="$T/ok-tmp" GIT_CEILING_DIRECTORIES="$T" GIT_CONFIG_SYSTEM="$T/fake-sys.gitconfig" PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp/" \
@@ -131,12 +138,18 @@ sys_val="$(/usr/bin/env -i HOME="$T/ok-tmp" GIT_CEILING_DIRECTORIES="$T" GIT_CON
 rm -rf -- "$T/wt/logs" "$leak" "$T/ctl-repo" "$T/sys-ctl.err"
 pass "対照: 隔離が無ければ XDG_CONFIG_HOME・BASH_ENV・.zshenv・.gitconfig・システム設定・書込不可 TMPPREFIX が実際に効く"
 
-# ---- 2. 直接実行での env -i＋一時 HOME＋証票照合＋TMPPREFIX＋ソケット逃がし先＋77 調査ログ保持 ----
+# ---- 2. 直接実行での env -i＋一時 HOME＋TMPPREFIX＋必ず隔離し直す＋制御の値＋ソケット逃がし先＋子が残した調査ログの保持 ----
 mkdir -p "$T/caller-cwd" "$T/sock-in"
 print -r -- 'secret-word' > "$T/caller-cwd/rel-deny.txt"
 
-# プローブ本体はシングルクォートのヒアドキュメントで固定し、一時パスはスクリプト文字列に埋め込まず位置引数で渡す。
-# 引数: <mode> <t_dir> <lanes_dir> [extra...]
+# プローブは、本物のテストと同じ冒頭（自分の置き場所の _git-isolate.sh を読み、隔離の呼び出しの後で shift）にするため、
+# _git-isolate.sh とスタブの写しを置いたフォルダ（<root>/lanes/tests）の中に生成する。本体はシングルクォートのヒアドキュメントで固定し、
+# 一時パスはスクリプト文字列に埋め込まず位置引数で渡す。引数: <mode> <t_dir> <lanes_dir> [extra...]（lanes_dir はキットの本体を回す場所）
+make_probe_kit() {   # <root>: <root>/lanes/tests に _git-isolate.sh とスタブの写しを置く
+  mkdir -p "$1/lanes/tests"
+  cp "$LANES_DIR/tests/_git-isolate.sh" "$1/lanes/tests/_git-isolate.sh"
+  cp -R "$LANES_DIR/tests/stubs" "$1/lanes/tests/stubs"
+}
 make_probe_script() {
   local sh_kind="$1" keep_mode="$2" dest="$3"
   if [[ "$sh_kind" == zsh ]]; then
@@ -147,47 +160,32 @@ make_probe_script() {
   if [[ "$keep_mode" == keep ]]; then
     cat >> "$dest" <<'EOF_HEAD_KEEP'
 set -euo pipefail
-source "$3/tests/_git-isolate.sh"; lanes_test_conf_isolate --keep-tools "$0" "$@"; pre_nosys="${GIT_CONFIG_NOSYSTEM:-}"; lanes_test_git_isolate
+source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate --keep-tools "$0" "$@"; shift; pre_nosys="${GIT_CONFIG_NOSYSTEM:-}"; lanes_test_git_isolate
 EOF_HEAD_KEEP
   else
     cat >> "$dest" <<'EOF_HEAD_PLAIN'
 set -euo pipefail
-source "$3/tests/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; pre_nosys="${GIT_CONFIG_NOSYSTEM:-}"; lanes_test_git_isolate
+source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; pre_nosys="${GIT_CONFIG_NOSYSTEM:-}"; lanes_test_git_isolate
 EOF_HEAD_PLAIN
   fi
   cat >> "$dest" <<'EOF_PROBE_BODY'
 mode="$1"
 t_dir="$2"
 lanes_dir="$3"
+probe_dir="$(cd "$(dirname "$0")" && pwd -P)"
 case "$mode" in
   rc77) exit 77 ;;
-  rc77keep)
-    # 診断ログの場所（$4）と一時 HOME（$5）は、区切り文字で並べず別々のファイルへ書く
+  rc5) exit 5 ;;
+  rc77keep|rc0keep)
+    # 子が一時領域に残した調査ログ（$4 に場所）と一時 HOME（$5）は、区切り文字で並べず別々のファイルへ書く。終了コードは 77 か 0
     mkdir -p "$TMPDIR/diag"
-    printf 'kept-77\n' > "$TMPDIR/diag/reason.log"
+    printf 'kept\n' > "$TMPDIR/diag/reason.log"
     printf '%s' "$TMPDIR/diag" > "$4"
     printf '%s' "$HOME" > "$5"
+    [ "$mode" = rc0keep ] && exit 0
     exit 77 ;;
-  rc5) exit 5 ;;
-  rc5keep)
-    mkdir -p "$TMPDIR/fail-keep"
-    printf 'kept-5\n' > "$TMPDIR/fail-keep/reason.log"
-    printf '%s' "$HOME" > "$4"
-    printf '%s' "${_LANES_TEST_ISOLATED:-}" > "$5"
-    exit 5 ;;
-  stamp)
-    printf '%s\n' "${_LANES_TEST_ISOLATED:-}"
-    exit 0 ;;
-  hold)
-    # 隔離の親が kill -9 で落ちる場面を作るため、一時 HOME（$4）と印（$5）を書き出し、合図のファイル（$6）まで待つ（最長 30 秒）
-    printf '%s' "$HOME" > "$4"
-    printf '%s' "${_LANES_TEST_ISOLATED:-}" > "$5"
-    n=0
-    while [ ! -e "$6" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
-    exit 0 ;;
-  skipcheck)
-    # 隔離を省略したら呼び出し元の CUSTOM_CALLER_VAR がそのまま届き、隔離し直したら env -i で消える
-    printf '%s\n' "${CUSTOM_CALLER_VAR-dropped}"
+  tools)
+    printf '%s\n' "$LANES_TOOLS|${LANES_TEST_TOOLS-}"
     exit 0 ;;
   sockdef)
     # 期待するソケットの逃がし先（$4）と子の中で比べる（パスを区切り文字で切り分けない）
@@ -195,17 +193,22 @@ case "$mode" in
     printf 'sockdef_ok\n'
     exit 0 ;;
   parent_child)
-    # 隔離済みの親から呼んだ子プローブは再隔離せず、親が付けた環境変数・空の LANES_TEST_SOCKET_ROOT をそのまま保つ
-    PARENT_ONLY_VAR="kept_for_child" LANES_TEST_SOCKET_ROOT="" "$0" child_verify "$t_dir" "$lanes_dir"
+    # 隔離済みの親から呼んだ子プローブも必ず隔離し直す。親が付けた値のうち、名前を決めた制御の値（空の LANES_TEST_SOCKET_ROOT・
+    # 空の FAKE_PY_GROW を含む）だけが届き、ほかの変数（PARENT_ONLY_VAR）と親の一時 HOME は届かない
+    PARENT_ONLY_VAR="must_not_reach" LANES_TEST_SOCKET_ROOT="" PG_TEST_FAILURE="from-parent" FAKE_PY_GROW="" \
+      "$0" child_verify "$t_dir" "$lanes_dir" "$HOME"
     exit 0 ;;
   child_verify)
-    [ "${PARENT_ONLY_VAR:-}" = "kept_for_child" ] && [ -z "${LANES_TEST_SOCKET_ROOT:-}" ] || exit 32
+    [ -z "${PARENT_ONLY_VAR+x}" ] || { echo "child got PARENT_ONLY_VAR" >&2; exit 32; }
+    [ -n "${LANES_TEST_SOCKET_ROOT+x}" ] && [ -z "$LANES_TEST_SOCKET_ROOT" ] || { echo "child socket root not empty-set" >&2; exit 32; }
+    [ "${PG_TEST_FAILURE-}" = "from-parent" ] && [ -n "${FAKE_PY_GROW+x}" ] && [ -z "$FAKE_PY_GROW" ] || { echo "child control values lost" >&2; exit 32; }
+    [ "$HOME" != "$4" ] && [ -d "$HOME/.gemini/antigravity-cli" ] || { echo "child kept parent HOME" >&2; exit 32; }
     printf 'child_ok\n'
     exit 0 ;;
   tricky_paths)
     # 生成・起動・一時領域のパスに $ や " や | や空白を含んでも、位置引数と環境変数のまま届く（展開・構文破壊・切り分けが起きない）
     [ -d "$t_dir" ] && [ "$4" = 'arg-$CASH-"quote" end' ] || exit 33
-    [ "$CLAUDE_BIN" = "$lanes_dir/tests/stubs/claude" ] && [ "$(pwd -P)" = "$t_dir" ] || exit 33
+    [ "$CLAUDE_BIN" = "$lanes_dir/tests/stubs/claude" ] && [ "$probe_dir" = "$lanes_dir/tests" ] && [ "$(pwd -P)" = "$t_dir" ] || exit 33
     case "$TMPDIR" in "$t_dir"/run/*) ;; *) exit 33 ;; esac
     printf 'tricky_ok\n'
     exit 0 ;;
@@ -215,9 +218,9 @@ case "$mode" in
     exit 0 ;;
 esac
 
-# 1) 自身と子の bash・-f 無しの子の zsh のどれでも汚染変数・旧 LANES_TEST_ISOLATED・BASH_ENV・.zshenv・非対象変数が残らない
-for gone in LANES_TEST_ISOLATED BASH_ENV ZDOTDIR XDG_CONFIG_HOME XDG_STATE_HOME PYTHONPYCACHEPREFIX CUSTOM_CALLER_VAR \
-    GIT_CONFIG_SYSTEM LANES_LINT_KIT LANES_TEST_PG_FAILURE_EXPECTED LANES_TEST_CUSTOM \
+# 1) 自身と子の bash・-f 無しの子の zsh のどれでも汚染変数・前の形の印・BASH_ENV・.zshenv・非対象変数が残らない
+for gone in LANES_TEST_ISOLATED _LANES_TEST_ISOLATED _LANES_TEST_REEXEC BASH_ENV ZDOTDIR XDG_CONFIG_HOME XDG_STATE_HOME PYTHONPYCACHEPREFIX CUSTOM_CALLER_VAR \
+    GIT_CONFIG_SYSTEM LANES_LINT_KIT LANES_TEST_CUSTOM \
     LANES_CHECK_CMD LANES_VERCEL_PROJECT LANES_VERCEL_SCOPE LANES_BASE_BRANCH LANES_COMMANDER LANES_RUNS_ROOT \
     LANES_STALL_MINUTES LANES_CHECK_INTERVAL_MIN LANES_REVIEW_MAX_ROUNDS LANES_REVIEW_REUSE_CHECKS LANES_REVIEW_REQUIRE_CHECKS \
     CLAUDE_MODEL CLAUDE_EFFORT CLAUDE_REVIEW_TOOLS CLAUDE_NO_PREAMBLE CODEX_MODEL CODEX_EFFORT CODEX_REVIEW_SANDBOX \
@@ -240,17 +243,15 @@ EOF
 )"; printf "%s|%s|%s" "$a" "$b" "$TMPPREFIX"')"
 [ "$hs_zsh" = "hs1|hs2|${TMPDIR%/}/zsh" ] || { echo "zsh heredoc failed: $hs_zsh" >&2; exit 14; }
 
-# 3) 一時 HOME（.config と空の .gemini/antigravity-cli と証票あり）・LANES_CONF・偽 gh・スタブ CLI・明示制御変数の確認
-[ "$HOME" != "$t_dir/fakehome" ] && [ -d "$HOME/.config" ] && [ -d "$HOME/.gemini/antigravity-cli" ] || exit 15
-case "${_LANES_TEST_ISOLATED:-}" in
-  .lanes-iso.?*:?*) [ -f "$HOME/${_LANES_TEST_ISOLATED%%:*}" ] || exit 15 ;;
-  *) exit 15 ;;
-esac
+# 3) 一時 HOME（.config と空の .gemini/antigravity-cli）・LANES_CONF・偽 gh・スタブ CLI・名前を決めた制御の値の確認
+[ "$HOME" != "$t_dir/fakehome" ] && [ -d "$HOME/.config" ] && [ -d "$HOME/.gemini/antigravity-cli" ] && [ ! -e "$HOME/.lanes-iso.live" ] || exit 15
 [ "$LANES_CONF" = "$HOME/.config/lanewright/lanes.conf" ] && [ ! -e "$LANES_CONF" ] || exit 16
 [ "$LANES_NOTIFY" = "0" ] && [ "$PYTHONDONTWRITEBYTECODE" = "1" ] && [ "$GIT_ALLOW_PROTOCOL" = "file" ] && [ "$pre_nosys" = "1" ] && [ "$GIT_CONFIG_NOSYSTEM" = "1" ] || exit 17
-[ "$CLAUDE_BIN" = "$lanes_dir/tests/stubs/claude" ] && [ "$CODEX_BIN" = "$lanes_dir/tests/stubs/codex" ] && [ "$GEMINI_BIN" = "$lanes_dir/tests/stubs/agy" ] || exit 18
+[ "$CLAUDE_BIN" = "$probe_dir/stubs/claude" ] && [ "$CODEX_BIN" = "$probe_dir/stubs/codex" ] && [ "$GEMINI_BIN" = "$probe_dir/stubs/agy" ] || exit 18
 [ "$LANES_TEST_SOCKET_ROOT" = "$t_dir/sock-in" ] && [ "$LANES_TEST_PGBIN" = "$t_dir/pgbin" ] && [ "$LANES_TEST_SOCKET_LIMIT" = "103" ] || exit 19
 [ "$LANES_PRIVATE_DENYLIST" = "$t_dir/caller-cwd/rel-deny.txt" ] && [ "$LANES_LINT_STRICT" = "1" ] && [ "$TEST_CHK_RUN_ROOT" = "$t_dir/chk-root" ] || exit 20
+[ "$LANES_TEST_PG_FAILURE_EXPECTED" = "1" ] && [ "$PG_TEST_FAILURE" = "pgf" ] && [ "$FAKE_PY_GROW" = "hop:" ] && [ "$FAKE_PY_DIR" = "$t_dir" ] \
+  && [ "$LANES_TEST_TOOLS" = "$LANES_TOOLS" ] || exit 20
 rc_gh=0; gh auth status >/dev/null 2>&1 || rc_gh=$?
 [ "$rc_gh" = "4" ] || { echo "gh rc=$rc_gh" >&2; exit 21; }
 
@@ -282,24 +283,21 @@ rc_qa=0
 /bin/zsh -f "$lanes_dir/prepare-screen-qa.sh" "$t_dir/wt" "iso-qa" >/dev/null 2>&1 || rc_qa=$?
 [ "$rc_qa" = "2" ] || exit 25
 py_val="$(/bin/zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; source "$LANES_DIR/review-dedup.zsh"; cd "$LANES_DIR"; v="$(python3 -c "import vercel_autoredeploy as va; print(va.PROJECT)")"; print -r -- "$LANES_TOOLS|$v|$(rvd_escalate 6 \"VERDICT: NEEDS_FIX\" STOP_P0P1)"' _ "$lanes_dir")"
+# このプローブが一時領域に作ったものは自分で消す（隔離は、子が残したものを消さず、空の作業領域だけを片付けるため）
+find "${TMPDIR%/}" -mindepth 1 -delete
 printf '%s\n' "$py_val"
 EOF_PROBE_BODY
   chmod +x "$dest"
 }
 
-# 似せ証票の試験用ファイルを fakehome に用意する。印の値（spoof_val）と生きている番号（このテスト自身の $$）を書いた「ほかは合う」ものを含め、
-# 1 つの条件だけが欠けた証票で、その条件の照合を外すと素通りする形にする（32 桁の値は固有名・ID 検査に掛からないよう 16 桁 2 つを実行時に連結）
+# 前の形の印・証票の作り物を fakehome に置く。中身の合う証票（印の値と一致し、番号はこのテスト自身の $$ = 生きている無関係なプロセス）と、
+# 番号が範囲外（4294967296。Mac の zsh の kill -0 が成功する値）のもの。今の作りは印・証票・番号を見ないので、どれが残っていても必ず隔離する
+# （32 桁の値は固有名・ID 検査に掛からないよう 16 桁 2 つを実行時に連結）
 spoof_half="0123456789abcdef"
 spoof_val="${spoof_half}${spoof_half}"
-other_half="fedcba9876543210"
-other_val="${other_half}${other_half}"
-print -r -- 'wrong-content' > "$T/fakehome/.lanes-iso.badcnt"
-print -r -- "lanes-isolated:$spoof_val:$$" > "$T/real-stamp-target"               # 通常ファイルでない（symlink 先）・HOME の外（../ でたどる先）
-ln -s "$T/real-stamp-target" "$T/fakehome/.lanes-iso.symlnk"
-mkdir -p "$T/fakehome/.lanes-iso.x"                                                 # .lanes-iso.x/../../real-stamp-target でたどれるようにする
-print -r -- 'lanes-isolated:.lanes-iso.oldfmt' > "$T/fakehome/.lanes-iso.oldfmt"      # 前の形（中身がファイル名から決まる）
-print -r -- "lanes-isolated:$other_val:$$" > "$T/fakehome/.lanes-iso.othval"         # 番号は生きているが値が違う
-print -r -- "lanes-isolated:$spoof_val:0" > "$T/fakehome/.lanes-iso.pid0"           # 番号 0（kill -0 0 はプロセスグループ宛てに成功する）
+print -r -- "lanes-isolated:$spoof_val:$$" > "$T/fakehome/.lanes-iso.live"
+print -r -- "lanes-isolated:$spoof_val:4294967296" > "$T/fakehome/.lanes-iso.big"
+print -r -- 'lanes-isolated:.lanes-iso.oldfmt' > "$T/fakehome/.lanes-iso.oldfmt"
 
 dirty_caller_env=(
   LANES_TEST_ISOLATED="1"
@@ -309,7 +307,7 @@ dirty_caller_env=(
   LANES_CONF="$T/caller.conf" CONF_ISOLATE_LEAK="$leak" ZSHENV_MARK="$T/zshenv-leaked"
   PATH="$SAFE_PATH" TMPDIR="$T/run-root" TMPPREFIX="$T/ro/zsh"
   CUSTOM_CALLER_VAR="should_not_pass"
-  LANES_LINT_KIT="$T/lint-kit" LANES_TEST_PG_FAILURE_EXPECTED="1" LANES_TEST_CUSTOM="leaked"
+  LANES_LINT_KIT="$T/lint-kit" LANES_TEST_CUSTOM="leaked"
   LANES_CHECK_CMD="false" LANES_VERCEL_PROJECT="fake-project" LANES_VERCEL_SCOPE="fake-scope"
   LANES_BASE_BRANCH="custom-main" LANES_COMMANDER="claude" LANES_RUNS_ROOT="$T/fake-runs"
   LANES_STALL_MINUTES="999" LANES_CHECK_INTERVAL_MIN="60" LANES_REVIEW_MAX_ROUNDS="9"
@@ -325,98 +323,43 @@ dirty_caller_env=(
   PYTHONPYCACHEPREFIX="$T/fake-pyc"
   LANES_TEST_SOCKET_ROOT="$T/sock-in" LANES_TEST_PGBIN="$T/pgbin" LANES_TEST_SOCKET_LIMIT="103"
   LANES_PRIVATE_DENYLIST="rel-deny.txt" LANES_LINT_STRICT="1" TEST_CHK_RUN_ROOT="$T/chk-root"
+  LANES_TEST_PG_FAILURE_EXPECTED="1" PG_TEST_FAILURE="pgf" FAKE_PY_GROW="hop:" FAKE_PY_DIR="$T"
   LANES_TOOLS="claude codex"
 )
 
+pk="$T/probe-kit"
+make_probe_kit "$pk"
 for sh_kind in zsh bash; do
   mkdir -p "$T/run-root"
   rm -f -- "$leak" "$T/zshenv-leaked"
-  if [[ "$sh_kind" == zsh ]]; then
-    probe="$T/probe-zsh.sh"; probe_keep="$T/probe-zsh-keep.sh"
-    runner=(/bin/zsh -f)
-  else
-    probe="$T/probe-bash.sh"; probe_keep="$T/probe-bash-keep.sh"
-    runner=(/bin/bash)
-  fi
+  if [[ "$sh_kind" == zsh ]]; then runner=(/bin/zsh -f); else runner=(/bin/bash); fi
+  probe="$pk/lanes/tests/probe-$sh_kind.sh"; probe_keep="$pk/lanes/tests/probe-$sh_kind-keep.sh"
   make_probe_script "$sh_kind" "plain" "$probe"
   make_probe_script "$sh_kind" "keep" "$probe_keep"
 
   # LANES_TEST_ISOLATED=1 と書込不可 TMPPREFIX="$T/ro/zsh" が付いた状態からの直接実行
   got="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" "${runner[@]}" "$probe" check "$T" "$LANES_DIR")" \
-    || { chmod 700 "$T/ro"; fail "$sh_kind の直接実行隔離に失敗（LANES_TEST_ISOLATED=1・書込不可 TMPPREFIX・GIT_CONFIG_NOSYSTEM=1 などを確認）"; }
+    || { chmod 700 "$T/ro"; fail "$sh_kind の直接実行隔離に失敗（LANES_TEST_ISOLATED=1・書込不可 TMPPREFIX・GIT_CONFIG_NOSYSTEM=1・制御の値などを確認）"; }
   [[ "$got" == "claude codex gemini||ESCALATE" ]] || { chmod 700 "$T/ro"; fail "$sh_kind（--keep-tools 無し）の既定値・構成が期待と違う: $got"; }
   [[ ! -e "$leak" && ! -e "$T/zshenv-leaked" && ! -d "$T/fake-pyc" ]] \
     || { chmod 700 "$T/ro"; fail "$sh_kind で設定ファイル・.zshenv・キャッシュ先が漏れた"; }
-  [[ -z "$(ls -A "$T/run-root")" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の正常終了後に一時フォルダが残った"; }
+  [[ -z "$(ls -A "$T/run-root")" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の正常終了後に、隔離の一時 HOME・偽 gh・空の作業領域が残った"; }
 
-  # 終了した実行の _LANES_TEST_ISOLATED（および失敗保持時の残骸）や似せた値でも、すべて弾いて再隔離する
-  old_stamp="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" "${runner[@]}" "$probe" stamp "$T" "$LANES_DIR")"
-  mkdir -p "$T/run-stale"
-  rc_stale=0
-  (cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" TMPDIR="$T/run-stale" "${runner[@]}" "$probe" rc5keep "$T" "$LANES_DIR" "$T/stale-home" "$T/stale-iso") || rc_stale=$?
-  stale_home="$(< "$T/stale-home")"
-  stale_stamp="$(< "$T/stale-iso")"
+  # 呼び出し元に前の形の印・中身の合う証票（生きている無関係な番号・範囲外の番号）・印に似た環境変数が残っていても、必ず隔離する
   for fake_iso in \
     "1" \
-    ".lanes-iso.missing:$spoof_val" \
-    ".zshenv:$spoof_val" \
-    "../real-stamp-target:$spoof_val" \
-    ".lanes-iso.x/../../real-stamp-target:$spoof_val" \
-    ".lanes-iso.badcnt:$spoof_val" \
-    ".lanes-iso.symlnk:$spoof_val" \
-    ".lanes-iso.oldfmt" \
-    ".lanes-iso.oldfmt:.lanes-iso.oldfmt" \
-    ".lanes-iso.othval:$spoof_val" \
-    ".lanes-iso.pid0:$spoof_val" \
-    "$T/fakehome:.lanes-iso.badcnt" \
-    "$old_stamp" \
-    "$stale_stamp"; do
-    got_spoof="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" _LANES_TEST_ISOLATED="$fake_iso" "${runner[@]}" "$probe" check "$T" "$LANES_DIR")" \
-      || { chmod 700 "$T/ro"; fail "$sh_kind で似せ証票（$fake_iso）付きの直接実行が隔離されず失敗"; }
+    ".lanes-iso.live:$spoof_val" \
+    ".lanes-iso.big:$spoof_val" \
+    ".lanes-iso.oldfmt:.lanes-iso.oldfmt"; do
+    got_spoof="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" _LANES_TEST_ISOLATED="$fake_iso" _LANES_TEST_REEXEC="1" "${runner[@]}" "$probe" check "$T" "$LANES_DIR")" \
+      || { chmod 700 "$T/ro"; fail "$sh_kind で前の形の印・証票（$fake_iso）付きの直接実行が隔離されず失敗"; }
     [[ "$got_spoof" == "claude codex gemini||ESCALATE" && ! -e "$leak" && ! -e "$T/zshenv-leaked" ]] \
-      || { chmod 700 "$T/ro"; fail "$sh_kind で似せ証票（$fake_iso）がすり抜けた"; }
+      || { chmod 700 "$T/ro"; fail "$sh_kind で前の形の印・証票（$fake_iso）で隔離が省かれた"; }
   done
-  # 失敗保持後に HOME まで前回の場所へ合わせた場合でも、h/ と証票が削除済みなので素通りしない
-  if [[ -n "$stale_home" ]]; then
-    mkdir -p "$stale_home"
-    got_stale_home="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" HOME="$stale_home" _LANES_TEST_ISOLATED="$stale_stamp" "${runner[@]}" "$probe" check "$T" "$LANES_DIR")" \
-      || { chmod 700 "$T/ro"; fail "$sh_kind で終了済み証票＋HOME 一致の直接実行が隔離されず失敗"; }
-    [[ "$got_stale_home" == "claude codex gemini||ESCALATE" ]] || { chmod 700 "$T/ro"; fail "$sh_kind で終了済み証票が再利用できた"; }
-  fi
-  rm -rf -- "$T/run-stale"
 
-  # 中身は合うが隔離の親がもういない（親が kill -9 で落ち、後片付けされずに一時 HOME と証票が残った）場面では省略しない。
-  # 直接実行のプローブを背景で起動し（$! = 隔離の親）、隔離された子が一時 HOME と印を書き出して待っている間に、同じ HOME と印で別のプローブを呼ぶ
-  hold_dir="$T/hold-$sh_kind"
-  mkdir -p "$hold_dir/run"
-  hold_fail() { : > "$hold_dir/go"; chmod 700 "$T/ro"; fail "$@"; }
-  /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$hold_dir/run" TMPPREFIX="$hold_dir/run/zsh" \
-    "${runner[@]}" "$probe" hold "$T" "$LANES_DIR" "$hold_dir/home" "$hold_dir/iso" "$hold_dir/go" > "$hold_dir/out" 2>&1 &
-  hold_pid=$!
-  n=0
-  while [[ ! -s "$hold_dir/iso" ]] && (( n < 300 )); do sleep 0.1; n=$(( n + 1 )); done
-  [[ -s "$hold_dir/iso" ]] || hold_fail "$sh_kind の hold プローブが印を書き出さない: $(cat "$hold_dir/out")"
-  hold_home="$(< "$hold_dir/home")"
-  hold_iso="$(< "$hold_dir/iso")"
-  [[ "$(< "$hold_home/${hold_iso%%:*}")" == "lanes-isolated:${hold_iso#*:}:$hold_pid" ]] \
-    || hold_fail "$sh_kind の証票に隔離の親（背景で起動した外側 pid=$hold_pid）の番号と印の値が書かれていない"
-  hold_run() {
-    /usr/bin/env -i HOME="$hold_home" _LANES_TEST_ISOLATED="$hold_iso" CUSTOM_CALLER_VAR="kept" \
-      PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp" TMPPREFIX="$T/ok-tmp/zsh" "${runner[@]}" "$probe" skipcheck "$T" "$LANES_DIR"
-  }
-  # 対照: 親が生きている間は、同じ印と HOME の呼び出しで隔離を省略する（＝証票の中身は合っている）
-  hold_alive="$(hold_run)" || hold_fail "$sh_kind で親が生きている間の skipcheck が失敗"
-  [[ "$hold_alive" == "kept" ]] || hold_fail "$sh_kind で親が生きている間に隔離を省略しない（対照が成り立たない）: $hold_alive"
-  kill -9 "$hold_pid" 2>/dev/null || true
-  wait "$hold_pid" 2>/dev/null || true
-  [[ -f "$hold_home/${hold_iso%%:*}" ]] || hold_fail "$sh_kind で kill -9 の後に証票が残っていない（場面を作れていない）"
-  hold_dead="$(hold_run)" || hold_fail "$sh_kind で親が落ちた後の skipcheck が失敗"
-  [[ "$hold_dead" == "dropped" ]] || hold_fail "$sh_kind で隔離の親が kill -9 で落ちた後の証票（中身は一致）で隔離を省略した: $hold_dead"
-  : > "$hold_dir/go"
-
-  # 隔離済みの親テストから呼んだ子テストは再隔離せず、親が渡した変数と空の LANES_TEST_SOCKET_ROOT を保つ
+  # 隔離済みの親テストから呼んだ子テストも必ず隔離し直し、名前を決めた制御の値（空の LANES_TEST_SOCKET_ROOT を含む）だけが届く
   got_child="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" "${runner[@]}" "$probe" parent_child "$T" "$LANES_DIR")" \
-    || { chmod 700 "$T/ro"; fail "$sh_kind の親テスト→子テスト伝達に失敗"; }
+    || { chmod 700 "$T/ro"; fail "$sh_kind の親テスト→子テストの隔離・制御の値の受け渡しに失敗"; }
   [[ "$got_child" == "child_ok" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の子テスト出力が想定外: $got_child"; }
 
   # 呼び出し元 HOME にスキルがあっても一時 HOME へ切り替わるため lanes_gemini_read_allow に混入しない
@@ -426,17 +369,23 @@ for sh_kind in zsh bash; do
     || { chmod 700 "$T/ro"; fail "$sh_kind（スキル付き HOME）の直接実行隔離に失敗"; }
   [[ "$got_skill" == "claude codex gemini||ESCALATE" ]] || { chmod 700 "$T/ro"; fail "$sh_kind（スキル付き HOME）の結果が期待と違う: $got_skill"; }
 
+  # 構成: --keep-tools は呼び出し元の LANES_TOOLS、--keep-tools 無しは LANES_TEST_TOOLS（無ければ既定）。どちらも子へ LANES_TEST_TOOLS で引き継ぐ
   got_keep="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" "${runner[@]}" "$probe_keep" check "$T" "$LANES_DIR")" \
     || { chmod 700 "$T/ro"; fail "$sh_kind --keep-tools の直接実行隔離に失敗"; }
   [[ "$got_keep" == "claude codex||ESCALATE" ]] || { chmod 700 "$T/ro"; fail "$sh_kind --keep-tools が呼び出し元の LANES_TOOLS を引き継いでいない: $got_keep"; }
+  got_tt="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" LANES_TEST_TOOLS="claude gemini" "${runner[@]}" "$probe" tools "$T" "$LANES_DIR")" \
+    || { chmod 700 "$T/ro"; fail "$sh_kind の LANES_TEST_TOOLS 付きの直接実行に失敗"; }
+  got_tt_keep="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" LANES_TEST_TOOLS="claude gemini" "${runner[@]}" "$probe_keep" tools "$T" "$LANES_DIR")" \
+    || { chmod 700 "$T/ro"; fail "$sh_kind --keep-tools の LANES_TEST_TOOLS 付きの直接実行に失敗"; }
+  [[ "$got_tt" == "claude gemini|claude gemini" && "$got_tt_keep" == "claude codex|claude codex" ]] \
+    || { chmod 700 "$T/ro"; fail "$sh_kind の構成の決め方が想定外（--keep-tools 無し: $got_tt / 有り: $got_tt_keep）"; }
 
   # 生成・起動・一時領域のパスに $ や " や | や空白を含む場所: 共通部品とスタブの写しを置き、プローブもその中に生成して、そこから起動する
   # （生成時にパスをシェルのコードへ埋め込むと、ここで構文が壊れる）
   tricky_root="$T/dir-\$CASH-\"quote\"|pipe space-$sh_kind"
-  mkdir -p "$tricky_root/lanes/tests" "$tricky_root/run"
-  cp "$LANES_DIR/tests/_git-isolate.sh" "$tricky_root/lanes/tests/_git-isolate.sh"
-  cp -R "$LANES_DIR/tests/stubs" "$tricky_root/lanes/tests/stubs"
-  tricky_probe="$tricky_root/probe.sh"
+  make_probe_kit "$tricky_root"
+  mkdir -p "$tricky_root/run"
+  tricky_probe="$tricky_root/lanes/tests/probe.sh"
   make_probe_script "$sh_kind" "plain" "$tricky_probe"
   tricky_out="$(cd "$tricky_root" && /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$tricky_root/run" "${runner[@]}" "$tricky_probe" tricky_paths "$tricky_root" "$tricky_root/lanes" 'arg-$CASH-"quote" end')" \
     || { chmod 700 "$T/ro"; fail "$sh_kind で生成・起動・一時領域のパスの \$ や \" や | が壊れた"; }
@@ -446,8 +395,19 @@ for sh_kind in zsh bash; do
   sockdef_out="$(cd "$T/caller-cwd" && /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$tricky_root/run" "${runner[@]}" "$tricky_probe" sockdef "$tricky_root" "$tricky_root/lanes" "$tricky_root/run")" \
     || { chmod 700 "$T/ro"; fail "$sh_kind の既定ソケット逃がし先が元の浅い一時領域でない（| を含む場所）"; }
   [[ "$sockdef_out" == "sockdef_ok" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の既定ソケット逃がし先確認が想定外: $sockdef_out"; }
+  # 指定したソケットの逃がし先: 絶対パスはシンボリックリンクを展開せずそのまま（起動し直すたびに長い実体へ延びない）、
+  # 相対パスは呼び出し元の作業場所を前に付けた絶対パスで届く
+  mkdir -p "$T/sock-real-directory-$sh_kind" "$T/caller-cwd/rel-sock"
+  ln -sfn "$T/sock-real-directory-$sh_kind" "$T/sock-link-$sh_kind"
+  sockabs_out="$(cd "$T/caller-cwd" && /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/run-root" LANES_TEST_SOCKET_ROOT="$T/sock-link-$sh_kind" "${runner[@]}" "$probe" sockdef "$T" "$LANES_DIR" "$T/sock-link-$sh_kind")" \
+    || { chmod 700 "$T/ro"; fail "$sh_kind で指定したソケット逃がし先（リンク）が、リンク側のパスのまま届かない"; }
+  sockrel_out="$(cd "$T/caller-cwd" && /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/run-root" LANES_TEST_SOCKET_ROOT="rel-sock" "${runner[@]}" "$probe" sockdef "$T" "$LANES_DIR" "$T/caller-cwd/rel-sock")" \
+    || { chmod 700 "$T/ro"; fail "$sh_kind で相対パスのソケット逃がし先が、呼び出し元の作業場所からの絶対パスで届かない"; }
+  [[ "$sockabs_out" == "sockdef_ok" && "$sockrel_out" == "sockdef_ok" ]] \
+    || { chmod 700 "$T/ro"; fail "$sh_kind の指定ソケット逃がし先確認が想定外: $sockabs_out / $sockrel_out"; }
+  [[ -z "$(ls -A "$T/run-root")" ]] || { chmod 700 "$T/ro"; fail "$sh_kind のソケット逃がし先の確認の後に一時フォルダが残った"; }
 
-  # 位置引数（空白・空文字・--keep-tools を含む）・作業場所・標準入力（/dev/null）・終了コード（空の 77 と 5 は削除、調査ログありの 77 は保持）
+  # 位置引数（空白・空文字・--keep-tools を含む）・作業場所・標準入力（/dev/null）・終了コード（何も残さない 77 と 5 は作業領域ごと片付く）
   arg_out="$(cd "$T/caller-cwd" && print -r -- 'unexpected-stdin' | /usr/bin/env -i "${dirty_caller_env[@]}" "${runner[@]}" "$probe" args "$T" "$LANES_DIR" "a b" "" "--keep-tools")" \
     || { chmod 700 "$T/ro"; fail "$sh_kind の引数・stdin 伝達に失敗"; }
   [[ "$arg_out" == "pwd=${T}/caller-cwd|argc=6|a4=a b|a5=|a6=--keep-tools" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の引数・作業場所が変わった: $arg_out"; }
@@ -456,15 +416,20 @@ for sh_kind in zsh bash; do
   (( rc77 == 77 && rc5 == 5 )) || { chmod 700 "$T/ro"; fail "$sh_kind の終了コード伝達に失敗（rc77=$rc77 rc5=$rc5）"; }
   [[ -z "$(ls -A "$T/run-root")" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の空の 77 / 5 の後に一時フォルダが残った"; }
 
-  # 調査ログありの 77 は、| を含む一時領域で回し、診断ログの場所と一時 HOME を別々のファイルで受け取る
-  rc77k=0
-  (cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" TMPDIR="$tricky_root/run" "${runner[@]}" "$tricky_probe" rc77keep "$tricky_root" "$tricky_root/lanes" "$T/out77-diag" "$T/out77-home") || rc77k=$?
-  diag77="$(< "$T/out77-diag")"
-  home77="$(< "$T/out77-home")"
-  (( rc77k == 77 )) && [[ "$diag77" == "$tricky_root/run/"* && -f "$diag77/reason.log" && -n "$home77" && ! -d "$home77" ]] \
-    || { chmod 700 "$T/ro"; fail "$sh_kind で終了コード 77 の調査ログが消えたか証票が残った（rc=$rc77k diag=$diag77）"; }
-  rm -rf -- "$T/run-root"/*(N) "$tricky_root" "$T/out77-diag" "$T/out77-home"
-  pass "$sh_kind: 似せ証票・親が落ちた後の証票・書込不可 TMPPREFIX・特殊文字パスでも安全に隔離し、浅いソケット逃がし先と 77 調査ログを保つ"
+  # 子が一時領域に残した調査ログは、終了コードに依らず（77 でも 0 でも）残り、一時 HOME だけが消える。77 は | を含む一時領域で回す。
+  # 調査ログの場所と一時 HOME は別々のファイルで受け取る
+  for keep_kind in rc77keep rc0keep; do
+    rck=0
+    (cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" TMPDIR="$tricky_root/run" "${runner[@]}" "$tricky_probe" "$keep_kind" "$tricky_root" "$tricky_root/lanes" "$T/outk-diag" "$T/outk-home") || rck=$?
+    diagk="$(< "$T/outk-diag")"
+    homek="$(< "$T/outk-home")"
+    want_rc=77; [[ "$keep_kind" == rc0keep ]] && want_rc=0
+    (( rck == want_rc )) && [[ "$diagk" == "$tricky_root/run/"* && -f "$diagk/reason.log" && -n "$homek" && ! -d "$homek" && ! -d "${homek%/h}/g" ]] \
+      || { chmod 700 "$T/ro"; fail "$sh_kind の $keep_kind で、子が残した調査ログが消えたか、一時 HOME・偽 gh が残った（rc=$rck diag=$diagk）"; }
+    rm -rf -- "$tricky_root/run"/*(N) "$T/outk-diag" "$T/outk-home"
+  done
+  rm -rf -- "$T/run-root"/*(N) "$tricky_root"
+  pass "$sh_kind: 前の形の印・中身の合う証票（生きている番号・範囲外の番号）でも必ず隔離し、親→子も隔離し直して制御の値だけを渡し、子が残した調査ログを保つ"
 done
 
 # 75 バイト相当の浅い一時領域（上限 = base のバイト数 + 28）で test-scratch-cleanup.sh をソケット未指定で直接実行すると、
@@ -513,33 +478,34 @@ rm -rf -- "$depth_base"
 pass "直接実行の test-scratch-cleanup.sh: 75 バイト相当の浅い逃がし先（日本語の場所・バイト数で測る）で PG 経路に届き、exit 77 の原因調査用ログも保持される"
 
 # ---- 3. 一時ディレクトリを作れないときは子の本体へ到達せず非 0 で止まる。git 変数除去は一時ファイル不要 ----
+# 専用の子: 隔離の呼び出しの直後の最初の処理で、本体に着いた印（<自分のパス>.ran。引数の位置に依らない）を書く。
+# 隔離が誤って成功を返しても、誤った場所で起動し直しても、印が書かれて赤になる（git の設定は 2 節と 4 節で別に確かめる）
 write_ro_child() {
   local sh_line="$1" dest="$2"
   print -r -- "$sh_line" > "$dest"
   cat >> "$dest" <<'EOF_RO_CHILD'
 set -euo pipefail
-source "$1/tests/_git-isolate.sh"
-lanes_test_conf_isolate "$0" "$@"
-[ "${GIT_CONFIG_NOSYSTEM:-}" = "1" ] || exit 17
-: > "$2"
+source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"
+: > "$0.ran"
+shift
 exit 0
 EOF_RO_CHILD
   chmod +x "$dest"
 }
-write_ro_child '#!/bin/zsh -f' "$T/ro-child-zsh.sh"
-write_ro_child '#!/bin/bash' "$T/ro-child-bash.sh"
+write_ro_child '#!/bin/zsh -f' "$pk/lanes/tests/ro-child-zsh.sh"
+write_ro_child '#!/bin/bash' "$pk/lanes/tests/ro-child-bash.sh"
 
 for sh_kind in zsh bash; do
   if [[ "$sh_kind" == zsh ]]; then
-    ro_child="$T/ro-child-zsh.sh"; runner=(/bin/zsh -f); runner_c=(/bin/zsh -fc)
+    ro_child="$pk/lanes/tests/ro-child-zsh.sh"; runner=(/bin/zsh -f); runner_c=(/bin/zsh -fc)
   else
-    ro_child="$T/ro-child-bash.sh"; runner=(/bin/bash); runner_c=(/bin/bash -c)
+    ro_child="$pk/lanes/tests/ro-child-bash.sh"; runner=(/bin/bash); runner_c=(/bin/bash -c)
   fi
-  body_ran="$T/body-ran-$sh_kind"
+  body_ran="$ro_child.ran"
   rm -f -- "$body_ran"
   # 対照: 書込可能な TMPDIR なら子の本体に到達して body_ran を作り exit 0 になる
   /usr/bin/env -i HOME="$T/fakehome" TMPDIR="$T/ok-tmp" TMPPREFIX="$T/ok-tmp/zsh" PATH="$SAFE_PATH" \
-    "${runner[@]}" "$ro_child" "$LANES_DIR" "$body_ran" \
+    "${runner[@]}" "$ro_child" \
     || { chmod 700 "$T/ro"; fail "$sh_kind の専用プローブが書込可能な TMPDIR で動かない"; }
   [[ -e "$body_ran" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の専用プローブが body_ran を作らない（用意が誤り）"; }
   rm -f -- "$body_ran"
@@ -547,9 +513,9 @@ for sh_kind in zsh bash; do
   # 本試験: TMPDIR 書込不可、および LANES_SCRATCH 書込不可（TMPDIR は書込可能でも勝手に逃げない）で本体未到達・非 0
   rc_ro1=0; rc_ro2=0
   /usr/bin/env -i HOME="$T/fakehome" TMPDIR="$T/ro" TMPPREFIX="$T/ro/zsh" LANES_CHECK_CMD="leaked" PATH="$SAFE_PATH" \
-    "${runner[@]}" "$ro_child" "$LANES_DIR" "$body_ran" >/dev/null 2>&1 || rc_ro1=$?
+    "${runner[@]}" "$ro_child" >/dev/null 2>&1 || rc_ro1=$?
   /usr/bin/env -i HOME="$T/fakehome" LANES_SCRATCH="$T/ro" TMPDIR="$T/ok-tmp" TMPPREFIX="$T/ro/zsh" LANES_CHECK_CMD="leaked" PATH="$SAFE_PATH" \
-    "${runner[@]}" "$ro_child" "$LANES_DIR" "$body_ran" >/dev/null 2>&1 || rc_ro2=$?
+    "${runner[@]}" "$ro_child" >/dev/null 2>&1 || rc_ro2=$?
   (( rc_ro1 != 0 && rc_ro2 != 0 )) && [[ ! -e "$body_ran" ]] \
     || { chmod 700 "$T/ro"; fail "$sh_kind で一時領域作成不可なのに停止しないか子の本体に到達した（$rc_ro1 / $rc_ro2）"; }
 
@@ -559,12 +525,12 @@ for sh_kind in zsh bash; do
     || { chmod 700 "$T/ro"; fail "$sh_kind の lanes_test_git_unset が一時ファイル不可条件で失敗"; }
   [[ "$git_unset_out" == "U|U|U|U|U" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の lanes_test_git_unset が変数を残した: $git_unset_out"; }
 
-  # 不明なオプション・スクリプト未指定は exit 2（現に隔離環境の中でも未隔離でも同じ）
+  # 不明なオプション・スクリプト未指定・無いスクリプトは exit 2（内部用の引数が付いていても同じ。引数の検査を先に行う）
   rc_bad1=0; rc_bad2=0; rc_bad3=0; rc_bad4=0
   ( "${runner_c[@]}" 'source "$1/tests/_git-isolate.sh"; lanes_test_conf_isolate --bogus "$2"' _ "$LANES_DIR" "$ro_child" ) >/dev/null 2>&1 || rc_bad1=$?
   ( "${runner_c[@]}" 'source "$1/tests/_git-isolate.sh"; lanes_test_conf_isolate' _ "$LANES_DIR" ) >/dev/null 2>&1 || rc_bad2=$?
-  ( _LANES_TEST_ISOLATED="" "${runner_c[@]}" 'source "$1/tests/_git-isolate.sh"; lanes_test_conf_isolate --bogus "$2"' _ "$LANES_DIR" "$ro_child" ) >/dev/null 2>&1 || rc_bad3=$?
-  ( _LANES_TEST_ISOLATED="" "${runner_c[@]}" 'source "$1/tests/_git-isolate.sh"; lanes_test_conf_isolate' _ "$LANES_DIR" ) >/dev/null 2>&1 || rc_bad4=$?
+  ( "${runner_c[@]}" 'source "$1/tests/_git-isolate.sh"; lanes_test_conf_isolate --bogus "$2" --lanes-internal-reexec' _ "$LANES_DIR" "$ro_child" ) >/dev/null 2>&1 || rc_bad3=$?
+  ( "${runner_c[@]}" 'source "$1/tests/_git-isolate.sh"; lanes_test_conf_isolate "$2" --lanes-internal-reexec' _ "$LANES_DIR" "$T/no-such-script.sh" ) >/dev/null 2>&1 || rc_bad4=$?
   (( rc_bad1 == 2 && rc_bad2 == 2 && rc_bad3 == 2 && rc_bad4 == 2 )) \
     || { chmod 700 "$T/ro"; fail "$sh_kind で不正引数が exit 2 にならない（$rc_bad1/$rc_bad2/$rc_bad3/$rc_bad4）"; }
 done
@@ -586,12 +552,12 @@ write_selftest_probe() {
   if [[ "$keep_mode" == keep ]]; then
     cat >> "$dest" <<'EOF_ST_KEEP'
 set -euo pipefail
-source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate --keep-tools "$0" "$@"; lanes_test_git_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate --keep-tools "$0" "$@"; shift; lanes_test_git_isolate
 EOF_ST_KEEP
   else
     cat >> "$dest" <<'EOF_ST_PLAIN'
 set -euo pipefail
-source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 EOF_ST_PLAIN
   fi
   print -r -- "log_name=${(qq)log_name}" >> "$dest"
@@ -602,7 +568,7 @@ source "${0:A:h:h}/lanes.env"
 [[ "${TMPPREFIX:-}" == "${TMPDIR%/}/zsh" && "$PYTHONDONTWRITEBYTECODE" == 1 && "${GIT_ALLOW_PROTOCOL:-}" == file && "${GIT_CONFIG_NOSYSTEM:-}" == 1 ]] || exit 12
 # selftest.sh が外から受け取るのは README の 3 つだけ（LANES_LINT_KIT や LANES_TEST_* 全体・TEST_CHK_RUN_ROOT・GIT_CONFIG_SYSTEM は届かない）
 [[ -n "${LANES_PRIVATE_DENYLIST:-}" && "${LANES_PRIVATE_DENYLIST}" == /*/rel-deny.txt ]] || exit 13
-[[ -n "${LANES_TEST_SOCKET_ROOT:-}" && "${LANES_LINT_STRICT:-}" == 1 ]] || exit 13
+[[ -n "${LANES_TEST_SOCKET_ROOT:-}" && "${LANES_LINT_STRICT:-}" == 1 && "${LANES_TEST_TOOLS:-}" == "$LANES_TOOLS" ]] || exit 13
 if [[ -n "${CUSTOM_CALLER_VAR:-}${BASH_ENV:-}${ZDOTDIR:-}${GIT_CONFIG_SYSTEM:-}${LANES_LINT_KIT:-}${LANES_TEST_PG_FAILURE_EXPECTED:-}${LANES_TEST_PGBIN:-}${LANES_TEST_SOCKET_LIMIT:-}${LANES_TEST_CUSTOM:-}${TEST_CHK_RUN_ROOT:-}" ]]; then
   print -u2 -- "PROBE_POLLUTED: unexpected env leaked into selftest child"
   exit 13
@@ -666,12 +632,20 @@ want_profiles=$'claude codex gemini\nclaude codex\nclaude gemini\nclaude'
 mkdir -p "$T/st-tmp-real-directory-with-a-much-longer-name-for-sockets"
 ln -s "$T/st-tmp-real-directory-with-a-much-longer-name-for-sockets" "$T/stl"
 rm -f -- "$T/st-plain.log" "$T/st-each.log" "$T/st-plain-sock.log" "$T/st-each-sock.log"
+# selftest.sh 自身の git（前後比較の git status など）も git のシステム設定を読まないことを、PATH の先頭に置いた偽の git で確かめる。
+# 偽の git は、呼ばれたときの GIT_CONFIG_NOSYSTEM を記録してから本物の git に渡す（呼び出し元は GIT_CONFIG_NOSYSTEM=0 で来る）
+real_git="$(command -v git)" || fail "git が無い"
+mkdir -p "$T/gitspy"
+print -r -- '#!/bin/sh' > "$T/gitspy/git"
+print -r -- 'printf '"'"'%s\n'"'"' "${GIT_CONFIG_NOSYSTEM-unset}" >> "${0%/*}/calls.log"' >> "$T/gitspy/git"
+print -r -- "exec ${(qq)real_git} \"\$@\"" >> "$T/gitspy/git"
+chmod +x "$T/gitspy/git"
 chmod 500 "$T/ro"
 rc_st2=0
 (
   cd "$T/caller-cwd" && /usr/bin/env -i \
     GIT_CONFIG_NOSYSTEM="0" GIT_CONFIG_SYSTEM="$T/fake-sys.gitconfig" \
-    HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/stl" TMPPREFIX="$T/ro/zsh" \
+    HOME="$T/fakehome" PATH="$T/gitspy:$SAFE_PATH" TMPDIR="$T/stl" TMPPREFIX="$T/ro/zsh" \
     LANES_PRIVATE_DENYLIST="rel-deny.txt" LANES_LINT_STRICT="1" \
     /bin/zsh -f "$mini/selftest.sh" --profile all \
     --test lanes/tests/test-probe-plain.sh --test lanes/tests/test-probe-each.sh > "$T/st2.out" 2>&1
@@ -685,6 +659,8 @@ for sock_seen in "${(@f)$(< "$T/st-each-sock.log")}" "${(@f)$(< "$T/st-plain-soc
   [[ "$sock_seen" == "$T/stl/st."* && "${sock_seen#"$T/stl/st."}" != */* ]] \
     || fail "selftest.sh の既定のソケット逃がし先が、短いリンク側の TMPDIR のままでない（実体の長いパスへ展開した疑い）: $sock_seen"
 done
+[[ -s "$T/gitspy/calls.log" && -z "$(grep -vx 1 "$T/gitspy/calls.log")" ]] \
+  || fail "selftest.sh かテストの git が、git のシステム設定を読む状態で動いた（GIT_CONFIG_NOSYSTEM が 1 でない呼び出し: $(LC_ALL=C sort "$T/gitspy/calls.log" 2>/dev/null | uniq -c | tr '\n' ' ')）"
 
 # 守りを外すと赤になる対照確認: 小型キットの写しの中で selftest.sh の lanes_test_exec_isolated 呼び出しを外すと、
 # スタブ不在の exit 2 ではなく、対象テストが実際に起動して PROBE_POLLUTED（rc=13）で exit 1 になることを照合する
@@ -712,26 +688,28 @@ check_isolate_header() {
   top="$(head -95 "$tf")"
   exec_lines="$(grep -Ev '^[[:space:]]*#' <<< "$top" || true)"
   if grep -qx '# selftest: 構成ごと' <<< "$(head -15 "$tf")"; then
-    grep -Eq '^[[:space:]]*source[[:space:]][^#]*_git-isolate\.sh[^#]*;[[:space:]]*lanes_test_conf_isolate[[:space:]]+--keep-tools[[:space:]]+"\$0"[[:space:]]+"\$@"([[:space:]]*;|$)' <<< "$exec_lines"
+    grep -Eq '^[[:space:]]*source[[:space:]][^#]*_git-isolate\.sh[^#]*;[[:space:]]*lanes_test_conf_isolate[[:space:]]+--keep-tools[[:space:]]+"\$0"[[:space:]]+"\$@"[[:space:]]*;[[:space:]]*shift([[:space:]]*;|[[:space:]]*$)' <<< "$exec_lines"
   else
-    grep -Eq '^[[:space:]]*source[[:space:]][^#]*_git-isolate\.sh[^#]*;[[:space:]]*lanes_test_conf_isolate[[:space:]]+"\$0"[[:space:]]+"\$@"([[:space:]]*;|$)' <<< "$exec_lines" \
+    grep -Eq '^[[:space:]]*source[[:space:]][^#]*_git-isolate\.sh[^#]*;[[:space:]]*lanes_test_conf_isolate[[:space:]]+"\$0"[[:space:]]+"\$@"[[:space:]]*;[[:space:]]*shift([[:space:]]*;|[[:space:]]*$)' <<< "$exec_lines" \
       && ! grep -Eq '^[^#]*lanes_test_conf_isolate[^#]*--keep-tools' <<< "$exec_lines"
   fi
 }
 
 for tf in "$LANES_DIR"/tests/test-*.sh; do
-  check_isolate_header "$tf" || fail "冒頭の実行行で lanes_test_conf_isolate [--keep-tools] \"\$0\" \"\$@\" を正しく呼んでいない: ${tf:t}"
+  check_isolate_header "$tf" || fail "冒頭の実行行で lanes_test_conf_isolate [--keep-tools] \"\$0\" \"\$@\"; shift を正しく呼んでいない: ${tf:t}"
 done
 
-# 対照: 行頭コメント化・途中コメント化・--keep-tools の過不足はすべて check_isolate_header が赤にする
+# 対照: 行頭コメント化・途中コメント化・--keep-tools の過不足・shift の抜けはすべて check_isolate_header が赤にする
 sed 's/^\([[:space:]]*source .*_git-isolate\.sh\)/# \1/' "$LANES_DIR/tests/test-doctor.sh" > "$T/bad-hdr1.sh"
 sed 's/;[[:space:]]*lanes_test_conf_isolate/ # ; lanes_test_conf_isolate/' "$LANES_DIR/tests/test-doctor.sh" > "$T/bad-hdr2.sh"
 sed 's/lanes_test_conf_isolate --keep-tools/lanes_test_conf_isolate/' "$LANES_DIR/tests/test-gemini-launcher.sh" > "$T/bad-hdr3.sh"
 sed 's/lanes_test_conf_isolate "\$0"/lanes_test_conf_isolate --keep-tools "$0"/' "$LANES_DIR/tests/test-doctor.sh" > "$T/bad-hdr4.sh"
+sed 's/"\$@"; shift;/"$@";/' "$LANES_DIR/tests/test-doctor.sh" > "$T/bad-hdr5.sh"
+sed 's/"\$@"; shift;/"$@"; shift 2;/' "$LANES_DIR/tests/test-doctor.sh" > "$T/bad-hdr6.sh"
 for bad_h in "$T"/bad-hdr*.sh; do
   ! check_isolate_header "$bad_h" || fail "コメント化または --keep-tools 不一致のヘッダを見逃した: ${bad_h:t}"
 done
-pass "selftest.sh は README の 3 項目だけを渡し、小型キット対照試験とコメント除外の冒頭検査（全 28 本）が通る"
+pass "selftest.sh は README の 3 項目だけを渡し、自身の git もシステム設定を読まず、小型キット対照試験とコメント除外の冒頭検査（全 28 本）が通る"
 
 # ---- 5. 作り物の汚染環境・未ログイン偽 HOME の下で実テストを直接回し、既存の __pycache__ を誤検出しない ----
 pycache_state() {

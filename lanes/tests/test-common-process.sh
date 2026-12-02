@@ -2,7 +2,7 @@
 # 実 CLI を使わず、排他・PID 同一性・孫回収・分離起動を使い捨て環境で検証する。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
+source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 LANES_TEST_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 export LANES_TEST_DIR
 python3 - <<'PY'

@@ -32,21 +32,21 @@
 #           9 が、同じ確認を回す場所を変えて回すのに使う（selftest.sh は引数なしで全部を回す）
 # 偽の CLI（tests/stubs）と一時リポだけを使う。本物の CLI・ネットワークには触らない。全データを一時領域に置く。
 set -euo pipefail
+# git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 core_only=0
 case "${1:-}" in
   '') ;;
   --core) core_only=1 ;;
   *) print -u2 -- "使い方: test-review-reuse-launch.sh [--core]"; exit 2 ;;
 esac
-# git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
 LANES_DIR="${0:A:h:h}"
 SELF="${0:A}"   # このテスト自身の場所（9 が --core で呼び直す。作業場所を変える前に絶対パスにしておく）
 scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "$scratch_base" && -d "$scratch_base" ]] || { print -u2 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }
 T="$(mktemp -d "${scratch_base%/}/test-reuse-launch.XXXXXX")"; T="${T:A}"
 trap 'st=$?; (( st != 0 )) || rm -rf -- "$T"' EXIT
-H="$HOME"; mkdir -p "$H"
+H="$T/home"; mkdir -p "$H"
 STUBS="$LANES_DIR/tests/stubs"
 # 呼び出し元の設定を持ち込まない（LANES_ で始まる変数・CLI のパス・モデル指定・chk-run の記録の場所・git の通信の制限を外す）
 for v in ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CHK_*]} CLAUDE_BIN CODEX_BIN GEMINI_BIN CLAUDE_MODEL CODEX_MODEL GEMINI_MODEL \
@@ -551,8 +551,9 @@ pass "detach-run.sh は、呼び出し元の環境変数をそのまま子へ渡
 # LANES_CHECK_OUTDIR も持ち込まれ、作業場所は worktree になる。
 # chk-run.sh は監督役の Python を実体の絶対パスに固定して起動する（入口を通らない）ので、確認コマンドの先頭に PATH の python3（偽の入口）を
 # 明示して挟み、そこから --core に入る（入口が足した FAKE_PY_GROW・FAKE_PY_DIR を持った環境で始まる）。
-# どちらの --core も、このテストが意図して回す子なので、隔離し直さず（HOME は証票のある一時 HOME のまま）この環境を保つ。
-# 届いたことを、--core が始まったときの FAKE_PY_* で確かめる（隔離し直すと env -i で消えて赤になる）
+# どちらの --core も冒頭で隔離し直すが、FAKE_PY_GROW・FAKE_PY_DIR はテストの制御の値として子へ引き継がれる（PATH の偽の入口と作業場所も届く。
+# chk-run.sh が持ち込む LANES_* / CHK_* は、--core が冒頭で全部外すので、届いても届かなくても --core の中身は変わらない）。
+# 届いたことを、--core が始まったときの FAKE_PY_* で確かめる（引き継ぐ名前から外すと、隔離し直しで消えて赤になる）
 out="$(zsh -f "$SELF" --core 2>&1)" || { print -u2 -r -- "$out"; fail "そのまま回した --core が赤"; }
 [[ "$out" == *'合格 1 件（--core）'* ]] || { print -u2 -r -- "$out"; fail "そのまま回した --core が、確認を 1 件通していない（用意が誤り）"; }
 grep -qx 'core-pyshim: grow= dir=' <<< "$out" || { print -u2 -r -- "$out"; fail "そのまま回した --core の開始時環境が想定外"; }

@@ -23,6 +23,7 @@
 # hooks（下のフォルダも）を比べ、変わっていたら赤にする（比べるものの詳しい範囲は下の kit_state の説明）。
 # 同じリポで並行して別の作業が枝・worktree を動かしたり fetch したりすると赤になるので、ほかの作業が動いているリポでは、clone した場所で回す。
 # テストへ渡す環境では git の通信を file（ローカルのパスどうし）だけにし（GIT_ALLOW_PROTOCOL=file）、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1。各テストも同じ値を置き直す）。
+# selftest.sh 自身の git（前後比較の git status など）も、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1）。
 # 一時領域（TMPDIR）がキットの中にあると、作業フォルダがキットの中にできて前後比較が赤になるので、使い方の誤り（exit 2）として止める。
 set -euo pipefail
 KIT="${0:A:h}"
@@ -76,6 +77,9 @@ fi
 # git 変数の除去と、各テストへ渡す隔離環境の組み立ては lanes/tests/_git-isolate.sh の 1 か所に置く
 source "$KIT/lanes/tests/_git-isolate.sh"
 lanes_test_git_unset
+# selftest.sh 自身が回す git（下の kit_state の git status など）も、git のシステム設定（/etc/gitconfig などの追跡ログの出力先・変更監視の
+# コマンド・フック）を読まない。外から GIT_CONFIG_NOSYSTEM=0 で来ても、上で外した直後にここで置き直す
+export GIT_CONFIG_NOSYSTEM=1
 
 # キットのリポの状態。種類ごとに 1 つの文字列を返し、前後で比べる。値そのもの（設定の中身・ファイルの中身）は出さず、指紋だけにする
 #   head      HEAD の commit
@@ -175,14 +179,13 @@ if [[ -n "$tmp_base" && -d "$tmp_base" ]]; then
 fi
 # macOS の mktemp はひな形を渡さないと $TMPDIR を見ないことがあるので、$TMPDIR があれば明示する
 # パスは短くする（テストの一時 PostgreSQL の Unix ソケットのパスは 103 バイトまで。深いと PG の試験ができず赤になる）
-# 絶対パスにはするが、シンボリックリンクは展開しない（:a。:A だと短いリンク経由の TMPDIR が実体の長いパスになり、ソケットの逃がし先が深くなる。
-# 証票の照合は lanes_test_exec_isolated / lanes_test_conf_isolate の中で一時 HOME の実パスを使うので、ここで実パスにする必要は無い）
+# 絶対パスにはするが、シンボリックリンクは展開しない（:a。:A だと短いリンク経由の TMPDIR が実体の長いパスになり、ソケットの逃がし先が深くなる）
 # selftest 自身のヒアドキュメント・<<< も /tmp/zsh ではなくこの一時領域に置く（kit_state の前に TMPPREFIX を切り替える）
 if [[ -n "${TMPDIR:-}" && -d "$TMPDIR" ]]; then work="$(mktemp -d "${TMPDIR%/}/st.XXXXXX")"; else work="$(mktemp -d)"; fi
 work="${work:a}"
 TMPPREFIX="$work/zsh"
 red=0
-trap 'rm -f -- "$work"/*/h/.lanes-iso.*(N); if (( red )); then print -r -- "ログ: $work"; else rm -rf -- "$work"; fi' EXIT
+trap 'if (( red )); then print -r -- "ログ: $work"; else rm -rf -- "$work"; fi' EXIT
 typeset -A kit_before
 for k in "${kit_kinds[@]}"; do kit_before[$k]="$(kit_state $k)"; done
 # テストの一時 PostgreSQL のソケットの逃がし先。構成ごとの一時領域（$work/<番号>/t/s.XXXXXX）より浅い $work 直下を既定にする
@@ -214,9 +217,9 @@ for p in "${profiles[@]}"; do
       continue
     fi
     t0=$SECONDS; rc=0
-    # テストへ渡す環境と一時 HOME・偽 gh は lanes/tests/_git-isolate.sh の lanes_test_exec_isolated（直接実行と共用）で組み立てる
+    # テストへ渡す環境と一時 HOME・偽 gh は lanes/tests/_git-isolate.sh の lanes_test_exec_isolated（直接実行と共用）で組み立てる。
+    # lanes/tests/test-*.sh は、その中でさらに自分を起動し直す（どこから起動されても同じ隔離。構成は LANES_TEST_TOOLS で届く）
     lanes_test_exec_isolated "$home" "$tmp" "$work/g" "$socket_root" "${tools_of[$p]}" "$t" > "$log" 2>&1 || rc=$?
-    rm -f -- "$home"/.lanes-iso.*(N)
     secs=$(( SECONDS - t0 ))
     case "$rc" in
       0)

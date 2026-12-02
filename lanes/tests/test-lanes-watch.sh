@@ -2,7 +2,7 @@
 # 本物のレーンは起動せず、完了通知と差し替え時計で監視の寿命・通知・排他を確認する。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
+source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 python3 -B - "$(cd "$(dirname "$0")/.." && pwd)" <<'PY'
 import contextlib, io, json, os, pathlib, signal, subprocess, sys, tempfile, time
 from types import SimpleNamespace

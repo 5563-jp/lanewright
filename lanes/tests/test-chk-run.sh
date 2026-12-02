@@ -3,7 +3,7 @@
 # 実行: bash lanes/tests/test-chk-run.sh
 set -u
 [ -n "${ZSH_VERSION:-}" ] && setopt NO_BG_NICE SH_WORD_SPLIT 2>/dev/null || true
-source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"
+source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
 caller_pwd=$(pwd -P) || exit 1

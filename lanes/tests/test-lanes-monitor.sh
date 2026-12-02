@@ -2,7 +2,7 @@
 # 任意の深さのレーン発見・除外・GitHub 接続先の特定・定期の確認の集計を使い捨て repo で検証する。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
-source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
+source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 python3 -B - "$(cd "$(dirname "$0")/.." && pwd)" <<'PY'
 import json, os, pathlib, runpy, subprocess, sys, tempfile, time
 from unittest import mock
