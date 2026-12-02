@@ -575,7 +575,7 @@ LANES_LINT_STRICT=1 zsh selftest.sh --test tests/test-lint.sh   # shellcheck が
 - 公開前は `LANES_PRIVATE_DENYLIST=<禁止語ファイル> zsh selftest.sh`（または `zsh tests/test-no-private.sh`）で禁止語も調べます。禁止語ファイルはキットの外に置き、中身をキットに書き写しません。
 - テストの終了コード: 0 = 緑 / **77 = 対象外**（その構成では意味が無いテスト。例: Gemini の無い構成の `test-gemini-launcher.sh` は、`run-gemini.sh` が exit 2 で止まり `agy` を起動しないことだけ確かめて 77）/ それ以外 = 赤。
 - `selftest.sh` の終了コード: 0 = 全部緑か対象外 / 1 = 赤がある（ログの場所を出して残す）/ 2 = 使い方の誤りか、回せない環境（キットのリポを git が読めないなど。テストは始めない）。
-- 所要時間の目安: 1 構成で約 10〜15 分、4 構成（既定）で約 15〜20 分（構成ごとのテスト 2 本の分だけ増える）、`--every-profile` の 4 構成で 40 分以上。
+- 所要時間の目安: 4 構成（既定）で約 50〜60 分（構成ごとに回すテストは 2 本だけなので、1 構成でもほぼ同じ。いちばん長いのは `test-conf-isolate.sh` で約 20 分）、`--every-profile` の 4 構成で 3 時間以上。
 - 本物のリポを書き換えない保証: `selftest.sh` は git の場所を差し替える環境変数（`GIT_DIR` / `GIT_WORK_TREE` / `GIT_INDEX_FILE` / `GIT_COMMON_DIR` / `GIT_CONFIG*` など）を外してからテストを回し、
   実行前後でキットの HEAD・いまの枝・ref（リモート追跡の `refs/remotes/` と他の worktree で checkout 中の枝も含む。リモートの名前を使った push はリモート追跡の ref が動くのでここで見つかる）・stash・worktree の一覧・`git status --ignored`・ファイルの中身と索引の指紋（無視対象の `logs/` の中身は除く）・git の設定ファイル（共通の `.git/config` と `config.worktree`）・`info/` の下（`exclude`・`attributes` など）・`objects/info/alternates`・hooks（下のフォルダも）を比べ（値は出さず指紋だけ比べる）、変わっていたら赤にします。
   テストの PATH には偽の `gh` を置き、GitHub の認証関連の環境変数を外し、git の通信を `GIT_ALLOW_PROTOCOL=file`（ローカルのパスどうしだけ）にし、`GIT_CONFIG_NOSYSTEM=1` で git のシステム設定（`/etc/gitconfig` など）も切り離して渡します。同じリポで別の作業が枝や worktree を動かしたり fetch したりしている間は赤になるので、そのときは clone した場所で回してください。
