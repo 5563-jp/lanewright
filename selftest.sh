@@ -22,7 +22,7 @@
 # stash・worktree・git status（無視対象を含む）・ファイルの中身と索引の指紋・git の設定ファイル・info/ と objects/info/alternates と
 # hooks（下のフォルダも）を比べ、変わっていたら赤にする（比べるものの詳しい範囲は下の kit_state の説明）。
 # 同じリポで並行して別の作業が枝・worktree を動かしたり fetch したりすると赤になるので、ほかの作業が動いているリポでは、clone した場所で回す。
-# テストへ渡す環境では git の通信を file（ローカルのパスどうし）だけにする（GIT_ALLOW_PROTOCOL=file。各テストも同じ値を置き直す）。
+# テストへ渡す環境では git の通信を file（ローカルのパスどうし）だけにし（GIT_ALLOW_PROTOCOL=file）、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1。各テストも同じ値を置き直す）。
 # 一時領域（TMPDIR）がキットの中にあると、作業フォルダがキットの中にできて前後比較が赤になるので、使い方の誤り（exit 2）として止める。
 set -euo pipefail
 KIT="${0:A:h}"

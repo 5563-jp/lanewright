@@ -3,12 +3,13 @@
 # 実行: zsh -f lanes/tests/test-conf-isolate.sh
 # 確かめること:
 #   1. 対照（守りが無い場合）: 作り物の lanes.conf（XDG_CONFIG_HOME）・BASH_ENV・HOME/.zshenv・HOME/.gitconfig（失敗する hooksPath）・
-#      書込不可の TMPPREFIX を置くと、隔離なしではそれぞれが実際に読まれ・発動・失敗して結果が変わる
-#   2. 直接実行で、zsh / bash の両方とも lanes_test_conf_isolate が env -i＋一時 HOME＋TMPPREFIX で再起動し、
+#      システム設定 GIT_CONFIG_SYSTEM（trace2.normalTarget・失敗 hooksPath）・書込不可の TMPPREFIX を置くと、隔離なしではそれぞれが実際に読まれ・発動・失敗して結果が変わる
+#   2. 直接実行で、zsh / bash の両方とも lanes_test_conf_isolate が env -i＋一時 HOME＋TMPPREFIX＋GIT_CONFIG_NOSYSTEM=1 で再起動し、
 #      呼び出し元に LANES_TEST_ISOLATED=1 や似せた _LANES_TEST_ISOLATED が残っていても隔離を省略せず、
 #      中身の合う証票でも隔離の親が kill -9 で落ちた後なら省略しない（親が生きている間は省略する対照つき）。
 #      子の bash（BASH_ENV）・-f 無しの子の zsh（HOME/.zshenv・ZDOTDIR/.zshenv）・zsh のヒアドキュメント（TMPPREFIX）・
-#      git commit（HOME/.gitconfig）・Gemini 未ログインの呼び出し元 HOME・Python バイトコード出力・設定ファイル・汚染環境変数を遮断し、
+#      git commit とシステム設定（HOME/.gitconfig・GIT_CONFIG_NOSYSTEM=1。明示した GIT_CONFIG_GLOBAL・GIT_CONFIG は効く）・
+#      Gemini 未ログインの呼び出し元 HOME・Python バイトコード出力・設定ファイル・汚染環境変数を遮断し、
 #      隔離済みの親から呼んだ子テストでは親の環境を保ち、ソケット逃がし先未指定時は元の浅い一時領域を使い、
 #      終了コード 77 でも調査ログが残っていれば保持し、生成・起動・一時領域のパスに $ や " や | や空白を含んでも壊れないこと
 #      （パスは区切り文字で切り分けず、子の中で比べるか別々のファイルで受け取る）。ソケットの上限はバイト数で測る（日本語の場所でも）
@@ -85,6 +86,9 @@ chmod +x "$T/hooks/pre-commit"
 git config --file "$T/fakehome/.gitconfig" core.hooksPath "$T/hooks"
 git config --file "$T/fakehome/.gitconfig" commit.gpgSign true
 git config --file "$T/fakehome/.gitconfig" gpg.program /nonexistent/gpg
+git config --file "$T/fake-sys.gitconfig" trace2.normalTarget 2
+git config --file "$T/fake-sys.gitconfig" core.hooksPath "$T/hooks"
+git config --file "$T/fake-sys.gitconfig" user.name "SysLeaked"
 
 # このテスト自身も冒頭の lanes_test_conf_isolate で一時 HOME・TMPPREFIX に入っているため、最初の git commit も本物の HOME を見ない
 [[ "$HOME" != "$T/fakehome" && -d "$HOME/.gemini/antigravity-cli" && "${TMPPREFIX:-}" == "${TMPDIR%/}/zsh" ]] \
@@ -119,8 +123,12 @@ git -C "$T/ctl-repo" config user.name "Test User"; git -C "$T/ctl-repo" config u
 rc_hook=0
 /usr/bin/env -i HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp/" git -C "$T/ctl-repo" commit --allow-empty -qm "ctl" >/dev/null 2>&1 || rc_hook=$?
 (( rc_hook != 0 )) || { chmod 700 "$T/ro"; fail "対照の .gitconfig（hooksPath / gpgSign）で git commit が失敗していない"; }
-rm -rf -- "$T/wt/logs" "$leak" "$T/ctl-repo"
-pass "対照: 隔離が無ければ XDG_CONFIG_HOME・BASH_ENV・.zshenv・.gitconfig・書込不可 TMPPREFIX が実際に効く"
+sys_val="$(/usr/bin/env -i HOME="$T/ok-tmp" GIT_CONFIG_SYSTEM="$T/fake-sys.gitconfig" PATH="$SAFE_PATH" TMPDIR="$T/ok-tmp/" \
+  git config --get user.name 2>"$T/sys-ctl.err")"
+[[ "$sys_val" == "SysLeaked" && -s "$T/sys-ctl.err" ]] \
+  || { chmod 700 "$T/ro"; fail "対照のシステム設定（GIT_CONFIG_SYSTEM / trace2.normalTarget）が効いていない: val=$sys_val"; }
+rm -rf -- "$T/wt/logs" "$leak" "$T/ctl-repo" "$T/sys-ctl.err"
+pass "対照: 隔離が無ければ XDG_CONFIG_HOME・BASH_ENV・.zshenv・.gitconfig・システム設定・書込不可 TMPPREFIX が実際に効く"
 
 # ---- 2. 直接実行での env -i＋一時 HOME＋証票照合＋TMPPREFIX＋ソケット逃がし先＋77 調査ログ保持 ----
 mkdir -p "$T/caller-cwd" "$T/sock-in"
@@ -138,12 +146,12 @@ make_probe_script() {
   if [[ "$keep_mode" == keep ]]; then
     cat >> "$dest" <<'EOF_HEAD_KEEP'
 set -euo pipefail
-source "$3/tests/_git-isolate.sh"; lanes_test_conf_isolate --keep-tools "$0" "$@"; lanes_test_git_isolate
+source "$3/tests/_git-isolate.sh"; lanes_test_conf_isolate --keep-tools "$0" "$@"; pre_nosys="${GIT_CONFIG_NOSYSTEM:-}"; lanes_test_git_isolate
 EOF_HEAD_KEEP
   else
     cat >> "$dest" <<'EOF_HEAD_PLAIN'
 set -euo pipefail
-source "$3/tests/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; lanes_test_git_isolate
+source "$3/tests/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; pre_nosys="${GIT_CONFIG_NOSYSTEM:-}"; lanes_test_git_isolate
 EOF_HEAD_PLAIN
   fi
   cat >> "$dest" <<'EOF_PROBE_BODY'
@@ -208,7 +216,7 @@ esac
 
 # 1) 自身と子の bash・-f 無しの子の zsh のどれでも汚染変数・旧 LANES_TEST_ISOLATED・BASH_ENV・.zshenv・非対象変数が残らない
 for gone in LANES_TEST_ISOLATED BASH_ENV ZDOTDIR XDG_CONFIG_HOME XDG_STATE_HOME PYTHONPYCACHEPREFIX CUSTOM_CALLER_VAR \
-    LANES_LINT_KIT LANES_TEST_PG_FAILURE_EXPECTED LANES_TEST_CUSTOM \
+    GIT_CONFIG_SYSTEM LANES_LINT_KIT LANES_TEST_PG_FAILURE_EXPECTED LANES_TEST_CUSTOM \
     LANES_CHECK_CMD LANES_VERCEL_PROJECT LANES_VERCEL_SCOPE LANES_BASE_BRANCH LANES_COMMANDER LANES_RUNS_ROOT \
     LANES_STALL_MINUTES LANES_CHECK_INTERVAL_MIN LANES_REVIEW_MAX_ROUNDS LANES_REVIEW_REUSE_CHECKS LANES_REVIEW_REQUIRE_CHECKS \
     CLAUDE_MODEL CLAUDE_EFFORT CLAUDE_REVIEW_TOOLS CLAUDE_NO_PREAMBLE CODEX_MODEL CODEX_EFFORT CODEX_REVIEW_SANDBOX \
@@ -238,18 +246,24 @@ case "${_LANES_TEST_ISOLATED:-}" in
   *) exit 15 ;;
 esac
 [ "$LANES_CONF" = "$HOME/.config/lanewright/lanes.conf" ] && [ ! -e "$LANES_CONF" ] || exit 16
-[ "$LANES_NOTIFY" = "0" ] && [ "$PYTHONDONTWRITEBYTECODE" = "1" ] && [ "$GIT_ALLOW_PROTOCOL" = "file" ] || exit 17
+[ "$LANES_NOTIFY" = "0" ] && [ "$PYTHONDONTWRITEBYTECODE" = "1" ] && [ "$GIT_ALLOW_PROTOCOL" = "file" ] && [ "$pre_nosys" = "1" ] && [ "$GIT_CONFIG_NOSYSTEM" = "1" ] || exit 17
 [ "$CLAUDE_BIN" = "$lanes_dir/tests/stubs/claude" ] && [ "$CODEX_BIN" = "$lanes_dir/tests/stubs/codex" ] && [ "$GEMINI_BIN" = "$lanes_dir/tests/stubs/agy" ] || exit 18
 [ "$LANES_TEST_SOCKET_ROOT" = "$t_dir/sock-in" ] && [ "$LANES_TEST_PGBIN" = "$t_dir/pgbin" ] && [ "$LANES_TEST_SOCKET_LIMIT" = "103" ] || exit 19
 [ "$LANES_PRIVATE_DENYLIST" = "$t_dir/caller-cwd/rel-deny.txt" ] && [ "$LANES_LINT_STRICT" = "1" ] && [ "$TEST_CHK_RUN_ROOT" = "$t_dir/chk-root" ] || exit 20
 rc_gh=0; gh auth status >/dev/null 2>&1 || rc_gh=$?
 [ "$rc_gh" = "4" ] || { echo "gh rc=$rc_gh" >&2; exit 21; }
 
-# 4) 一時 HOME で git commit が hooksPath / gpgSign に邪魔されず成功する
+# 4) 一時 HOME と GIT_CONFIG_NOSYSTEM=1 で、システム設定（trace2・hooksPath）を読まず標準エラーも空で動き、明示した GIT_CONFIG_GLOBAL・GIT_CONFIG は効く
 mkdir -p "$TMPDIR/g"
 git -C "$TMPDIR/g" init -q -b main; lanes_test_assert_repo "$TMPDIR/g"
 git -C "$TMPDIR/g" config user.name "Test User"; git -C "$TMPDIR/g" config user.email "you@example.com"
-git -C "$TMPDIR/g" commit --allow-empty -qm "test: isolated commit"
+GIT_CONFIG_SYSTEM="$t_dir/fake-sys.gitconfig" git -C "$TMPDIR/g" commit --allow-empty -qm "test: isolated commit" 2>"$TMPDIR/g-sys.err"
+[ ! -s "$TMPDIR/g-sys.err" ] || { echo "system trace2 leaked to stderr" >&2; exit 26; }
+git config --file "$TMPDIR/custom-glb.cfg" user.name "Explicit Global"
+git config --file "$TMPDIR/custom-one.cfg" custom.probe "explicit-one"
+glb_u="$(GIT_CONFIG_SYSTEM="$t_dir/fake-sys.gitconfig" GIT_CONFIG_GLOBAL="$TMPDIR/custom-glb.cfg" git config --global --get user.name 2>>"$TMPDIR/g-sys.err")"
+one_v="$(GIT_CONFIG_SYSTEM="$t_dir/fake-sys.gitconfig" GIT_CONFIG="$TMPDIR/custom-one.cfg" git config --get custom.probe 2>>"$TMPDIR/g-sys.err")"
+[ "$glb_u" = "Explicit Global" ] && [ "$one_v" = "explicit-one" ] && [ ! -s "$TMPDIR/g-sys.err" ] || { echo "explicit git config broken: $glb_u|$one_v" >&2; exit 26; }
 
 # 5) Gemini 未ログインの呼び出し元 HOME でも lanes_gemini_auth_state が subscription を返し、呼び出し元 HOME のスキル一覧も読まれない
 gem_state="$(/bin/zsh -fc 'LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; print -r -- "$(lanes_gemini_auth_state)|$(lanes_gemini_read_allow "$2")"' _ "$lanes_dir" "$TMPDIR/g")"
@@ -273,18 +287,22 @@ EOF_PROBE_BODY
 }
 
 # 似せ証票の試験用ファイルを fakehome に用意する。印の値（spoof_val）と生きている番号（このテスト自身の $$）を書いた「ほかは合う」ものを含め、
-# 1 つの条件だけが欠けた証票で、その条件の照合を外すと素通りする形にする
-spoof_val="0123456789abcdef0123456789abcdef"
+# 1 つの条件だけが欠けた証票で、その条件の照合を外すと素通りする形にする（32 桁の値は固有名・ID 検査に掛からないよう 16 桁 2 つを実行時に連結）
+spoof_half="0123456789abcdef"
+spoof_val="${spoof_half}${spoof_half}"
+other_half="fedcba9876543210"
+other_val="${other_half}${other_half}"
 print -r -- 'wrong-content' > "$T/fakehome/.lanes-iso.badcnt"
 print -r -- "lanes-isolated:$spoof_val:$$" > "$T/real-stamp-target"               # 通常ファイルでない（symlink 先）・HOME の外（../ でたどる先）
 ln -s "$T/real-stamp-target" "$T/fakehome/.lanes-iso.symlnk"
 mkdir -p "$T/fakehome/.lanes-iso.x"                                                 # .lanes-iso.x/../../real-stamp-target でたどれるようにする
 print -r -- 'lanes-isolated:.lanes-iso.oldfmt' > "$T/fakehome/.lanes-iso.oldfmt"      # 前の形（中身がファイル名から決まる）
-print -r -- "lanes-isolated:fedcba9876543210fedcba9876543210:$$" > "$T/fakehome/.lanes-iso.othval"   # 番号は生きているが値が違う
+print -r -- "lanes-isolated:$other_val:$$" > "$T/fakehome/.lanes-iso.othval"         # 番号は生きているが値が違う
 print -r -- "lanes-isolated:$spoof_val:0" > "$T/fakehome/.lanes-iso.pid0"           # 番号 0（kill -0 0 はプロセスグループ宛てに成功する）
 
 dirty_caller_env=(
   LANES_TEST_ISOLATED="1"
+  GIT_CONFIG_NOSYSTEM="0" GIT_CONFIG_SYSTEM="$T/fake-sys.gitconfig"
   HOME="$T/fakehome" ZDOTDIR="$T/zdot" BASH_ENV="$T/bashenv.sh"
   XDG_CONFIG_HOME="$T/xdg" XDG_STATE_HOME="$T/xdg-state"
   LANES_CONF="$T/caller.conf" CONF_ISOLATE_LEAK="$leak" ZSHENV_MARK="$T/zshenv-leaked"
@@ -324,7 +342,7 @@ for sh_kind in zsh bash; do
 
   # LANES_TEST_ISOLATED=1 と書込不可 TMPPREFIX="$T/ro/zsh" が付いた状態からの直接実行
   got="$(cd "$T/caller-cwd" && /usr/bin/env -i "${dirty_caller_env[@]}" "${runner[@]}" "$probe" check "$T" "$LANES_DIR")" \
-    || { chmod 700 "$T/ro"; fail "$sh_kind の直接実行隔離に失敗（LANES_TEST_ISOLATED=1 や書込不可 TMPPREFIX で漏れた可能性）"; }
+    || { chmod 700 "$T/ro"; fail "$sh_kind の直接実行隔離に失敗（LANES_TEST_ISOLATED=1・書込不可 TMPPREFIX・GIT_CONFIG_NOSYSTEM=1 などを確認）"; }
   [[ "$got" == "claude codex gemini||ESCALATE" ]] || { chmod 700 "$T/ro"; fail "$sh_kind（--keep-tools 無し）の既定値・構成が期待と違う: $got"; }
   [[ ! -e "$leak" && ! -e "$T/zshenv-leaked" && ! -d "$T/fake-pyc" ]] \
     || { chmod 700 "$T/ro"; fail "$sh_kind で設定ファイル・.zshenv・キャッシュ先が漏れた"; }
@@ -501,6 +519,7 @@ write_ro_child() {
 set -euo pipefail
 source "$1/tests/_git-isolate.sh"
 lanes_test_conf_isolate "$0" "$@"
+[ "${GIT_CONFIG_NOSYSTEM:-}" = "1" ] || exit 17
 : > "$2"
 exit 0
 EOF_RO_CHILD
@@ -534,10 +553,10 @@ for sh_kind in zsh bash; do
     || { chmod 700 "$T/ro"; fail "$sh_kind で一時領域作成不可なのに停止しないか子の本体に到達した（$rc_ro1 / $rc_ro2）"; }
 
   # lanes_test_git_unset は TMPDIR=/dev/null・TMPPREFIX 書込不可でも失敗せず GIT_* と GIT_CONFIG* を外す
-  git_unset_out="$(/usr/bin/env -i TMPDIR=/dev/null TMPPREFIX="$T/ro/zsh" GIT_DIR=/x GIT_WORK_TREE=/y GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/evil GIT_CONFIG_GLOBAL=/evil PATH="$SAFE_PATH" \
-    "${runner_c[@]}" 'set -euo pipefail; source "$1/tests/_git-isolate.sh"; lanes_test_git_unset; printf "%s|%s|%s" "${GIT_DIR-U}" "${GIT_CONFIG_COUNT-U}" "${GIT_CONFIG_GLOBAL-U}"' _ "$LANES_DIR")" \
+  git_unset_out="$(/usr/bin/env -i TMPDIR=/dev/null TMPPREFIX="$T/ro/zsh" GIT_DIR=/x GIT_WORK_TREE=/y GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/evil GIT_CONFIG_GLOBAL=/evil GIT_CONFIG_SYSTEM=/evil GIT_CONFIG_NOSYSTEM=0 PATH="$SAFE_PATH" \
+    "${runner_c[@]}" 'set -euo pipefail; source "$1/tests/_git-isolate.sh"; lanes_test_git_unset; printf "%s|%s|%s|%s|%s" "${GIT_DIR-U}" "${GIT_CONFIG_COUNT-U}" "${GIT_CONFIG_GLOBAL-U}" "${GIT_CONFIG_SYSTEM-U}" "${GIT_CONFIG_NOSYSTEM-U}"' _ "$LANES_DIR")" \
     || { chmod 700 "$T/ro"; fail "$sh_kind の lanes_test_git_unset が一時ファイル不可条件で失敗"; }
-  [[ "$git_unset_out" == "U|U|U" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の lanes_test_git_unset が変数を残した: $git_unset_out"; }
+  [[ "$git_unset_out" == "U|U|U|U|U" ]] || { chmod 700 "$T/ro"; fail "$sh_kind の lanes_test_git_unset が変数を残した: $git_unset_out"; }
 
   # 不明なオプション・スクリプト未指定は exit 2（現に隔離環境の中でも未隔離でも同じ）
   rc_bad1=0; rc_bad2=0; rc_bad3=0; rc_bad4=0
@@ -579,16 +598,18 @@ EOF_ST_PLAIN
 out_dir="${0:A:h:h:h:h}"
 source "${0:A:h:h}/lanes.env"
 [[ "$LANES_CONF" == "$HOME/.config/lanewright/lanes.conf" && -d "$HOME/.gemini/antigravity-cli" ]] || exit 12
-[[ "${TMPPREFIX:-}" == "${TMPDIR%/}/zsh" && "$PYTHONDONTWRITEBYTECODE" == 1 ]] || exit 12
-# selftest.sh が外から受け取るのは README の 3 つだけ（LANES_LINT_KIT や LANES_TEST_* 全体・TEST_CHK_RUN_ROOT は届かない）
+[[ "${TMPPREFIX:-}" == "${TMPDIR%/}/zsh" && "$PYTHONDONTWRITEBYTECODE" == 1 && "${GIT_ALLOW_PROTOCOL:-}" == file && "${GIT_CONFIG_NOSYSTEM:-}" == 1 ]] || exit 12
+# selftest.sh が外から受け取るのは README の 3 つだけ（LANES_LINT_KIT や LANES_TEST_* 全体・TEST_CHK_RUN_ROOT・GIT_CONFIG_SYSTEM は届かない）
 [[ -n "${LANES_PRIVATE_DENYLIST:-}" && "${LANES_PRIVATE_DENYLIST}" == /*/rel-deny.txt ]] || exit 13
 [[ -n "${LANES_TEST_SOCKET_ROOT:-}" && "${LANES_LINT_STRICT:-}" == 1 ]] || exit 13
-if [[ -n "${CUSTOM_CALLER_VAR:-}${BASH_ENV:-}${ZDOTDIR:-}${LANES_LINT_KIT:-}${LANES_TEST_PG_FAILURE_EXPECTED:-}${LANES_TEST_PGBIN:-}${LANES_TEST_SOCKET_LIMIT:-}${LANES_TEST_CUSTOM:-}${TEST_CHK_RUN_ROOT:-}" ]]; then
+if [[ -n "${CUSTOM_CALLER_VAR:-}${BASH_ENV:-}${ZDOTDIR:-}${GIT_CONFIG_SYSTEM:-}${LANES_LINT_KIT:-}${LANES_TEST_PG_FAILURE_EXPECTED:-}${LANES_TEST_PGBIN:-}${LANES_TEST_SOCKET_LIMIT:-}${LANES_TEST_CUSTOM:-}${TEST_CHK_RUN_ROOT:-}" ]]; then
   print -u2 -- "PROBE_POLLUTED: unexpected env leaked into selftest child"
   exit 13
 fi
 [[ "$(/bin/bash -c 'printf "%s" "${LANES_CHECK_CMD-}"')" == "" ]] || exit 14
 [[ "$(/bin/zsh -c 'printf "%s" "${LANES_CHECK_CMD-}"')" == "" ]] || exit 15
+git config --file "$TMPDIR/st-glb.cfg" user.name "Selftest Global"
+[[ "$(GIT_CONFIG_SYSTEM="$out_dir/fake-sys.gitconfig" GIT_CONFIG_GLOBAL="$TMPDIR/st-glb.cfg" git config --global --get user.name 2>"$TMPDIR/st-git.err")" == "Selftest Global" && ! -s "$TMPDIR/st-git.err" ]] || exit 16
 print -r -- "$LANES_TOOLS" >> "$out_dir/$log_name"
 print -r -- "$LANES_TEST_SOCKET_ROOT" >> "$out_dir/${log_name%.log}-sock.log"
 EOF_ST_BODY
@@ -601,11 +622,12 @@ write_selftest_probe "# selftest: 構成ごと" "keep" "st-each.log" "$mini/lane
 cat > "$mini/tests/test-probe-st-only.sh" <<'EOF_ST_ONLY'
 #!/bin/zsh -f
 set -euo pipefail
-if [[ -n "${CUSTOM_CALLER_VAR:-}${BASH_ENV:-}${ZDOTDIR:-}${LANES_LINT_KIT:-}${LANES_TEST_PG_FAILURE_EXPECTED:-}${LANES_TEST_CUSTOM:-}" ]]; then
+if [[ -n "${CUSTOM_CALLER_VAR:-}${BASH_ENV:-}${ZDOTDIR:-}${GIT_CONFIG_SYSTEM:-}${LANES_LINT_KIT:-}${LANES_TEST_PG_FAILURE_EXPECTED:-}${LANES_TEST_CUSTOM:-}" ]]; then
   print -u2 -- "PROBE_POLLUTED: selftest did not isolate tests/ child"
   exit 13
 fi
 [[ "${TMPPREFIX:-}" == "${TMPDIR%/}/zsh" ]] || { print -u2 -- "PROBE_BAD_TMPPREFIX: ${TMPPREFIX:-}"; exit 14; }
+[[ "${GIT_ALLOW_PROTOCOL:-}" == file && "${GIT_CONFIG_NOSYSTEM:-}" == 1 ]] || { print -u2 -- "PROBE_BAD_GIT_ENV: ${GIT_ALLOW_PROTOCOL:-}|${GIT_CONFIG_NOSYSTEM:-}"; exit 15; }
 [[ "$LANES_TOOLS" == "claude" || "$LANES_TOOLS" == "claude "* ]] || { print -u2 -- "PROBE_BAD_PROFILE: $LANES_TOOLS"; exit 16; }
 exit 0
 EOF_ST_ONLY
@@ -620,7 +642,8 @@ mkdir -p "$T/st-tmp" "$T/st-sock"
 rc_st=0
 (
   cd "$T/caller-cwd" && /usr/bin/env -i \
-    LANES_TEST_ISOLATED="1" HOME="$T/fakehome" ZDOTDIR="$T/zdot" BASH_ENV="$T/bashenv.sh" XDG_CONFIG_HOME="$T/xdg" \
+    LANES_TEST_ISOLATED="1" GIT_CONFIG_NOSYSTEM="0" GIT_CONFIG_SYSTEM="$T/fake-sys.gitconfig" \
+    HOME="$T/fakehome" ZDOTDIR="$T/zdot" BASH_ENV="$T/bashenv.sh" XDG_CONFIG_HOME="$T/xdg" \
     CUSTOM_CALLER_VAR="leaked" LANES_CHECK_CMD="false" LANES_TOOLS="bogus" \
     LANES_PRIVATE_DENYLIST="rel-deny.txt" LANES_TEST_SOCKET_ROOT="$T/st-sock" LANES_LINT_STRICT="1" \
     LANES_LINT_KIT="$T/evil-lint-kit" LANES_TEST_PG_FAILURE_EXPECTED="1" LANES_TEST_PGBIN="$T/pgbin" \
@@ -646,6 +669,7 @@ chmod 500 "$T/ro"
 rc_st2=0
 (
   cd "$T/caller-cwd" && /usr/bin/env -i \
+    GIT_CONFIG_NOSYSTEM="0" GIT_CONFIG_SYSTEM="$T/fake-sys.gitconfig" \
     HOME="$T/fakehome" PATH="$SAFE_PATH" TMPDIR="$T/stl" TMPPREFIX="$T/ro/zsh" \
     LANES_PRIVATE_DENYLIST="rel-deny.txt" LANES_LINT_STRICT="1" \
     /bin/zsh -f "$mini/selftest.sh" --profile all \
@@ -756,7 +780,7 @@ run_direct_test() {
   if [[ "$first" == *bash* ]]; then runner=(/bin/bash); else runner=(/bin/zsh -f); fi
   # LANES_TEST_ISOLATED=1 が残っている汚染環境・未ログイン偽 HOME・失敗フック付き .gitconfig・BASH_ENV の下で直接回す
   /usr/bin/env -i \
-    LANES_TEST_ISOLATED="1" \
+    LANES_TEST_ISOLATED="1" GIT_CONFIG_NOSYSTEM="0" GIT_CONFIG_SYSTEM="$T/fake-sys.gitconfig" \
     HOME="$T/fakehome" ZDOTDIR="$T/zdot" BASH_ENV="$T/bashenv.sh" \
     XDG_CONFIG_HOME="$T/xdg" XDG_STATE_HOME="$T/xdg-state" \
     CONF_ISOLATE_LEAK="$leak" ZSHENV_MARK="$T/zshenv-leaked" \

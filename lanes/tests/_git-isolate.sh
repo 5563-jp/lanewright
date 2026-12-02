@@ -3,7 +3,7 @@
 #   1. 外から入った git の環境変数（GIT_DIR など）で、テストの一時リポ作成が本物のリポへ届き、
 #      キットの共有 .git/config に core.worktree が書かれ、作業枝に作者 Test User の空 commit ができた事故があった。
 #   2. テストを直接回したとき（zsh -f lanes/tests/test-*.sh など）、利用者の設定ファイル（~/.config/lanewright/lanes.conf）や
-#      呼び出し元の環境変数・子のシェルの起動設定（BASH_ENV・~/.zshenv）・本物の HOME の設定（.gitconfig・.gemini）を読んで赤になり、
+#      呼び出し元の環境変数・子のシェルの起動設定（BASH_ENV・~/.zshenv）・本物の HOME の設定（.gitconfig・.gemini）・git のシステム設定を読んで赤になり、
 #      未設定を試す場面で利用者の確認コマンドが実際に走った事故があった（Issue #25）。
 #      「外すもの」を並べるやり方では別経路の漏れが尽きないため、直接実行時も selftest.sh と同じ共通関数（lanes_test_exec_isolated）で
 #      空の環境（env -i）から決めた変数と一時 HOME だけを渡してテスト自身を起動し直す形にする。
@@ -17,7 +17,8 @@
 #       （selftest.sh が渡した構成ごとの LANES_TOOLS や一時 LANES_CONF、親テストが渡した変数を消さない）。
 #     → lanes_test_git_isolate [<base_dir>]:
 #       リポの場所・設定を差し替える git の環境変数を一時ファイル無しで外し、GIT_CEILING_DIRECTORIES（git がリポを探して上へ上がらない境目）を
-#       一時領域（<base_dir> か $LANES_SCRATCH か $TMPDIR）に置き、GIT_ALLOW_PROTOCOL=file（ローカルのパスどうしだけ）を設定する。
+#       一時領域（<base_dir> か $LANES_SCRATCH か $TMPDIR）に置き、GIT_ALLOW_PROTOCOL=file（ローカルのパスどうしだけ）と
+#       GIT_CONFIG_NOSYSTEM=1（git のシステム設定を読まない）を設定する。
 #   一時リポを作った直後: lanes_test_assert_repo <一時リポ>
 #     → git から見たリポの最上位がそのディレクトリでなければ、即失敗（exit 1）
 
@@ -46,7 +47,8 @@ lanes_test_git_unset() {
 lanes_test_git_isolate() {
   lanes_test_git_unset
   GIT_ALLOW_PROTOCOL="file"
-  export GIT_ALLOW_PROTOCOL
+  GIT_CONFIG_NOSYSTEM="1"
+  export GIT_ALLOW_PROTOCOL GIT_CONFIG_NOSYSTEM
   _lt_base="${1:-${LANES_SCRATCH:-${TMPDIR:-}}}"
   if [ -z "$_lt_base" ] || [ ! -d "$_lt_base" ]; then
     echo "FAIL: git を閉じ込める境目（LANES_SCRATCH か TMPDIR の既存ディレクトリ）が無い" >&2
@@ -123,6 +125,7 @@ lanes_test_exec_isolated() (
     GEMINI_BIN="$_lt_stubs/agy" \
     PYTHONDONTWRITEBYTECODE=1 \
     GIT_ALLOW_PROTOCOL=file \
+    GIT_CONFIG_NOSYSTEM=1 \
     "$@" < /dev/null
 )
 
