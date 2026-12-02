@@ -291,6 +291,7 @@ expect_unreadable() {   # <selftest.sh> <説明> [環境変数...]: exit 2・理
 # 外側のリポの下のフォルダに置いたキット（キットに .git は無い）は、外側のリポが読めれば、それを比べて進む（止めない対照）
 outer="$T/outer"
 git init -q -b main "$outer"; lanes_test_assert_repo "$outer"
+mkdir -p "$outer/vendor"   # rsync は行き先の最後のフォルダしか作らないことがある
 rsync -a --exclude .git "$copy/" "$outer/vendor/kit/"
 st_home "$T/fh" "$outer/vendor/kit/selftest.sh" tests/test-zz-ran.sh
 (( ST_RC == 0 )) && [[ "$OUT" == *"キットのリポ: 変化なし"* && -e "$T/ran.log" ]] \
