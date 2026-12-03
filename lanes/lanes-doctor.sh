@@ -66,7 +66,7 @@ done
 if [[ -n "$detach_py" ]]; then
   ok "detach-run.sh の python3: $detach_py"
 else
-  note "detach-run.sh が切り離しに使う python3 が、決まった場所（/Library/Developer/CommandLineTools/usr/bin/python3・/usr/bin/python3）に無い。detach-run.sh（--tmux も）は exit 2 で起動しない（ランチャを直に起動するなら要らない。Mac は xcode-select --install）"
+  note "detach-run.sh が切り離しに使う python3 が、決まった場所（/Library/Developer/CommandLineTools/usr/bin/python3・/usr/bin/python3）に無い。detach-run.sh（--tmux も）は exit 2 で起動しない（ランチャを直に起動するなら要らない。Mac は xcode-select --install、Linux は OS の python3 を入れる）"
 fi
 
 # ---- 設定と構成 ----
