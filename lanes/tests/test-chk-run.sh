@@ -636,6 +636,18 @@ for t in packages/pkg-a/dist/tracked.js packages/pkg-a/dist/unignored.js package
   esac
 done
 
+# 5b) 先頭の段が * の定義（*/dist）を足しても、logs/ の中（logs/dist/x。git は 5d から logs/ を無視。ランチャの記録の台帳に無い名前）は
+#     入力のまま。触らなければ記録し、確認コマンドが書き換えたら入力の変化として記録しない
+star_conf="$real_root/star.conf"
+printf 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist packages/*/node_modules/.vite */dist"\n' > "$star_conf"
+mkdir -p logs/dist && echo v0 > logs/dist/x
+o=$(LANES_CONF="$star_conf" run --force 2>&1)
+has "*/dist を足しても、logs/dist/x を触らなければ記録する" "$o" '^recorded=.*full'
+o=$(LANES_CONF="$star_conf" GEN5F_TOUCH=logs/dist/x run --force 2>&1)
+hasnt "*/dist を足しても、logs/dist/x が変わったら記録しない" "$o" '^recorded='
+has "*/dist を足しても、logs/dist/x の変化を入力の変化として検出する" "$o" '検証中に入力が変化したため記録しない'
+rm -rf logs/dist "$star_conf"
+
 # 6) 不正な設定値（**・部分一致・* のみ・絶対パス・..・.git・logs・配列）は exit 2 で止まる
 bad_conf="$real_root/bad-gen.conf"
 for bad_line in \

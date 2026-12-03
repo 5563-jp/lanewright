@@ -242,9 +242,23 @@ grep -q -- '--merged-commit <40桁SHA> で渡す' "$T/out" || fail '未マージ
 ok '--merged-commit 無しの rebase マージは今までどおり exit 5 で、QA も後片付けもしない'
 rc=0; run_after --label ev-mid --merged-commit "$(git -C "$repo" rev-parse develop~1)" || rc=$?
 [[ "$rc" == 5 && -d "$wt" && ! -e "$LANES_SCRATCH_ROOT/repo/ev-mid-checkout" && ! -f "$TEST_RECEIPT" ]] || fail "積み直し途中の commit で進んだ（rc=$rc）"
+# 止まった理由と片付け方は cleanup-after-merge.sh と同じ文言（手で片付ける形の案内。本物の git では git の版の案内は出さない）
+grep -q '手で片付ける' "$T/out" && ! grep -q '2.38 以上が要る' "$T/out" || fail '取り込みを確かめられないときに手で片付ける形を案内しない'
 rc=0; run_after --label ev-bad --merged-commit "${FAKE_MERGE_A[1,39]}" || rc=$?
 [[ "$rc" == 2 && -d "$wt" ]] || fail "40 桁でない --merged-commit で exit 2 にならない（rc=$rc）"
 ok '取り込みを確かめられない --merged-commit は exit 5、形の誤りは exit 2 で、どちらも何もしない'
+# git 2.38 より前（git merge-tree --write-tree が無い）のまね: 正しい --merged-commit でも照合できないので、QA へ進まず exit 5 で、
+# git 2.38 以上が要ると出す。ほかの git の呼び出しは本物へ渡す
+real_git="$(command -v git)"
+oldgit_bin="$T/oldgit-bin"; mkdir -p "$oldgit_bin"
+{ print -r -- '#!/bin/sh'
+  print -r -- 'for a in "$@"; do [ "$a" = --write-tree ] && { echo "error: unknown option write-tree" >&2; exit 129; }; done'
+  print -r -- "exec '$real_git' \"\$@\""
+} > "$oldgit_bin/git"; chmod +x "$oldgit_bin/git"
+rc=0; PATH="$oldgit_bin:$PATH" run_after --label ev-oldgit --merged-commit "$FAKE_MERGE_A" || rc=$?
+[[ "$rc" == 5 && -d "$wt" && ! -e "$LANES_SCRATCH_ROOT/repo/ev-oldgit-checkout" && ! -f "$TEST_RECEIPT" ]] || fail "古い git で QA へ進んだ（rc=$rc）"
+grep -q 'git 2.38 以上が要る' "$T/out" && ! grep -q '手で片付ける' "$T/out" || fail '古い git のときに git 2.38 以上が要ると出さない'
+ok '古い git（merge-tree --write-tree なし）は、正しい --merged-commit でも QA へ進まず exit 5 で、git 2.38 以上が要ると出す'
 run_after --label ev-rebase --merged-commit "$FAKE_MERGE_A" || fail '--merged-commit 付きの rebase マージで QA へ進めない'
 [[ ! -d "$wt" ]] || fail 'rebase マージの feature を後片付けしない'
 ! git -C "$repo" show-ref -q --verify refs/heads/feature-a || fail 'rebase マージの feature のローカル枝が残った'

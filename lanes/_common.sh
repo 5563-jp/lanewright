@@ -32,7 +32,8 @@ lanes_restore_caller_auth_env() {
 # 外す前の環境に戻してコマンドを実行する（同じく子シェルの中で使う）
 lanes_with_caller_auth_env() { lanes_restore_caller_auth_env; "$@"; }
 
-lanes_die() { print -u2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2; }
+# 値（パスや渡された引数）に含まれる \ を特殊文字として読まないよう、print -r で出す
+lanes_die() { print -ru2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2; }
 
 # ---- 生成物（確認コマンドの型の生成・ビルド・テストが作る出力）の定義 ----
 # chk-run.sh（成功の記録の指紋）と cleanup-after-merge.sh（マージ後の後片付け）が同じ定義を使う。直すのはここ 1 か所だけ。
@@ -66,7 +67,9 @@ if [[ "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" == *export* ]]; then
   if (( _lanes_gen_rc == 3 )); then
     _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS はスペース区切りの文字列で書く（配列は不可）"
   elif (( _lanes_gen_rc != 0 )); then
-    _lanes_gen_err="設定ファイルを読めない: $LANES_CONF"
+    # lanes.env が 1 回読めた設定ファイルを、ここで 2 回目に読んで失敗した（readonly の行など、2 回読むと失敗する書き方）。
+    # 環境変数を外せば読み直さないので直る
+    _lanes_gen_err="設定ファイルを読み直せない: $LANES_CONF（環境変数 LANES_GENERATED_EXTRA_DIRS の値を使わないよう、外して読み直したときに失敗した。readonly の行などは 2 回目の読み込みで失敗する。環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る）"
   fi
 elif [[ -n "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" ]]; then
   if [[ "${(t)LANES_GENERATED_EXTRA_DIRS}" != scalar* ]]; then
@@ -75,15 +78,17 @@ elif [[ -n "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" ]]; then
     _lanes_gen_extra="$LANES_GENERATED_EXTRA_DIRS"
   fi
 fi
-unset LANES_GENERATED_DIRS LANES_GENERATED_SUFFIXES LANES_GENERATED_FILES LANES_GENERATED_EXTRA_DIRS _lanes_gen_rc
+unset LANES_GENERATED_DIRS LANES_GENERATED_SUFFIXES LANES_GENERATED_FILES LANES_GENERATED_EXTRA_DIRS LANES_GENERATED_EXTRA _lanes_gen_rc
 typeset -ga LANES_GENERATED_DIRS=(dist build out .next .turbo coverage test-results playwright-report .cloudflare .vinext
   node_modules/.vitest-cache node_modules/.mf node_modules/.vite node_modules/.cache)
 typeset -ga LANES_GENERATED_SUFFIXES=(.tsbuildinfo)
 typeset -ga LANES_GENERATED_FILES=(next-env.d.ts)
+# 設定ファイルから読んで確かめた追加の定義（末尾の / を外した形・書いた順）。lanes-doctor.sh の表示用で、判定には使わない
+typeset -ga LANES_GENERATED_EXTRA=()
 # 設定ファイルの LANES_GENERATED_EXTRA_DIRS を確かめて LANES_GENERATED_DIRS に足す（足すのは 1 回だけ。2 回目からは何もしない）。
 # 受け付けるのは作業ツリー直下からの相対パスで、* は 1 段の名前全体だけ（packages/*/dist・apps/*/node_modules/.vite）。
 # ** ・部分一致（pkg-* ? [..] \）・絶対パス・空の段・. ・.. ・* だけの指定・先頭が .git か logs・制御文字は誤り。
-# 誤りなら何も足さずに ERROR を出して 2 を返す（呼び出し側が止まる）
+# 誤りなら何も足さずに ERROR を出して 2 を返す（呼び出し側が止まる）。読めた定義は LANES_GENERATED_EXTRA にも入れる
 lanes_generated_load() {
   setopt localoptions noglob
   local item p seg has_lit
@@ -123,10 +128,12 @@ lanes_generated_load() {
     done
     if [[ -z "$_lanes_gen_err" ]]; then
       for p in "${add[@]}"; do (( ${LANES_GENERATED_DIRS[(Ie)$p]} )) || LANES_GENERATED_DIRS+=("$p"); done
+      LANES_GENERATED_EXTRA=("${add[@]}")
       _lanes_gen_extra=""
     fi
   fi
-  [[ -z "$_lanes_gen_err" ]] || { print -u2 -- "ERROR: $_lanes_gen_err"; return 2; }
+  # 誤った値（a\b/dist など）の \ を特殊文字として読まないよう、print -r で出す
+  [[ -z "$_lanes_gen_err" ]] || { print -ru2 -- "ERROR: $_lanes_gen_err"; return 2; }
   return 0
 }
 # 定義を chk-run.sh（bash と Python）へ渡す形で出す。1 行目 = LANES_GENERATED_DIRS、2 行目 = LANES_GENERATED_SUFFIXES、
@@ -189,6 +196,22 @@ lanes_merged_into() {
     [[ "$t" == "$(git -C "$repo" rev-parse --verify -q "${m_commits[$i]}^{tree}" 2>/dev/null)" ]] || return 1
   done
   return 0
+}
+# <リポ> <M> <行頭>: --merged-commit を渡したのに lanes_merged_into で取り込みを確かめられなかったとき（exit 5 で止まるとき）の、
+# 止まった理由と片付け方を標準出力に出す（cleanup-after-merge.sh と after-develop-merge.sh が同じ文言を出す。判定は変えない）。
+# M は lanes_require_merged_commit で実在を確かめた後に渡す。git 2.38 より前は git merge-tree --write-tree が無く照合できないので、
+# M どうしの取り込みが通るかで先に見分け、別の文言にする。通るときに照合できない形（作業枝に merge commit がある rebase マージ・
+# 作業枝の commit が 101 個以上・差分が打ち消し合って 0 になる枝）は、間違った M を渡したときと見分けが付かないので、形を並べて案内する
+lanes_merged_evidence_hint() {
+  local repo="$1" mc="$2" pre="${3:-}"
+  if ! git -C "$repo" merge-tree --write-tree --no-messages "$mc" "$mc" >/dev/null 2>&1; then
+    print -r -- "${pre}この git では git merge-tree --write-tree が動かないので、--merged-commit ${mc[1,12]} での取り込みを確かめられない（squash・rebase マージの照合には git 2.38 以上が要る。git --version で確かめる）"
+    print -r -- "${pre}git を 2.38 以上に上げてから、もう一度実行する"
+    return 0
+  fi
+  print -r -- "${pre}--merged-commit ${mc[1,12]} で取り込みを確認できない（統合先に無いか、取り込んだ木が一致しない）"
+  print -r -- "${pre}マージ結果の commit（rebase マージなら積み直された最後の commit）を渡したか確かめる。次の形はこの照合では確かめられないので、"
+  print -r -- "${pre}作業枝の中身が統合先に入っていることを確かめてから手で片付ける（lanes/README.md 9 章）: rebase マージで作業枝に merge commit がある・作業枝の commit が 101 個以上・差分が打ち消し合って 0 になる枝"
 }
 
 # ---- Claude のレビュー・QA の読み取り専用の担保（外から上書きできない部分）----

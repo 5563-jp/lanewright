@@ -6,7 +6,8 @@
 #   1. HEAD が origin/<統合先>（設定キー LANES_BASE_BRANCH。既定 develop）に含まれている（＝マージ済み）ことを確認。未マージなら何もしない。
 #      squash / rebase マージでは祖先にならないため既定は「未マージ」扱い（安全側）だが、--merged-commit <40桁SHA> でマージ結果の commit
 #      （rebase マージなら積み直された最後の commit）を渡したときは、その commit が origin/<統合先> の祖先であり、取り込み前の親に
-#      作業枝の先頭を取り込んだ木と一致する（git merge-tree --write-tree）ことを確かめて進む
+#      作業枝の先頭を取り込んだ木と一致する（git merge-tree --write-tree。git 2.38 以上）ことを確かめて進む。確かめられなければ
+#      止まった理由と片付け方（git が古い・この照合で確かめられない形は手で片付ける）を出して止まる
 #   2. tracked の未 commit 変更（staged 含む）があれば patch を退避先に保存して停止。残骸パターン外の未追跡（git add 忘れ）があっても停止。勝手に捨てない
 #   3. 残骸（run-*.sh / prompts/ / logs/ / *.log / review 出力 等。ignore 済みも含む）を $LANES_ARCHIVE_ROOT/<repo>/<日付>-<枝>/ へ退避
 #      ignore 済みの生成物（確認コマンドのビルドが残した dist/ .cloudflare/ next-env.d.ts や、LANES_CONF の LANES_GENERATED_EXTRA_DIRS で
@@ -292,7 +293,8 @@ print -- "archive  : $dest"
 # linked worktree で未マージなら、退避もせずここで終わり（_runs にコピーを積まない）
 if (( ! is_main && ! merged )); then
   if [[ -n "$merged_commit" ]]; then
-    print -- "→ --merged-commit ${merged_commit[1,12]} で origin/$base への取り込みを確認できない（統合先に無いか、取り込んだ木が一致しない）。worktree も枝も消さない。退避もしない"
+    print -r -- "→ origin/$base への取り込みを確かめられない（理由と片付け方は下）。worktree も枝も消さない。退避もしない"
+    lanes_merged_evidence_hint "$main_repo" "$merged_commit" "   "
   else
     print -- "→ origin/$base に未マージ（squash / rebase マージなら --merged-commit <40桁SHA> を渡す）。worktree も枝も消さない。退避もしない"
   fi

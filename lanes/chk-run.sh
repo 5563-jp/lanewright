@@ -505,15 +505,25 @@ generated_suffixes = tuple(_generated_def[1].split()) if len(_generated_def) > 1
 generated_names = frozenset(_generated_def[2].split()) if len(_generated_def) > 2 else frozenset()
 if not generated_dir_parts:
     sys.exit(2)
+# * を含まない定義は「段を / でつないだもの + /」の前方一致でまとめて判定する（1 回の startswith で済み、大きなリポでも速い）。
+# 段はどれも空でない（既定は固定、追加分は _common.sh が空の段を断る）ので、段ごとの照合と同じ結果になる。
+# * を含む定義（設定ファイルで足したものだけ）は、段ごとに照合する
+generated_dir_prefixes = tuple("/".join(parts) + "/" for parts in generated_dir_parts if "*" not in parts)
+generated_dir_globs = tuple(parts for parts in generated_dir_parts if "*" in parts)
 
 def is_generated_dir(rel):
+    # logs/（ランチャの記録の置き場）と .git/ の中は、定義に当たっても生成物にしない（*/dist が logs/dist に当たらないように）
     if rel.startswith(("logs/", ".git/")):
+        return False
+    if rel.startswith(generated_dir_prefixes):
+        return True
+    if not generated_dir_globs:
         return False
     rel_parts = rel.split("/")
     return any(
         len(rel_parts) > len(parts)
         and all(r and (p == "*" or p == r) for p, r in zip(parts, rel_parts))
-        for parts in generated_dir_parts
+        for parts in generated_dir_globs
     )
 
 def is_generated(rel):

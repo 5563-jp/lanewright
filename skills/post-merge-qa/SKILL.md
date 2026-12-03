@@ -24,7 +24,7 @@ zsh <kit>/lanes/after-develop-merge.sh <feature-worktree> --apply
   ```zsh
   zsh <kit>/lanes/after-develop-merge.sh <feature-worktree> --apply --merged-commit <40桁SHA>
   ```
-  feature の中身がその commit に取り込まれたことを `cleanup-after-merge.sh` と同じ判定で確かめ、QA はその commit で回し、後片付けにも同じ値を渡す。取り込みを確かめられなければ何も消さずに `EXIT:5`。後片付けだけなら `--skip-qa` を足す（`cleanup-after-merge.sh <feature-worktree> --merged-commit <40桁SHA> --apply` と同じ）。通常のマージ（統合先の祖先になる）で渡しても動きは変わらないので、PR の `mergeCommit` を毎回渡してよい。
+  feature の中身がその commit に取り込まれたことを `cleanup-after-merge.sh` と同じ判定で確かめ、QA はその commit で回し、後片付けにも同じ値を渡す。取り込みを確かめられなければ何も消さずに `EXIT:5` で、止まった理由と片付け方を出す（照合には git 2.38 以上が要る。rebase マージで作業枝に merge commit がある・作業枝の commit が 101 個以上・差分が打ち消し合って 0 になる枝は照合できないので、`<kit>/lanes/README.md` 9 章の手順で手で片付ける）。後片付けだけなら `--skip-qa` を足す（`cleanup-after-merge.sh <feature-worktree> --merged-commit <40桁SHA> --apply` と同じ）。通常のマージ（統合先の祖先になる）では、実在する commit なら何を渡しても動きは変わらないので、PR の `mergeCommit`（統合先を取得すれば実在する commit）は毎回渡してよい（40 桁でない値や、実在する commit でない値（存在しない SHA・注釈付きタグなど）は、祖先でも使い方の誤りとして `EXIT:2`）。
 - **内部の動き**:
   1. 取り込み履歴（merge SHA：マージ結果を一意に識別する番号）と対応 PR を固定し、前回終了済みの QA worktree があれば先に cleanup（後片付け）へ流す。
   2. 専用 worktree（`$LANES_SCRATCH_ROOT/<repo>/<label>-checkout`）を作成し、本体 checkout の `.env*` を複製・照合して依存パッケージをロックファイルから入れ直す（`--no-deps` で省略可。準備に失敗した場合は `<feature-worktree>` を残して `EXIT:1` で止まる）。

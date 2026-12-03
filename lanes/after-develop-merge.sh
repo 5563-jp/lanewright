@@ -151,7 +151,8 @@ _die_not_merged() {
   print -u2 -- "  feature: $FEATURE_WT"
   print -u2 -- "  HEAD:    $FEATURE_HEAD"
   if [[ -n "$MERGED_COMMIT" ]]; then
-    print -u2 -- "  --merged-commit ${MERGED_COMMIT[1,12]} で取り込みを確認できない（統合先に無いか、取り込んだ木が一致しない）"
+    # 止まった理由と片付け方（cleanup-after-merge.sh と同じ文言。_common.sh の lanes_merged_evidence_hint）
+    lanes_merged_evidence_hint "$MAIN_CHECKOUT" "$MERGED_COMMIT" "  " >&2
   else
     print -u2 -- "  squash / rebase マージなら、マージ結果の commit を --merged-commit <40桁SHA> で渡す"
   fi

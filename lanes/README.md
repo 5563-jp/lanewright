@@ -86,6 +86,7 @@ zsh lanes/lanes-doctor.sh [--quiet] [<worktree>]
 ログインの見方: Claude は `claude auth status`、Codex は `codex login status`、Gemini（`agy`）はログイン確認のコマンドが無いので、ログイン情報の置き場所 `~/.gemini/antigravity-cli` の有無です。
 Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS の端末サンドボックス（`/usr/bin/sandbox-exec`）があって実際に有効にできるかも見ます。ほかに python3 / git / zsh（必須）と gh（任意。無ければ注意だけ）も見ます。
 `detach-run.sh`（12 章）が切り離しに使う `python3` も、`detach-run.sh` と同じ 2 つの決まった場所を同じ順で見て、ある場所を出します（動かしはしません）。どちらにも無ければ「`detach-run.sh` は起動できない」と注意だけ出します（ランチャを直に起動するなら要らないので、失敗にはしない）。
+設定ファイルに `LANES_GENERATED_EXTRA_DIRS`（7 章）があれば、`chk-run.sh` と同じ確かめで読み、足す定義を `ok` の行に出します。書き方が誤っていれば理由を付けて NG です（`chk-run.sh` と `cleanup-after-merge.sh` が止まる前に気づける）。設定が無ければ何も出しません。
 作業ツリーを渡すと、ランチャが記録を書く `logs/` が git に無視されているか（`.gitignore` か `.git/info/exclude`）も見ます。無視されていなければ注意だけ出します（失敗にはしない）。git の作業ツリーでない場所を渡すと NG です。
 各ランチャも冒頭で、自分が使う道具だけ同じ点検を通します。テスト用に点検を飛ばす抜け道は用意していません（テストはスタブの CLI で確かめます）。
 
@@ -333,7 +334,7 @@ zsh lanes/lanes-watch.sh --check
 - 生成物は確認コマンド自身が作り直すので、検証の前後の照合からは外し、使い回すときは今の出力が記録のときと同じであることを求めます。生成物として扱うのは、git が無視している次のものです。定義は `_common.sh` の `LANES_GENERATED_DIRS` / `LANES_GENERATED_SUFFIXES` / `LANES_GENERATED_FILES` の 1 か所で、`cleanup-after-merge.sh` も同じものを使います。
   - 作業ツリー直下の `dist/` `build/` `out/` `.next/` `.turbo/` `coverage/` `test-results/` `playwright-report/` `.cloudflare/` `.vinext/` の中
   - 作業ツリー直下の `node_modules/` の中の、道具が自分のキャッシュを書くフォルダ `node_modules/.vitest-cache/` `node_modules/.mf/` `node_modules/.vite/` `node_modules/.cache/` の中（`node_modules/` のほかの中身、たとえばパッケージの中身・`package.json`・`.package-lock.json` は入力のまま）
-  - キットの設定ファイル（`LANES_CONF`）の `LANES_GENERATED_EXTRA_DIRS` で足したパッケージ配下のフォルダ（例 `packages/*/dist`・`apps/*/node_modules/.vite`）の中。作業ツリー直下からの相対パスをスペースか改行で区切って並べ、`*` は空でない 1 段の名前だけに使える（`**`・`pkg-*` などの部分一致・絶対パス・`.` / `..`・`.git` / `logs`・`*` だけの指定・配列は設定の誤りとして、`chk-run.sh`（`--query` も）と `cleanup-after-merge.sh` が exit 2 で止まる。生成物の定義を使わないランチャ・`lanes-status.sh` などは止まらない）
+  - キットの設定ファイル（`LANES_CONF`）の `LANES_GENERATED_EXTRA_DIRS` で足したパッケージ配下のフォルダ（例 `packages/*/dist`・`apps/*/node_modules/.vite`）の中。作業ツリー直下からの相対パスをスペースか改行で区切って並べ、`*` は空でない 1 段の名前だけに使える（`**`・`pkg-*` などの部分一致・絶対パス・`.` / `..`・`.git` / `logs`・`*` だけの指定・配列は設定の誤りとして、`chk-run.sh`（`--query` も）と `cleanup-after-merge.sh` が exit 2 で止まる。`lanes-doctor.sh` も NG として理由を出すので、入口（`run-impl.sh` / `run-review.sh`）の起動前点検でも止まる（今回の `.done` に残る）。直接呼んだランチャ・`lanes-status.sh` などは止まらない）
   - 作業ツリー直下の `next-env.d.ts`（名前そのものの一致。下の階層の `apps/web/next-env.d.ts` などは入力のまま）
   - どの深さでも `*.tsbuildinfo`
 - `LANES_GENERATED_EXTRA_DIRS` はレーンの外で人が決める設定ファイル（`LANES_CONF`）からだけ読みます。作業ツリーの中のファイルや同じ名前の環境変数からは読まず、子プロセスにも渡しません（レーンの中から指紋の対象外を広げさせないため）。足した値は `chk-run.sh` の入力の指紋に入るので、設定を変えたら前の記録は使い回しません。
@@ -370,7 +371,7 @@ zsh lanes/lanes-watch.sh --check
 - 本番へのリリースは人の判断で行い、auto-merge しません。
 
 ### `cleanup-after-merge.sh <worktree> [--apply] [--merged-commit <40桁SHA>]`
-1. HEAD が `origin/$LANES_BASE_BRANCH` に含まれる（マージ済み）ことを確かめる。含まれなければ何もしない（`EXIT:5`）。**引数なしでは squash / rebase でマージした枝は祖先にならないので「未マージ」扱い**（安全側）。squash / rebase マージの後片付けでは `--merged-commit <40桁SHA>` でマージ結果の commit（GitHub の PR なら `gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid`。rebase マージでは積み直された最後の commit）を渡します。渡された commit が `origin/$LANES_BASE_BRANCH` の祖先であり、取り込み前の親に作業枝の先頭を取り込んだ木と一致する（`git merge-tree --write-tree` で照合。複数 commit の rebase マージでは積み直し前の親から各段の木も照合）ときだけ先へ進み、満たさなければ何も消さず退避もせず `EXIT:5` で止まります（40 桁の 16 進でない値や実在する commit でない値は使い方の誤りとして `EXIT:2`）。HEAD が祖先なら（通常のマージ・fast-forward）、`--merged-commit` に何を渡しても今までどおりマージ済みです（競合を手で解いたマージ commit を渡しても止まりません）。判定は `_common.sh` の `lanes_merged_into` の 1 か所で、`after-develop-merge.sh` も同じものを使います
+1. HEAD が `origin/$LANES_BASE_BRANCH` に含まれる（マージ済み）ことを確かめる。含まれなければ何もしない（`EXIT:5`）。**引数なしでは squash / rebase でマージした枝は祖先にならないので「未マージ」扱い**（安全側）。squash / rebase マージの後片付けでは `--merged-commit <40桁SHA>` でマージ結果の commit（GitHub の PR なら `gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid`。rebase マージでは積み直された最後の commit）を渡します。渡された commit が `origin/$LANES_BASE_BRANCH` の祖先であり、取り込み前の親に作業枝の先頭を取り込んだ木と一致する（`git merge-tree --write-tree` で照合。複数 commit の rebase マージでは積み直し前の親から各段の木も照合）ときだけ先へ進み、満たさなければ何も消さず退避もせず `EXIT:5` で止まり、止まった理由と片付け方を出します（下の「`--merged-commit` で照合できないとき」）。40 桁の 16 進でない値や実在する commit でない値（存在しない SHA・注釈付きタグ・tree・blob）は、HEAD が祖先でも使い方の誤りとして `EXIT:2` です。HEAD が祖先なら（通常のマージ・fast-forward）、実在する commit なら何を渡しても今までどおりマージ済みです（競合を手で解いたマージ commit を渡しても止まりません）。判定は `_common.sh` の `lanes_merged_into` の 1 か所で、`after-develop-merge.sh` も同じものを使います
 2. 追跡ファイルの未 commit 変更（staged を含む）があれば `uncommitted.patch` を退避先に保存して停止（`EXIT:4`）
 3. 残骸（`run-*.sh` / `prompts/` / `logs/` / `*.log` / レビュー出力など。ignore 済みも含む）を `$LANES_ARCHIVE_ROOT/<repo>/<日付>-<枝>/` へ退避（消さない・GitHub にも上げない）。
    ignore 済みの生成物（確認コマンドのビルドが残した、作業ツリー直下の `dist/` `build/` `out/` `.cloudflare/` の中、`next-env.d.ts`、`LANES_CONF` の `LANES_GENERATED_EXTRA_DIRS` で足した `packages/*/dist` など）も、残骸と同じく退避してから続けます（ビルドの出力が千件を超えても止まりません）。生成物の定義は `chk-run.sh` と同じ（`_common.sh` の `LANES_GENERATED_DIRS` / `LANES_GENERATED_SUFFIXES` / `LANES_GENERATED_FILES`。7 章）。依存とキャッシュ（下の表の「削除してよいもの」。`.vinext/` と、直下およびパッケージ配下の `node_modules/.vite/` などの `node_modules/` の中の道具のキャッシュもここ）は退避せず worktree ごと消します
@@ -384,10 +385,18 @@ zsh lanes/lanes-watch.sh --check
 | 終了コード | 条件 |
 |---|---|
 | 4 | 追跡ファイルの未 commit 変更、または退避対象（残骸と、ignore 済みの生成物 `dist/` `build/` `out/` `.cloudflare/` `next-env.d.ts` および `LANES_GENERATED_EXTRA_DIRS` の追加分など）・削除してよいもの（依存とキャッシュ: `node_modules/` `.next/` `.vinext/` `.turbo/` `.cache/` `coverage/` `test-results/` `playwright-report/` `*.tsbuildinfo`）・`.env*` 以外の未追跡・除外ファイル（手書きのメモなど）がある。git が無視していない `dist/` `.cloudflare/` などの未追跡ファイル、`LANES_GENERATED_EXTRA_DIRS` に足していないパッケージ配下の `dist/` `.cloudflare/`、下の階層の `next-env.d.ts`（例 `apps/web/dist/`・`apps/web/next-env.d.ts`）もここで止まる |
-| 5 | 未マージ（`--merged-commit` を渡したときは、その commit が `origin/$LANES_BASE_BRANCH` の祖先でないか、作業枝を取り込んだ木と一致しないときもここ） |
+| 5 | 未マージ（`--merged-commit` を渡したときは、その commit が `origin/$LANES_BASE_BRANCH` の祖先でないか、作業枝を取り込んだ木と一致しないとき、git が 2.38 より古いとき、照合できない形のときもここ。上の「`--merged-commit` で照合できないとき」） |
 | 6 | linked worktree の `.env*` が本体 checkout と一致しない（worktree を消すと一緒に消えるため。一致していれば worktree ごと消えてよい） |
 | 7 | 実行中・同一性不明のレーンがある（生存情報は `$LANES_SCRATCH_ROOT/.cleanup-guards/` に保全）、一時 PostgreSQL を照合・停止できない、枝の先端が確認後に変わった |
 | 8 | worktree が既に無く（`gh pr merge --delete-branch` が消した等）、残った scratch の現世代が止まっていると証明できないので消さずに保全した。ほかの後片付けは完了。手で消す手順（RUNNING / STALLED でないことの確認 → `postmaster.pid` があれば `pg_ctl -D <フォルダ> stop -m fast` → `rm -rf`）を出す |
+
+`--merged-commit` で照合できないとき（`EXIT:5`。何も消さない）:
+- squash / rebase マージの照合（`git merge-tree --write-tree`）には **git 2.38 以上**が要ります。それより古い git では「git 2.38 以上が要る」と出して止まります（`git --version` で確かめ、git を上げてから実行し直す）。通常のマージ・fast-forward（HEAD が祖先）は照合を使わないので、古い git でも今までどおり片付きます。
+- 次の形は、渡した commit が正しくてもこの照合では確かめられず止まります（間違った commit を渡したときと見分けが付かないので、止まったときに形を並べて案内します）:
+  - rebase マージで、作業枝に merge commit が入っている（GitHub の rebase マージは merge commit を積み直さない）
+  - rebase マージで、作業枝の commit が 101 個以上
+  - 作業枝の差分が打ち消し合って 0 になる（足して消したなど。マージ結果の commit が中身を変えない）
+- これらは手で片付けます: 1. 作業枝の変更が統合先に入っていることを PR の画面や `git log` / `git diff` で確かめる 2. 残したい記録（`logs/` など）を手で退避する 3. `git worktree remove <worktree>` → `git branch -D <枝>` → `git push origin --delete <枝>` 4. そのレーンの scratch（`$LANES_SCRATCH_ROOT/<repo>/<label>/`）を、レーンが止まっていることを確かめてから消す。
 
 - 一時 PostgreSQL はデータ領域・開始時刻・UID・実行主体・`cwd` がすべて一致したときだけ `pg_ctl stop` で止めます（直接 `kill` はしない）。
 - 枝の削除は確認した先端 SHA と一致するときだけ（ローカルは `git update-ref -d`、リモートは `git push --force-with-lease` による削除）。
@@ -544,7 +553,7 @@ tmux（端末を裏で保持して、あとからつなぎ直せる道具）の�
 | `CLAUDE_MODEL` `CODEX_MODEL` `GEMINI_MODEL` | 空 | 空なら `--model` を付けず CLI の既定モデル |
 | `CLAUDE_EFFORT` `CODEX_EFFORT` `GEMINI_EFFORT` | `xhigh` / `xhigh` / `high` | effort（考える深さ。空なら付けない。上限はモデルごとに違う）。そのレーンで渡す設定のモデルと effort は `logs/<label>.pid`（`model=` / `effort=`）と証跡に残る。起動ごとに変える書き方は `docs/config.md` |
 | `LANES_CHECK_CMD` | 空 | `chk-run.sh` の確認コマンド（`.lanes/check.sh` が優先。どちらも無ければ `chk-run.sh` は exit 2） |
-| `LANES_GENERATED_EXTRA_DIRS` | 空 | `chk-run.sh`・cleanup が生成物として扱うパッケージ配下のフォルダ（例 `packages/*/dist`。7 章）。**このキーだけは設定ファイルからしか読まない**（環境変数は勝たず、子にも渡さない）。誤りがあれば `chk-run.sh`・cleanup だけが exit 2 で止まる（`docs/config.md`） |
+| `LANES_GENERATED_EXTRA_DIRS` | 空 | `chk-run.sh`・cleanup が生成物として扱うパッケージ配下のフォルダ（例 `packages/*/dist`。7 章）。**このキーだけは設定ファイルからしか読まない**（環境変数は勝たず、子にも渡さない）。誤りがあれば `chk-run.sh`・cleanup が exit 2 で止まり、`lanes-doctor.sh`（入口の起動前点検も）が NG にする（`docs/config.md`） |
 | `LANES_SCREEN_QA_MAP` | 空 | 画面 QA の対応表（`--url` / `--viewpoints` が優先） |
 | `LANES_VERCEL_PROJECT` `LANES_VERCEL_SCOPE` | 空 | 自動再デプロイ（`LANES_VERCEL_PROJECT` が空なら無効。`LANES_VERCEL_SCOPE` が空なら `--scope` を付けない） |
 | `LANES_DOWNLOADS_SCAN` | `0` | 1 のときだけ cleanup が `~/Downloads` の置き忘れを警告（消さない） |

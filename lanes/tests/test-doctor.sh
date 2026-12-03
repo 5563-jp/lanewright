@@ -170,4 +170,29 @@ pass "git の作業ツリーでないフォルダは exit 2"
 LANES_TOOLS="claude" doctor 2 "$wt" "$wt"
 pass "作業ツリーを 2 つ渡すと exit 2"
 
+# ---- 7. 生成物の追加（LANES_GENERATED_EXTRA_DIRS）の書き方（chk-run.sh・cleanup-after-merge.sh と同じ確かめ）----
+# 無し: 設定ファイルが無い・設定ファイルにこのキーが無い・環境変数だけ（環境変数は使わない）では、何も出さない
+LANES_TOOLS="claude" doctor 0
+[[ "$OUT" != *"LANES_GENERATED_EXTRA_DIRS"* ]] || fail "設定ファイルが無いのに生成物の追加の行を出した"
+print -r -- 'LANES_TOOLS="${LANES_TOOLS:-claude}"' > "$T/gen-none.conf"
+LANES_CONF="$T/gen-none.conf" LANES_GENERATED_EXTRA_DIRS="apps/*/dist" doctor 0
+[[ "$OUT" != *"LANES_GENERATED_EXTRA_DIRS"* ]] || fail "設定ファイルに無いのに（環境変数だけで）生成物の追加の行を出した"
+pass "生成物の追加の設定が無ければ何も出さない（環境変数だけでも出さない）"
+# 正しい: 読み取った定義（末尾の / を外した形・書いた順）を ok の行に出す
+print -r -- 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist/ apps/*/node_modules/.vite"' > "$T/gen-ok.conf"
+LANES_CONF="$T/gen-ok.conf" LANES_TOOLS="claude" doctor 0
+[[ "$OUT" == *"ok   生成物の追加（LANES_GENERATED_EXTRA_DIRS）: packages/*/dist apps/*/node_modules/.vite"* && "$(ng_count)" == 0 ]] \
+  || fail "正しい生成物の追加の設定を ok の行に出さない"
+pass "正しい生成物の追加の設定は、読み取った定義を ok の行に出す"
+# 誤った: 理由（値はそのまま。\ を崩さない）を付けて NG・exit 2（--quiet でも出す）
+print -r -- "LANES_GENERATED_EXTRA_DIRS='a\\b/dist'" > "$T/gen-bad.conf"
+LANES_CONF="$T/gen-bad.conf" LANES_TOOLS="claude" doctor 2 --quiet
+[[ "$OUT" == *"NG   生成物の追加（LANES_GENERATED_EXTRA_DIRS）の誤り: "*"'a\\b/dist'"*"部分一致は使えない"* && "$(ng_count)" == 1 ]] \
+  || fail "誤った生成物の追加の設定を、理由付きの NG にしない"
+print -r -- 'LANES_GENERATED_EXTRA_DIRS="packages/**/dist"' > "$T/gen-bad.conf"
+LANES_CONF="$T/gen-bad.conf" LANES_TOOLS="claude" doctor 2
+[[ "$OUT" == *"NG   生成物の追加（LANES_GENERATED_EXTRA_DIRS）の誤り: "*"packages/**/dist"* && "$OUT" == *"結果: 足りないもの 1 件"* ]] \
+  || fail "** の生成物の追加の設定を NG にしない"
+pass "誤った生成物の追加の設定は、理由付きの NG で exit 2"
+
 print -r -- "PASS: $count 件 / EXIT:0"

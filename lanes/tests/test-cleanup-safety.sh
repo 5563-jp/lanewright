@@ -457,6 +457,22 @@ print 'LANES_GENERATED_EXTRA_DIRS="packages/**/dist"' > "$bad_conf"
 rc=0; LANES_CONF="$bad_conf" cleanup || rc=$?
 [[ "$rc" == 2 && -d "$wt" ]] || fail "不正な LANES_GENERATED_EXTRA_DIRS で exit 2 にならない（rc=$rc）"
 ok '不正な LANES_GENERATED_EXTRA_DIRS（** など）は後片付けを始めず exit 2'
+# 誤った値の \ を特殊文字として読まず、そのまま表示する（a\b/dist の \b が後退の文字に崩れない）
+print -r -- "LANES_GENERATED_EXTRA_DIRS='a\\b/dist'" > "$bad_conf"
+rc=0; LANES_CONF="$bad_conf" cleanup || rc=$?
+[[ "$rc" == 2 && -d "$wt" ]] && grep -qF "'a\\b/dist'" "$T/out" || fail "誤った値の \\ を崩して表示した（rc=$rc）"
+ok '誤った LANES_GENERATED_EXTRA_DIRS の値（\ を含む）を崩さずに表示して exit 2'
+# 環境変数を export したまま readonly の行がある設定を読むと、環境変数の値を捨てるための読み直しが失敗して止まる（exit 2）。
+# 環境変数を外せば直ると案内し、外せば同じ設定で止まらない
+ro_conf="$T/ro-gen.conf"
+print -r -- 'readonly LANES_TEST_RO_KEY=1' > "$ro_conf"
+print -r -- 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist/ packages/*/node_modules/.vite"' >> "$ro_conf"
+rc=0; LANES_CONF="$ro_conf" LANES_GENERATED_EXTRA_DIRS="apps/*/dist" cleanup || rc=$?
+[[ "$rc" == 2 && -d "$wt" ]] && grep -q '環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る' "$T/out" \
+  || fail "読み直しの失敗で、環境変数を外すと直ると案内しない（rc=$rc）"
+rc=0; LANES_CONF="$ro_conf" zsh "$T/lanes/cleanup-after-merge.sh" "$wt" > "$T/out" 2>&1 || rc=$?
+[[ "$rc" == 0 && -d "$wt" ]] || fail "環境変数が無いのに readonly の行のある設定で止まった（rc=$rc）"
+ok '環境変数を export したままの読み直しの失敗は exit 2 で、環境変数を外すと直ると出す（外せば止まらない）'
 
 # 2 段深いパス（* は 1 段のみ）や git が無視していないファイルがあれば exit 4 で止まる
 mkdir -p "$wt/packages/a/b/dist"; print deep > "$wt/packages/a/b/dist/x.js"
@@ -576,7 +592,22 @@ tampered_sha="$(git -C "$repo" rev-parse HEAD)"
 git -C "$repo" push -q origin develop
 rc=0; zsh "$T/lanes/cleanup-after-merge.sh" "$wt" --merged-commit "$tampered_sha" --apply > "$T/out" 2>&1 || rc=$?
 [[ "$rc" == 5 && -d "$wt" && -d "$d" ]] || fail "木が違う commit で exit 5 にならない（rc=$rc）"
+# 照合が止まったときは、この照合で確かめられない形（手で片付ける形）を案内する。本物の git では「git 2.38 以上が要る」は出さない
+grep -q '手で片付ける' "$T/out" && ! grep -q '2.38 以上が要る' "$T/out" || fail '照合できないときに手で片付ける形を案内しない'
 ok '証拠の不一致（統合先に無い commit・別の commit・空 commit・木が違う commit）はすべて exit 5 で保全'
+
+# git 2.38 より前（git merge-tree --write-tree が無い）のまね: 正しい --merged-commit でも照合できない。何も消さずに exit 5 で、
+# 別の文言（git 2.38 以上が要る）を出す。ほかの git の呼び出しは本物へ渡す
+real_git="$(command -v git)"
+oldgit_bin="$T/oldgit-bin"; mkdir -p "$oldgit_bin"
+{ print -r -- '#!/bin/sh'
+  print -r -- 'for a in "$@"; do [ "$a" = --write-tree ] && { echo "error: unknown option write-tree" >&2; exit 129; }; done'
+  print -r -- "exec '$real_git' \"\$@\""
+} > "$oldgit_bin/git"; chmod +x "$oldgit_bin/git"
+rc=0; PATH="$oldgit_bin:$PATH" zsh "$T/lanes/cleanup-after-merge.sh" "$wt" --merged-commit "$sq_merged_sha" --apply > "$T/out" 2>&1 || rc=$?
+[[ "$rc" == 5 && -d "$wt" && -d "$d" && -z "$(print -l "$LANES_ARCHIVE_ROOT"/**/sq.log(N))" ]] || fail "古い git で squash 枝を消した／exit 5 でない（rc=$rc）"
+grep -q 'git 2.38 以上が要る' "$T/out" && ! grep -q '手で片付ける' "$T/out" || fail '古い git のときに git 2.38 以上が要ると出さない'
+ok '古い git（merge-tree --write-tree なし）は、正しい --merged-commit でも何も消さずに exit 5 で、git 2.38 以上が要ると出す'
 
 # dry-run は exit 0 で何も消さない → --apply で退避・scratch・worktree・ローカル枝・リモート枝まで削除
 rc=0; zsh "$T/lanes/cleanup-after-merge.sh" "$wt" --merged-commit "$sq_merged_sha" > "$T/out" 2>&1 || rc=$?
@@ -643,7 +674,7 @@ git -C "$repo" show-ref -q --verify refs/heads/feat/rb && fail 'rebase 後にロ
 git --git-dir="$case_root/origin.git" show-ref -q --verify refs/heads/feat/rb && fail 'rebase 後にリモート枝が残った'
 ok '複数 commit の rebase マージも積み直された最後の commit で片付け、途中 commit は exit 5 で拒否'
 
-# 3) 通常のマージ（--no-ff マージコミット と fast-forward）は、--merged-commit に何を渡しても祖先として片付ける
+# 3) 通常のマージ（--no-ff マージコミット と fast-forward）は、--merged-commit に実在する commit なら何を渡しても祖先として片付ける
 #    （--merged-commit は祖先でない squash・rebase のときの証拠。競合を手で解いたマージ commit を渡しても止めない）
 for mode in no-ff ff; do
   new_squash_or_rebase_env "normal-$mode"
@@ -667,7 +698,7 @@ for mode in no-ff ff; do
   rc=0; zsh "$T/lanes/cleanup-after-merge.sh" "$wt" --merged-commit "$mc_pass" --apply > "$T/out" 2>&1 || rc=$?
   [[ "$rc" == 0 && ! -d "$wt" ]] || fail "通常マージ（$mode）を --merged-commit 付きで片付けない（rc=$rc）"
   git --git-dir="$case_root/origin.git" show-ref -q --verify "refs/heads/feat/$mode" && fail "通常マージ（$mode）のリモート枝が残った"
-  ok "通常のマージ（$mode）は --merged-commit に何を渡しても祖先として片付ける"
+  ok "通常のマージ（$mode）は --merged-commit に実在する commit なら何を渡しても祖先として片付ける"
 done
 
 print -- "PASS: $count 件"
