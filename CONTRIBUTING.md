@@ -19,10 +19,11 @@ lanewright への Issue・Pull Request（PR）を歓迎します。個人の OSS
 zsh -f tests/test-lint.sh                          # 構文と lint（LANES_LINT_STRICT=1 で、道具が無いときも赤にする）
 zsh -f lanes/tests/test-roles.sh                   # 1 本だけ回す
 zsh -f selftest.sh --test lanes/tests/test-roles.sh # 1 本を selftest の一時 HOME で回す
-zsh -f selftest.sh                                 # 全部（4 構成。約 50〜60 分）
+zsh -f selftest.sh                                 # 全部（4 構成で約 45〜55 分。機械の負荷で変わる）
 ```
 - PR の前に `selftest.sh` を一度全部通してください。キットのリポを書き換えていないかの前後比較も入っています（回している間はキットのファイルを編集しない）。
   キットのリポを git が読めない場所（所有者の違う共有の作業ツリーなど）では、比べられないのでテストを始めずに exit 2 で止まります。自分が持ち主の clone で回すか、git の共通設定の `safe.directory` で許してから回してください（システム設定の `safe.directory` は `selftest.sh` が読まないので効きません）。
+  リポの一部（索引 `.git/index`・キットの中のファイルなど）だけを読めないときも、テストを始めずに読めない種類と理由を出して exit 2 で止まります。持ち主と権限を直してから回してください。
 - テストの結果は、回す場所（普段のシェル・レーンの中・`chk-run.sh` の確認コマンドの中）や利用者の設定（`~/.config/lanewright/lanes.conf`・設定の環境変数）で変わらないはずです。
   `lanes/tests/test-*.sh` は冒頭で `lanes/tests/_git-isolate.sh` の `lanes_test_conf_isolate [--keep-tools] "$0" "$@"; shift` と `lanes_test_git_isolate` を呼び、直接実行でも `selftest.sh` や親のテストからの起動でも毎回、`selftest.sh` と同じ共通処理（空の環境 `env -i` からの組み立てと一時 `HOME`・`GIT_CONFIG_NOSYSTEM=1`）で自分自身を起動し直して、本物のリポ・git のシステム設定・設定ファイル・呼び出し元の環境変数・シェルの起動設定から切り離します（新しいテストを足すときも同じ）。
   レーンの中だけで回して済ませず、普段のシェルからも回してください（`python3` の入口が環境変数を書き換える Mac で、レーンの中だけ緑になった不具合がありました。`lanes/README.md` の 16 章）。変わったら不具合です。
@@ -64,10 +65,11 @@ Issues and pull requests are welcome. This is a personal open-source project, so
 zsh -f tests/test-lint.sh                          # syntax and lint (LANES_LINT_STRICT=1 fails when a tool is missing)
 zsh -f lanes/tests/test-roles.sh                   # run a single test
 zsh -f selftest.sh --test lanes/tests/test-roles.sh # run one test inside the self-test's temporary HOME
-zsh -f selftest.sh                                 # everything (4 tool profiles, about 50–60 minutes)
+zsh -f selftest.sh                                 # everything (4 tool profiles, about 45–55 minutes; varies with machine load)
 ```
 - Run the full `selftest.sh` once before opening a PR. It also verifies that the tests did not modify the kit's own repository (do not edit kit files while it runs).
   If Git cannot read the kit's repository (for example, a shared working tree owned by another user), it cannot compare anything, so it exits with 2 before running any test. Run it from a clone you own, or allow the working tree through `safe.directory` in your global Git configuration (`selftest.sh` ignores system Git configuration, so a system-level `safe.directory` does not apply).
+  If only part of the repository is unreadable (for example, the index `.git/index` or a file inside the kit), it likewise exits with 2 before running any test and names what it could not read and why. Fix the owner and permissions, then run it again.
 - Test results must not depend on where you run them (a plain shell, inside a lane, or inside the `chk-run.sh` check command) or on your local configuration (`~/.config/lanewright/lanes.conf` or configuration environment variables).
   Each `lanes/tests/test-*.sh` calls `lanes_test_conf_isolate [--keep-tools] "$0" "$@"; shift` and `lanes_test_git_isolate` from `lanes/tests/_git-isolate.sh` at startup, re-executing itself every time (direct runs, `selftest.sh`, and parent tests alike) via the same clean `env -i` + temporary `HOME` (`GIT_CONFIG_NOSYSTEM=1`) builder as `selftest.sh` so it stays isolated from the real repository, system Git configuration, config file, caller environment, and shell startup files (do the same when adding a new test).
   Run them from a plain shell too, not only inside a lane (a bug once passed only inside lanes on Macs whose `python3` launcher rewrites environment variables; see section 16 of `lanes/README.md`). A difference is a bug.
