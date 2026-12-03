@@ -287,7 +287,7 @@ exec /bin/ps "$@"
 ''')
     (psdir/'ps').chmod(0o755)
     (root/'ps-fails').write_text('3')
-    (root/'hold-until-ps-real').touch()
+    (root/'ps-real').unlink(missing_ok=True); (root/'hold-until-ps-real').touch()
     r=run('--force',extra={'PATH':str(psdir)+os.pathsep+str(bindir)+os.pathsep+os.environ['PATH']})
     (root/'hold-until-ps-real').unlink()
     # 赤のときは、3 つの条件のどれが外れたかを出す
@@ -418,7 +418,9 @@ exec /bin/ps "$@"
             out,err=p.communicate(timeout=limit)
             return subprocess.CompletedProcess(p.args,p.returncode,out,err)
         except subprocess.TimeoutExpired:
-            os.killpg(p.pid,9); p.communicate()
+            try: os.killpg(p.pid,9)
+            except ProcessLookupError: pass
+            p.communicate()
             return None
     # (1) 確認コマンドが名前で呼ぶ実行ファイルが、PATH の中の実行できる FIFO（which はこれも返す）。中身の指紋と #! の 1 行目の
     #     読み取りの両方を通る。bash に FIFO を実行させると bash 自身が止まるので、確認コマンドは実際には実行しない形にする
