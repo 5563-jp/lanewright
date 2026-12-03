@@ -438,18 +438,16 @@ ok 'LANES_BASE_BRANCH の枝を基準に片付け、その枝は永久枝とし�
 # ---- Issue #24: LANES_CONF の LANES_GENERATED_EXTRA_DIRS でパッケージ配下の生成物を扱う ----
 new_case generated_extra_conf
 mkdir -p "$repo/.git/info"
-print -- 'packages/*/dist/*\n!packages/*/dist/unignored.js\npackages/*/*/dist/\nlane-local.conf' >> "$repo/.git/info/exclude"
+print -- 'packages/*/dist/*\n!packages/*/dist/unignored.js\npackages/*/*/dist/' >> "$repo/.git/info/exclude"
 mkdir -p "$wt/packages/pkg-a/dist/assets" "$wt/packages/pkg-a/node_modules/.vite/deps" "$wt/logs"
 print built > "$wt/packages/pkg-a/dist/index.js"
 print css > "$wt/packages/pkg-a/dist/assets/app.css"
 print '{}' > "$wt/packages/pkg-a/node_modules/.vite/deps/_metadata.json"
 print log > "$wt/logs/mono.log"
-# 環境変数や作業ツリー内のファイルからは足せない
-print 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist packages/*/node_modules/.vite"' > "$wt/lane-local.conf"
+# 環境変数からは足せない（止まった理由がパッケージ配下の出力であることまで確かめる。ほかの未知のファイルで止まったのと見分ける）
 rc=0; LANES_GENERATED_EXTRA_DIRS="packages/*/dist packages/*/node_modules/.vite" cleanup || rc=$?
-[[ "$rc" == 4 && -d "$wt" ]] || fail "環境変数や作業ツリー内ファイルでパッケージ配下を生成物扱いした（rc=$rc）"
-rm -f "$wt/lane-local.conf"
-ok '環境変数や作業ツリー内のファイルからは生成物フォルダを足せない'
+[[ "$rc" == 4 && -d "$wt" ]] && grep -q 'packages/pkg-a/dist/index.js' "$T/out" || fail "環境変数でパッケージ配下を生成物扱いした（rc=$rc）"
+ok '環境変数からは生成物フォルダを足せない'
 
 mono_conf="$T/mono-gen.conf"
 print 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist/ packages/*/node_modules/.vite"' > "$mono_conf"

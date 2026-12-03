@@ -660,7 +660,7 @@ do
   # （ランチャの「設定の誤りは label の .done に残す」仕組みを素通りして、前回の DONE を返す取り違えを起こさない）
   o=$(LANES_CONF="$bad_conf" LANES_DIR="$L" zsh -fc 'source "$LANES_DIR/_common.sh" && print -r -- SOURCED_OK' 2>/dev/null); rc=$?
   [ $rc = 0 ] && [ "$o" = SOURCED_OK ] && ok "不正な生成物設定（${bad_line}）でも _common.sh を読むだけなら止まらない" \
-    || ng "不正な生成物設定（${bad_line}）で _common.sh の読み込みが止まった（exit $rc）"
+    || ng "不正な生成物設定（${bad_line}）で _common.sh の読み込みが止まった（exit ${rc}）"
 done
 rm -rf packages apps "$mono_conf" "$mono_conf2" "$bad_conf"
 

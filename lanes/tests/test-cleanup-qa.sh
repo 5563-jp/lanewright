@@ -267,6 +267,9 @@ ok '--skip-qa でも同じ判定で確かめ、squash マージの feature を�
 # worktree が消えた後（--main-checkout / --feature-head）も、渡さなければ exit 5、渡せば同じ判定で確かめて QA へ進む
 rc=0; run_after --label ev-gone-none --main-checkout "$repo" --feature-head "$FAKE_HEAD_A" || rc=$?
 [[ "$rc" == 5 && ! -f "$TEST_RECEIPT" ]] || fail "削除済みの squash の feature を --merged-commit 無しで進めた（rc=$rc）"
+# worktree が消えた後は後片付けが取り込みを確かめないので、ここの判定だけが門になる。中身の無い commit を渡したら止める
+rc=0; run_after --label ev-gone-wrong --main-checkout "$repo" --feature-head "$FAKE_HEAD_A" --merged-commit "$(git -C "$repo" rev-parse develop~1)" || rc=$?
+[[ "$rc" == 5 && ! -f "$TEST_RECEIPT" && ! -e "$LANES_SCRATCH_ROOT/repo/ev-gone-wrong-checkout" ]] || fail "削除済みの feature で取り込みを確かめられない commit から QA へ進んだ（rc=$rc）"
 run_after --label ev-gone --main-checkout "$repo" --feature-head "$FAKE_HEAD_A" --merged-commit "$FAKE_MERGE_A" || fail '削除済みの squash の feature で QA へ進めない'
 python3 - "$TEST_RECEIPT" "$FAKE_MERGE_A" <<'PY_EV2' || fail '削除済みの squash の feature の QA の対象が違う'
 import json,sys
