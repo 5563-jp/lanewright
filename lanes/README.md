@@ -233,7 +233,7 @@ zsh lanes/lanes-watch.sh --check
 | モード | 使う場面 | 比較起点 |
 |---|---|---|
 | `full` | 初回（と、delta にできないとき） | `--base`。無ければ `origin/$LANES_BASE_BRANCH` |
-| `delta` | 2 回目以降（前回 `CLEAN` の後も `NEEDS_FIX` の後も） | 前回の記録の HEAD（前回の記録が使えなければ `delta` を指定しても `full` に戻す） |
+| `delta` | 2 回目以降（前回 `NEEDS_FIX` の後は原則。前回 `CLEAN` の後は、親の `chk-run.sh` の記録まで含めて再利用の条件が一致するときだけ） | 前回の記録の HEAD（前回の記録が使えなければ `delta` を指定しても `full` に戻す） |
 | `auto`（既定。Codex・Claude とも） | いつでも | 下の条件で `full` / `delta` / 省略を自動で選ぶ |
 
 - 差分が認証・DB・決済・メールなどに触れると、テンプレの指示で delta でも full 相当へ格上げします。
