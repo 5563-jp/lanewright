@@ -32,9 +32,10 @@
 #      （umask・作業場所の fd・シグナル・fd を閉じる処理 / 相対パスを絶対にすること）
 #   9. 画面に pid・起動ログの続き・終了コードを出し、--linger の間は残して、過ぎたら自分で閉じる（短い正の値で、手で閉じずに見る）。
 #      0 ならすぐ閉じる（利用者の設定が「終わった画面を残す」でも）。同じ起動ログへの 2 回目は、今回の分だけを流す。画面の中の親の
-#      下に居るのは、起動したコマンドだけ。読み終わらない起動ログ（/dev/zero）は流さず、コマンドが終われば終了コードを出して閉じる
+#      下に居るのは、起動したコマンドだけ。読み終わらない起動ログ（/dev/zero）と端末（疑似端末）は流さず、コマンドが終われば終了コードを
+#      出して閉じる。端末でも、付けないときと同じに起動できる
 #      （待った後で終わること / remain-on-exit を切ること / 読み口を見出しの後ろへ進めること / 子の回収 /
-#      使わない環境の写しを閉じること / 流すのは普通のファイルだけ）
+#      使わない環境の写しを閉じること / 流すのは普通のファイルだけ / 位置を進めるのは普通のファイルだけ）
 #  10. 画面で Ctrl-C・Ctrl-Z・Ctrl-\ を押しても、画面の中の親は動き続け（押した後の新しい出力が画面に届く）、セッションを閉じても、
 #      コマンドは最後まで動く（画面の中の親が、画面のキーを受け流すこと）
 #  11. 同じ名前のセッションがあれば <名前>-2。ほかのセッションには触らない。9 つとも埋まっていれば exit 2
@@ -49,7 +50,8 @@
 #      通った印 → pid を出して exit 0。相手が同じ利用者だと OS が言わない（別の利用者の番号が返る・取れない）ときは、環境変数・
 #      コマンド・fd を送らずに exit 2。pid を返さない相手には、止める合図でも期限でも、門を開ける合図を書かずに終わる
 #      （相手役が、中身を受け取った後で「合図が来ないまま口が閉じた」と記録していること）。pid を受け取った後でも、門を開ける直前に
-#      期限を過ぎていたら、合図を書かずに exit 2。画面の中の親がつながったら、受け渡しの一時フォルダはすぐ消す
+#      期限を過ぎていたら、合図を書かずに exit 2（その場面に着いた印を、写しが標準エラーに出すことも必須）。画面の中の親がつながったら、
+#      受け渡しの一時フォルダはすぐ消す
 #      （相手の利用者を確かめること / 取れないときは閉じること / つながった後に片付けること / やり取りの期限 / 門を開ける直前の期限）
 #  16. chk-run.sh の直後に --tmux で起動したレビュー（偽の CLI の本物の起動）が、親の記録を使い回す
 #  17. 後片付け: セッション・一時フォルダを残さない。一時領域のどこにも、画面にも、環境変数の値を書いていない
@@ -79,7 +81,10 @@
 #     見る確かめは置かない。待つ相手（合図を待つコマンド・遅らせた相手）は、後片付けの合図（release-all）でも終わる
 #   - 検査対象が返した番号のプロセスには、何も送らない（居るかどうかを見るだけ）。止めるのは、このテストのいま動いているジョブだけ
 #   - tmux が決まった場所に無い・ソケットのパスが長すぎて置けない（LANES_TEST_SOCKET_ROOT に浅いフォルダを渡すと、そこへ置く）・
-#     /usr/bin/perl が無い（または環境変数を足す）ときは、1〜6 だけを回して「LANES_PARTIAL: <理由>」を出す
+#     /usr/bin/perl が無い（または環境変数を足す）・一時領域に置いたファイルを直接実行できない（noexec）ときは、1〜6 だけを回して
+#     「LANES_PARTIAL: <理由>」を出す
+#   - 検査対象を起動して終わりを待つ所（run・run_bg）には、どれも上限がある（呼び出し元が返らない退行で、テストが止まり続けない）。
+#     画面の中の親を相手役が止めるときは、その親のプロセスグループごと（画面の書き口を受け継いだ子を残さない）
 set -euo pipefail
 setopt extended_glob
 source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift
@@ -233,16 +238,20 @@ base_env=(HOME="$H" LOGNAME=fake-user PATH=/usr/bin:/bin TMPDIR="$TMPD" FAKE_SEC
 
 # スクリプトを、空の環境（env -i）と作り物の変数だけで回す: run <スクリプト> <作業場所> [名前=値 ...] -- [引数...]
 #   結果: rc（終了コード）・$T/out（標準出力）・$T/err（標準エラー）。run_pre は、起動の直前に呼び出し元の側でやること
+#   呼び出し元は自分の期限で必ず返る作り（その期限は 14・15 が見る）だが、返らない退行でテストが止まり続けないように、このテストの
+#   裏のジョブとして起動し、上限（RUN_LIMIT 秒）つきで終わりを待つ（上限に当たったら、いま動いている自分のジョブだけを止めて赤）。
+#   裏のジョブは zsh が INT・QUIT を無視にするので、先に既定へ戻す（基準の起動も同じ run を通るので、比べは変わらない）
+RUN_LIMIT=$(( LIMIT * 2 ))
 run_pre=':'
 run() {
   local script="$1" dir="$2"; shift 2
   local -a vars; vars=()
   while [[ "$1" != -- ]]; do vars+=("$1"); shift; done
   shift
-  rc=0
-  ( cd "$dir" && eval "$run_pre" && exec /usr/bin/env -i "${base_env[@]}" "${vars[@]}" /bin/zsh -f "$script" "$@" ) \
-    > "$T/out" 2> "$T/err" < "$T/stdin.txt" || rc=$?
-  entry_ok
+  ( trap - INT QUIT; cd "$dir" && eval "$run_pre" && exec /usr/bin/env -i "${base_env[@]}" "${vars[@]}" /bin/zsh -f "$script" "$@" ) \
+    > "$T/out" 2> "$T/err" < "$T/stdin.txt" &
+  caller=$!
+  end_bg "$RUN_LIMIT" "${script:t} の起動"
 }
 # 本物の tmux への入口が、検査対象（かテスト自身）の呼び出しを断っていないこと（断ったら、入口が印を書く）
 entry_ok() {
@@ -427,7 +436,7 @@ pass "使い方の誤り（名前・--linger・足りない引数）と、tmux �
 # 相手役: fake-caller.py <一時領域> <入口> <場面>。ソケットを作り、画面の中の親を起動して、fd と中身を渡し、場面ごとに動く。
 # 画面の中の親は、この相手役の子（相手役が自分で止められる）。結果は「名前 値」の行で出す。待つのは相手役の側だけ（上限つき）
 cat > "$T/fake-caller.py" <<'EOF_CALLER'
-import os, select, socket, subprocess, sys, time
+import os, select, signal, socket, subprocess, sys, time
 T, script, scene = sys.argv[1:4]
 LIMIT = 60      # 待つ側の上限（秒）。当たるのは、赤のときだけ
 flood = scene == "flood"
@@ -439,12 +448,20 @@ os.chdir(work); srv.bind("s"); os.fchdir(here); srv.listen(1)
 screen = os.path.join(T, "caller-%s.screen" % scene)
 def result(name, value):
     print(name, value, flush=True)
+def stop_pane():
+    """画面の中の親を、そのプロセスグループごと止める（赤のときだけ呼ぶ）。親はこの相手役の子で、自分のセッションとグループの頭。
+    回収する前に送るので、番号の使い回しは起きない。画面の書き口を受け継いだ子（入口のシェルのプロセス置換の子など）も止まる。
+    起動したコマンドは、門の手前で別のセッションへ移るので届かない（合図を待つものは、後片付けの release-all で終わる）"""
+    try:
+        os.killpg(pane.pid, signal.SIGKILL)
+    except OSError:
+        pass
 def pane_exit():
-    """画面の中の親の終了コード。上限まで待っても終わらなければ、止めて timeout（この相手役の子なので、自分で止められる）"""
+    """画面の中の親の終了コード。上限まで待っても終わらなければ、グループごと止めて timeout（この相手役の子なので、自分で止められる）"""
     try:
         return pane.wait(LIMIT)
     except subprocess.TimeoutExpired:
-        pane.kill()
+        stop_pane()
         pane.wait()
         return "timeout"
 # 起動ログ・コマンド・渡す中身は、画面の中の親を起動する前に用意しておく（起動した後は、つながるのを待って、すぐ送るだけ。
@@ -564,10 +581,22 @@ if flood:
             time.sleep(0.01)
     finally:
         open(go + ".1", "w").close()
+    # 上限を使い切っても、読み口がすでに終端かを、待たずに確かめる（closed は「この相手役が終端を読めた」ことなので、書き口は閉じて
+    # いるのに、この相手役だけが長く動けずに上限を使い切ると、閉じていないことになる）。待たずに読める分だけ読み（回数の上限つき）、
+    # 終端に着いたら閉じたとする。読んだ分も、終了の行・省いた行の判定に入れる
+    for n in range(256):
+        if closed or not select.select([out], [], [], 0)[0]:
+            break
+        chunk = os.read(out, 65536)
+        closed = not chunk
+        seen.update(name for name, text in texts.items() if text in tail + chunk)
+        tail = (tail + chunk)[-256:]
     result("released", released)
     # 画面の出力が上限までに閉じたかは、親の終了とは別に見る（親が終わっても、ほかの子が書き口を持ち続ければ閉じない。逆も同じ）。
-    # 親が終わるのを待つ所にも、上限を使う
+    # 閉じていなければ赤なので、書き口を持ち続けている子を残さないように、親のグループごと止める。親が終わるのを待つ所にも、上限を使う
     result("output-closed", closed)
+    if not closed:
+        stop_pane()
     result("pane-exit", pane_exit())
     for name in sorted(texts):
         result(name, name in seen)
@@ -804,10 +833,15 @@ EOF_WRAP
   refused test -S "$T/other.sock" has-session -t '=none'
   refused test attach-session -t '=none'
   [[ ! -e "$sock" && ! -e "$T/other.sock" ]] || fail "入口の確かめで、ソケットができた（用意が誤り）"
-  #  b. 包みの最初の一歩は、環境変数を足さない（空の環境から呼んで、控えた名前が空であること）
+  #  b. 包みは直に実行できて（検査対象は、tmux の候補として包みを直に実行する。一時領域が、置いたファイルを直接実行できない設定
+  #     = noexec だと、7 以降が「セッションを作れない」で赤になるので、ここで見分けて省く）、最初の一歩は環境変数を足さない
+  #     （空の環境（exec -c）から直に呼んで、控えた名前が空であること。env -i に包みのパスを渡すと、一時領域の名前に = があるとき
+  #     代入と読まれるので使わない）
   reset_calls
-  /usr/bin/env -i /usr/bin/perl "$T/wrap/tmux" has-session -t '=none' > /dev/null 2>&1 || true
-  if [[ ! -e "$CALLS/0.env" || -s "$CALLS/0.env" ]]; then
+  rc=0; ( exec -c "$T/wrap/tmux" has-session -t '=none' ) > /dev/null 2>&1 || rc=$?
+  if (( rc == 126 )); then
+    partial="一時領域に置いたファイルを直接実行できない（noexec など）ので、--tmux の起動（7〜17）は確かめていない（テスト用の包みを tmux の候補として直に実行する）"
+  elif [[ ! -e "$CALLS/0.env" || -s "$CALLS/0.env" ]]; then
     partial="テスト用の包みの最初の一歩（/usr/bin/perl）が、動かない・空の環境に環境変数を足すので、--tmux の起動（7〜17）は確かめていない"
   fi
   entry_ok
@@ -995,6 +1029,43 @@ tm kill-session -t '=lt-zero'
 run "$DR" "$CWD" -- --tmux lt-zero-now --linger 0 /dev/zero /usr/bin/true
 launched "読み終わらない起動ログ・--linger 0"; finished "読み終わらない起動ログ・--linger 0"
 wait_for "$LIMIT" hasnt lt-zero-now || fail "読み終わらない起動ログ（/dev/zero）のとき、コマンドが終わってもセッションが閉じない"
+# 起動ログが端末（位置を持たない文字デバイス）でも、付けないときと同じに起動でき、画面には流さず、そう断る（読み口の位置を進めるのは
+# 普通のファイルだけ）。端末は、小道具が開いた疑似端末（親の側は小道具が持ち、書かれた分を読み捨てる。合図のファイル・後片付けの
+# release-all・一時領域が消えた・10 分のどれかで閉じる）
+cat > "$T/pty-hold.py" <<'EOF_PTY'
+import os, sys, time
+T, name_file, release = sys.argv[1:4]
+master, slave = os.openpty()
+os.set_blocking(master, False)
+with open(name_file + ".tmp", "w") as f:
+    f.write(os.ttyname(slave))
+os.rename(name_file + ".tmp", name_file)
+os.close(slave)
+for n in range(6000):
+    if os.path.exists(release) or os.path.exists(os.path.join(T, "release-all")) or not os.path.isdir(T):
+        break
+    try:
+        os.read(master, 65536)
+    except OSError:
+        pass
+    time.sleep(0.1)
+EOF_PTY
+py "$T/pty-hold.py" "$T" "$T/pty.name" "$T/release-pty" &
+pty_holder=$!
+wait_for "$LIMIT" test -s "$T/pty.name" || fail "疑似端末を用意できない（用意が誤り）"
+pty="$(<"$T/pty.name")"
+[[ -c "$pty" ]] || fail "疑似端末が文字デバイスでない（用意が誤り）"
+run "$DR" "$CWD" -- "$pty" /usr/bin/true
+launched "付けない起動・起動ログが端末（基準）"; finished "付けない起動・起動ログが端末（基準）"
+run "$DR" "$CWD" -- --tmux lt-tty --linger 600 "$pty" /usr/bin/true
+launched "起動ログが端末"; finished "起動ログが端末"
+wait_for "$LIMIT" screen_has lt-tty "lanes: 起動した pid $pid$SCREEN_HEAD_REST$pid）。$SCREEN_NOFOLLOW" \
+  || fail "起動ログが端末のとき、画面に「今は、続きを流せない」と出ていない: $(screen_tail lt-tty)"
+wait_for "$LIMIT" screen_has lt-tty '=== 終了: 終了コード 0。この画面は 600 秒後に閉じる ===' \
+  || fail "起動ログが端末のとき、コマンドが終わっても、画面に終了コードが出ない: $(screen_tail lt-tty)"
+tm kill-session -t '=lt-tty'
+: > "$T/release-pty"
+wait_for "$LIMIT" job_done "$pty_holder" || fail "疑似端末の小道具が終わらない（用意が誤り）"
 # 正の --linger: その秒数が過ぎたら、セッションが自分で閉じる（手では閉じない）。ここで見るのは、手で閉じなくても消えることだけ
 # （時間は測らない: 測れるのは、テストが「閉じた」と見るまでの時間。待つのが指定の秒数であることは、項目 4 が、時計に頼らずに見ている）
 run "$DR" "$CWD" -- --tmux lt-linger --linger 2 "$T/logs/linger.log" /bin/sh "$T/steps.sh" "$T/go-9l" 1 "$T/mark-9l"
@@ -1006,7 +1077,7 @@ wait_for "$LIMIT" hasnt lt-linger || fail "--linger 2 が過ぎても、セッ�
 # --linger の間は残る: 上の場面より前に終わった lt-screen（--linger 600）が、まだある
 has lt-screen || fail "--linger の間なのに、セッションが閉じた"
 tm kill-session -t '=lt-screen'
-pass "画面に pid・起動ログの続き・終了コードを出し、--linger の間は残して、過ぎたら自分で閉じる。0 ならすぐ閉じる（利用者の設定が「終わった画面を残す」でも）。同じ起動ログへの 2 回目は今回の分だけを流す。画面の中の親の下に居るのは、起動したコマンドだけ。読み終わらない起動ログ（/dev/zero）は流さず、コマンドが終われば終了コードを出して閉じる"
+pass "画面に pid・起動ログの続き・終了コードを出し、--linger の間は残して、過ぎたら自分で閉じる。0 ならすぐ閉じる（利用者の設定が「終わった画面を残す」でも）。同じ起動ログへの 2 回目は今回の分だけを流す。画面の中の親の下に居るのは、起動したコマンドだけ。読み終わらない起動ログ（/dev/zero）と端末は流さず、コマンドが終われば終了コードを出して閉じる（端末でも、付けないときと同じに起動できる）"
 
 # ---- 10. 画面でキーを押しても、セッションを閉じても、コマンドは最後まで動く ----
 run "$DR" "$CWD" -- --tmux lt-keys --linger 600 "$T/logs/keys.log" /bin/sh "$T/steps.sh" "$T/go-10" 2 "$T/keys.mark"
@@ -1260,9 +1331,12 @@ for v in "$DR_OTHER" "$DR_NOPEER"; do
 done
 # 門を開ける直前に期限を過ぎていたら、開けない（pid を受け取った直後に、期限を過去にした写し。相手役は、合図が来れば通った印を
 # 返す役なので、期限の確かめが無ければ、合図を書いて成功 = pid を出して exit 0 になる）
-mkedit copy-wrap-late-gate "$DR" "$PID_LINE" "$PID_LINE"$'\n'"${SHORT_DEADLINE}-1"
+# 期限を過去にする行の直前に、そこへ着いた印（標準エラーの 1 行）を出す。印は必須（呼び出し元が pid を受け取れずに例外の道を通っても、
+# 相手役の記録は同じ「合図が来ないまま口が閉じた」になるので、印が無ければ、試したい場面に着いていない）
+LATE_GATE_SEEN='TEST: pid を受け取った後、門を開ける直前の期限を過去にした'
+mkedit copy-wrap-late-gate "$DR" "$PID_LINE" "$PID_LINE"$'\n''        say("'"$LATE_GATE_SEEN"'")'$'\n'"${SHORT_DEADLINE}-1"
 pane_scene passed "$REPLY"; requested "pid の後で期限が過ぎた"
-stopped "pid を受け取った後で、門を開ける前に期限が過ぎた" 2 "$MSG_TALK" "$T/started-15"
+stopped "pid を受け取った後で、門を開ける前に期限が過ぎた（その場面に着いた印と、決まった文言）" 2 "$LATE_GATE_SEEN"$'\n'"$MSG_TALK" "$T/started-15"
 wait_for "$LIMIT" grep -qx 'gate closed' "$T/pane.note" || { cat "$T/pane.note" >&2; fail "期限を過ぎていたのに、門を開ける合図を書いた（または口を閉じていない）"; }
 quiet "pid を受け取った後で、門を開ける前に期限が過ぎた後"
 # pid を返さない相手に、止める合図: 門を開ける合図を書かずに終わる（相手役から見ると、合図が来ないまま口が閉じる）。
