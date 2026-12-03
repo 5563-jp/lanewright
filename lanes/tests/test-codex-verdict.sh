@@ -41,6 +41,8 @@ check bare-p1-clean.log                                NEEDS_FIX "0 1 0 0"
 check bold-p1-clean.log                                NEEDS_FIX "0 1 0 0"
 check numbered-p1-clean.log                            NEEDS_FIX "0 1 0 0"
 check bare-p2-clean.log                                NEEDS_FIX "0 0 1 0"
+check nobracket-bold-p1-clean.log                      NEEDS_FIX "0 1 0 0"
+check nobracket-heading-p2-clean.log                   NEEDS_FIX "0 0 1 0"
 check p3-explicit-clean.log                            CLEAN     "0 0 0 1"
 check unavailable-ja.log                               NONE
 check unavailable-ja-clean.log                         NONE
@@ -154,6 +156,9 @@ check('変更に問題は見つからなかった\n- [P2]（ブロックする�
 check('### [P1] 入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
 check('- ［P1］（ブロックする）入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
 check('- 【P2】（ブロックする）再試行の上限なし\nVERDICT: CLEAN','NEEDS_FIX')
+check('- **P1**: 入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
+check('変更に問題は見つからなかった\n- **P2**（ブロックする）再試行の上限なし','NEEDS_FIX')
+check('### P1: 入力値の検証漏れ\nVERDICT: CLEAN','NEEDS_FIX')
 # 中間イベントの本文は保存せず、受信時刻だけで監視上の生存を更新する。
 repo=root/'heartbeat'; (repo/'logs').mkdir(parents=True)
 subprocess.run(['git','init','-q',str(repo)],check=True)
@@ -473,5 +478,46 @@ followup_case '対照-解消確認のみは保存なし' 1 '' \
   "前回 P2「並び順」: 解消済み${nl}VERDICT: CLEAN"
 followup_case '対照-従来の半角全角行末' 0 "- [P2] 半角空白の指摘${nl}補足1${nl}${nl}- [P3]${u3000}全角空白の指摘${nl}${nl}- [P2]${nl}次行の指摘" \
   "- [P2] 半角空白の指摘${nl}  補足1${nl}- [P3]${u3000}全角空白の指摘${nl}- [P2]${nl}  次行の指摘${nl}VERDICT: NEEDS_FIX"
+# Issue #47: 角括弧なしの重大度表記（直後がコロン :・： か太字の閉じ **・__）でも数え落とさず、followups にも同じ式で残す。
+severity_case 'issue47-太字+半角コロン'     NEEDS_FIX '0 1 0 0' "- **P1**: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字+全角コロン'     NEEDS_FIX '0 1 0 0' "- **P1**：入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字内半角コロン'    NEEDS_FIX '0 1 0 0' "- **P1:** 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字内全角コロン'    NEEDS_FIX '0 1 0 0' "- **P1：** 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字+空白'           NEEDS_FIX '0 1 0 0' "- **P1** 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字+全角丸括弧'     NEEDS_FIX '0 1 0 0' "- **P1**（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字+ダッシュ'       NEEDS_FIX '0 1 0 0' "- **P1**—入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字文字直結'        NEEDS_FIX '0 1 0 0' "- **P1**入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字行末のみ'        NEEDS_FIX '0 1 0 0' "- **P1**${nl}  次行に本文${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-行全体太字コロン'    NEEDS_FIX '0 1 0 0' "- **P1: 入力値の検証漏れ**${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-半角コロン'          NEEDS_FIX '0 1 0 0' "- P1: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-全角コロン'          NEEDS_FIX '0 1 0 0' "- P1：入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-半角コロン直結P2'    NEEDS_FIX '0 0 1 0' "- P2:（ブロックする）一覧の並び順が戻る${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-番号付き太字P0'      NEEDS_FIX '1 0 0 0' "1. **P0**: 権限検査の欠落${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-丸括弧番号P2'        NEEDS_FIX '0 0 1 0' "2) P2: 再試行の上限なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-箇条書き無しコロン'  NEEDS_FIX '0 1 0 0' "P1: 境界値の未検証${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-箇条書き無し太字'    NEEDS_FIX '0 1 0 0' "**P1** 境界値の未検証${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-斜体アスタ+コロン'   NEEDS_FIX '0 1 0 0' "- *P1*: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-斜体アンダ+コロン'   NEEDS_FIX '0 1 0 0' "- _P1_: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字アンダ+括弧'     NEEDS_FIX '0 1 0 0' "- __P1__（ブロックする）入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字アンダ+コロン'   NEEDS_FIX '0 1 0 0' "- __P1__: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-行内コード+コロン'   NEEDS_FIX '0 1 0 0' "- \`P1\`: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字+行内コードP2'   NEEDS_FIX '0 0 1 0' "- **\`P2\`**（ブロックする）文言の不統一${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-太字斜体P0'          NEEDS_FIX '1 0 0 0' "- ***P0*** 秘密値の露出${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-heading-h2-コロンp1' NEEDS_FIX '0 1 0 0' "## P1: 認可検査の欠落${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-heading-h3-太字p0'   NEEDS_FIX '1 0 0 0' "### **P0** 秘密値の露出${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-heading-太字行末のみ' NEEDS_FIX '0 1 0 0' "### **P1**${nl}次行に本文${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-p3のみは件数1でCLEAN' CLEAN    '0 0 0 1' "- **P3**（ブロックしない）軽微な文言${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue47-heading-p3は件数1でCLEAN' CLEAN '0 0 0 1' "### P3: 軽微な文言${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-散文の説明行は非該当'   CLEAN     '0 0 0 0' "P1 の件数は 0 件${nl}P0〜P3 の決まりに従い確認した${nl}P1**ゼロ**を確認した${nl}P2__ゼロ__を確認した${nl}- P0 / P1: なし${nl}- **P0 / P1**: なし${nl}- \`P1\` は該当なし${nl}*P2* は該当なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-英数字識別子は非該当'   CLEAN     '0 0 0 0' "- P10: パーセンタイルの集計を確認${nl}- P256: 署名の検証は適切${nl}- \`P256\`: 鍵の検証を確認${nl}- **P2P**: 通信は使わない${nl}- \`P1_TOKEN\`: 環境変数から読まない${nl}- \`P1__internal\`: 内部変数${nl}- p1: 小文字は対象外${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-角括弧なし解消確認行'   CLEAN     '0 0 0 0' "前回 **P1**「入力値の検証」: 解消済み${nl}- 前回 P2: 解消済み${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-非対応混在括弧+コロン'  CLEAN     '0 0 0 0' "- ［P1】: 左右非対応の括弧${nl}- [P1］: 半角と全角の混在${nl}- 【P2]: 隅付きと半角の混在${nl}${skip_line}${nl}VERDICT: CLEAN"
+followup_case 'issue47-太字とコロンのP2P3' 0 "- **P2**（ブロックする）一覧の並び順が戻る${nl}2行目の補足${nl}${nl}- P3: 変数名の表記揺れ" \
+  "- **P2**（ブロックする）一覧の並び順が戻る${nl}  2行目の補足${nl}## まとめ${nl}ここは入らない${nl}- P3: 変数名の表記揺れ${nl}----${nl}ここも入らない${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue47-P2直後の角括弧なしP1を混ぜない' 0 "- [P2] 軽微な指摘" \
+  "- [P2] 軽微な指摘${nl}- **P1**: 重大な指摘${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue47-角括弧なし見出しP2と後続見出しP1' 0 \
+  "### P2: 一覧の並び順が戻る${nl}P2の本文${nl}${nl}### **P3**（ブロックしない）変数名の表記揺れ${nl}軽微な補足" \
+  "### P2: 一覧の並び順が戻る${nl}P2の本文${nl}### **P3**（ブロックしない）変数名の表記揺れ${nl}軽微な補足${nl}### P1: 重大な指摘${nl}P1の本文${nl}## まとめ${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
 print -- "---- $pass passed, $fail failed"
 (( fail == 0 ))
