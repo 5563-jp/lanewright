@@ -14,18 +14,22 @@ description: >-
 
 設定ファイルは `${XDG_CONFIG_HOME:-$HOME/.config}/lanewright/lanes.conf` の 1 つで管理する。主なキーは以下のとおり（固有のモデル名は手順書やプロンプトに書かず、設定ファイルと `<kit>/lanes/lanes.env` で管理する）。
 - `LANES_TOOLS`: 使える CLI（コマンドラインで動くツール）を空白区切りで指定（`claude` `codex` `gemini`。`claude` は必須）
+- `LANES_REVIEW_GEMINI_PCT`: `gemini` を含む構成（① `full` / ③ `claude-gemini`）で、新しい系列のレビューを読み取り専用の Gemini レビューへ振り分ける割合（`0`〜`100`、既定 `0`）
 - `LANES_COMMANDER`: 司令塔の種別（`grok` などの外部 Bot、または `claude` デスクトップ）
 - `LANES_BASE_BRANCH`: 作業枝の統合先ブランチ（既定 `develop`）
 - `LANES_RUNS_ROOT` / `LANES_SCRATCH_ROOT`: worktree（Git で同じリポジトリから別ブランチを別フォルダに展開する仕組み）と一時領域の置き場
 
 `<kit>/lanes/lanes-roles.sh` が `LANES_TOOLS` から構成を決め、`<kit>/lanes/run-impl.sh`（実装の入口）と `<kit>/lanes/run-review.sh`（レビューの入口）が対応するランチャ（レーンを起動・管理するスクリプト）へ振り分ける。起動前点検は `<kit>/lanes/lanes-doctor.sh` で行う。
 
-| 構成（`LANES_PROFILE`） | `LANES_TOOLS` | 実装（`run-impl.sh`） | レビュー（`run-review.sh`） |
+| 構成（`LANES_PROFILE`） | `LANES_TOOLS` | 実装（`run-impl.sh`） | 既定のレビュー（`run-review.sh`） |
 |---|---|---|---|
 | ① `full` | `claude codex gemini` | Claude が主、軽い作業を Gemini | Codex（`run-codex-review.sh`） |
 | ② `claude-codex` | `claude codex` | Claude | Codex（`run-codex-review.sh`） |
 | ③ `claude-gemini` | `claude gemini` | Claude が主、軽い作業を Gemini | Claude（`run-claude-review.sh`・別セッション・読み取り専用。独立性が弱い） |
 | ④ `claude-only` | `claude` | Claude | Claude（同上） |
+
+- ① `full`・③ `claude-gemini` では、`LANES_REVIEW_GEMINI_PCT` の割合または `--engine gemini` で読み取り専用の Gemini レビュー（`run-gemini-review.sh`）にも回せる（`run-review.sh` は `--engine` 明示 → 同一系列の前回のレビュー役を継続 → `LANES_REVIEW_GEMINI_PCT` の割合（割り当ては `logs/.<系列>.review-pick` に保持） → 構成の既定のレビュー役 の順で選ぶ。`<kit>/docs/roles.md` 参照）。
+- **同じ道具でのレビューの禁止**: Gemini で実装したもの（`--impl-engine gemini` または `logs/` の `.pid` に `lane=gemini`、実装の記録を読めず実装元が分からないものを含む）は Gemini でレビューしない（`--engine gemini` は `EXIT:2`、自動振り分けや系列継続では構成の既定の役へ逃がす）。Gemini レビューは専用 worktree で `logs/` 以外の未 commit 変更・未追跡ファイルやサブモジュールが無いときだけ起動する。
 
 ## 最大並列とゴールの分解
 
@@ -74,9 +78,9 @@ zsh <kit>/lanes/detach-run.sh <launch.log> zsh <kit>/lanes/run-impl.sh <worktree
 # 実装（Gemini）
 zsh <kit>/lanes/detach-run.sh <launch.log> zsh <kit>/lanes/run-impl.sh <worktree> <prompt.md> [label] --engine gemini --verify "<検証コマンド>" --allow-path <相対パス> [--no-push] [--dry-run]
 
-# レビュー（構成に応じて Codex または Claude）
-zsh <kit>/lanes/detach-run.sh <launch.log> zsh <kit>/lanes/run-review.sh <worktree> <prompt.md> rev-<票>-r<N> [--mode auto|full|delta] [--base <sha|branch>] [--round N] [--force] [--dry-run]
-#   --round / --force と自動の full・delta 切り替えは、Codex レビュー・Claude レビューのどちらの構成でも使える（下の「VERDICT とレビュー full / delta」）
+# レビュー（構成と振り分けに応じて Codex・Claude・Gemini）
+zsh <kit>/lanes/detach-run.sh <launch.log> zsh <kit>/lanes/run-review.sh <worktree> <prompt.md> rev-<票>-r<N> [--mode auto|full|delta] [--base <sha|branch>] [--round N] [--force] [--allow-missing-checks] [--engine codex|gemini|claude] [--impl-engine claude|gemini|codex] [--dry-run]
+#   --round / --force と自動の full・delta 切り替えは、Codex・Claude・Gemini のどのレビューでも共通で使える（下の「VERDICT とレビュー full / delta」）
 ```
 
 - **進み具合を tmux から見たいとき**: `zsh <kit>/lanes/detach-run.sh --tmux lane-<label> <launch.log> zsh <kit>/lanes/run-impl.sh …` のように `--tmux <セッション名>` を付ける。tmux（端末を裏で保持して、あとからつなぎ直せる道具）のセッションの画面の中に居続ける親から起動するので、レーンが tmux のセッションとして見え、`tmux attach -t lane-<label>` で起動ログの続きと終了コードを読める。起動のしかた（環境変数・ログ・`.pid`・`chk-run.sh` の記録の使い回し）は付けないときと同じ。セッションを閉じてもレーンは止まらない（止めるのは今までどおり `kill <ランチャ pid>`）。終わると 600 秒後にセッションが閉じる（`--linger <秒>` で変える）。セッション名は英数と `_` `-`（label の `.` は `-` に置き換える）。exit 2（tmux が決まった場所に無い など）のときは、コマンドは始まっていないので、`--tmux` を外して起動し直す。
@@ -88,10 +92,10 @@ zsh <kit>/lanes/detach-run.sh <launch.log> zsh <kit>/lanes/run-review.sh <worktr
 
 ## VERDICT とレビュー full / delta・ビルドの分担
 
-- **VERDICT（合否判定と round 3 以降の後回し・全構成共通）**:
-  - 独立行の `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` で判定する。出力の未完了・途切れは指摘数より優先して `VERDICT: NONE`（`EXIT:3`）。レビュアーや QA が作業ツリーを書き換えた場合は `VERDICT: NEEDS_FIX`（`EXIT:4`）。
-  - label には round 番号を末尾 `-r<N>` で入れる（`rev-<票>-r<N>`。`--round N` でも可）。round 2 までは P0〜P2 があれば明示 `CLEAN` より `NEEDS_FIX` を優先する。round 3 以降は P0/P1 のみ停止とし、P2/P3 は `logs/<series>.followups.md` に保存したうえで、必須検証の成功確認があるときだけ `VERDICT: CLEAN`（`GATE: MERGE_WITH_FOLLOWUP`）で通す。残件は後回し票に起票して別レーンで直す。
-  - 前回 `NEEDS_FIX` の未解決指摘がある再レビューは、モード（`delta` / `full`）によらず、全件解消を示す独立行 `RESOLVED_PREVIOUS_FINDINGS: YES` が出るまで `CLEAN` にしない（round 3 以降で前回の指摘も P2/P3 だけかつ必須検証成功のときを除く）。
+- **VERDICT（合否判定と 3 回目（round 3）以降の後回し・全構成共通）**:
+  - 独立行の `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` で判定する（Claude・Gemini レビューは元の本文の最後の空でない行が飾りなしの判定行そのものでなければ `VERDICT: NONE`・`EXIT:3`。Codex レビューは完了証明と本文から判定する）。出力の未完了・途切れは指摘数より優先して `VERDICT: NONE`（`EXIT:3`）。レビュアーや QA が作業ツリーや git 管理フォルダ等を書き換えた場合（Gemini レビューで禁止ツールや質問ツールが呼ばれた場合も含む）は `VERDICT: NEEDS_FIX`（`EXIT:4`）。
+  - label には同じ系列の頭を保ったまま round 番号を末尾 `-r<N>` で入れる（`rev-<票>-r<N>`。`--round N` でも指定でき、どちらも無ければ同じ系列の `.review-state` の前回 round + 1 になる）。round 2 までは P0〜P2 があれば明示 `CLEAN` より `NEEDS_FIX` を優先する。3 回目（round 3）以降は、P0/P1 が 0 件で P2/P3 だけなら、判定が `NONE` でなく必須検証の成功確認があるときに限り `logs/<series>.followups.md` に保存して `VERDICT: CLEAN`（`NEEDS_FIX` からの昇格時は `GATE: MERGE_WITH_FOLLOWUP`）で通す（残件は後回し票に起票して別レーンで直す。必須検証不足等は `GATE: FIX`、P0/P1 が残れば `GATE: STOP_P0P1`、周回が `LANES_REVIEW_MAX_ROUNDS`（既定 5）を超えて `CLEAN` にならなければ `GATE: ESCALATE` で止めて人に返す）。
+  - 前回 `NEEDS_FIX` の未解決指摘がある再レビューは、モード（`delta` / `full`）によらず、全件解消を示す独立行 `RESOLVED_PREVIOUS_FINDINGS: YES` が出るまで `CLEAN` にしない（ただし 3 回目（round 3）以降で今回も P0/P1 が 0 件・判定が `NONE` でなく、前回の指摘も P0/P1 や重大度不明を含まない P2/P3 だけかつ必須検証の成功確認があるときは、前回本文も後回し票に保存して通す）。
 - **レビューのモード（何を読むか・全構成共通。仕組みは `<kit>/lanes/review-dedup.zsh` の 1 つ）**:
   - `--mode auto`（既定）で `full` / `delta` / 省略（`skip-same-head`）を自動で選ぶ。初回は `full`、2 回目以降は前回 `CLEAN`・`NEEDS_FIX` のどちらも原則として前回レビューした HEAD からの `delta`（前回 `NEEDS_FIX` の未解決指摘は常に全件引き継ぐ）、前回 `CLEAN` で同一 HEAD・条件一致・未保存変更なしなら省略（`skip-same-head`。やり直すときだけ `--force`）。
   - 同じ HEAD のまま前回 `NEEDS_FIX` を再実行したときや、比較起点・レビュー役・有効な `core.ignoreCase`（ファイル名の大文字・小文字を区別しない Git 設定）の変更、未保存変更などがあるときは `full` に戻る。条件の正本は `<kit>/docs/roles.md` の「モードの選び方」の表を参照。
