@@ -789,7 +789,7 @@ lanes_codex_verdict() { lanes_parse_review "$1" codex "${2:-}"; }
 # 書くとき: 親のフォルダも書く先の名前も symlink を辿らない。書く先が普通のファイルでない（FIFO・フォルダなど）か、ハードリンク（リンク数 2 以上）なら、
 #   開けたときも中身に触らず、理由を出して 2 で終わる（安全な側。標準入力から書く形では、入力を読み捨ててから終わる）。
 #   切り詰めは確かめた後（O_TRUNC で開くとハードリンクの先を先に消してしまう）。
-#   exec の前に SIGPIPE・SIGXFZ・SIGXFSZ を既定に戻す（Python は起動時にこれらを無視にし、無視は exec の後も残るため。subprocess と同じ 3 つ）。
+#   exec の前に SIGPIPE・SIGXFSZ を既定に戻す（Python は起動時にこれらを無視にし、無視は exec の後も残るため。subprocess と同じ 2 つ）。
 # 読むとき: symlink は今までの [[ -f ]] と同じく辿る。普通のファイルでなければ何も出さず 1 で終わる（呼び出し元の「無い・読めない」と同じ扱い）。
 # bash の chk-run.sh も、この文字列を受け取って使う（LANES_PROCESS_GUARD と同じ渡し方）
 # 呼び出し側は `{ … } | lanes_write_file <path>` を `||` で受けない: zsh は `||` の左のパイプの中（左の { } も）で set -e を効かせないので、
@@ -842,7 +842,7 @@ if not cmd:
         for chunk in iter(lambda: sys.stdin.buffer.read(1 << 16), b""):
             f.write(chunk)
     sys.exit(0)
-for sig in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
+for sig in ("SIGPIPE", "SIGXFSZ"):
     if hasattr(signal, sig):
         signal.signal(getattr(signal, sig), signal.SIG_DFL)
 os.dup2(fd, 1)
@@ -1273,6 +1273,9 @@ lanes_mark_start() {
   local pidfile="$logdir/$label.pid" donefile="$logdir/$label.done"
   # ここから先の誤りは自分で理由（実行中など）を出し、排他を取った後の失敗は TRAPEXIT が .done に残す
   unset LANES_EARLY_LABEL LANES_EARLY_LOGDIR
+  # 作る前に検査する（logs が symlink・FIFO・普通のファイルなら、mkdir の失敗（exit 1）ではなく理由を出して exit 2）。作った後にもう一度
+  # （作る間に差し替えられた分を拾う）
+  lanes_logdir_require "$logdir"
   mkdir -p "$logdir"
   lanes_logdir_require "$logdir"
   # 本物のフォルダと確かめた logs/ の識別子（dev:inode）を覚える（子の後に差し替えられていないかを比べる）

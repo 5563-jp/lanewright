@@ -12,12 +12,17 @@
 # 差し替えの隙は、直す前（sed・> で開く）と直した後（部品で開く）の両方で同じ所に効く仕掛け（sed の関数・python3 の包み・git / date の包み）で作る。
 # 一時リポと偽の CLI（tests/stubs）だけを使い、本物の CLI・ネットワークには触らない。全データを一時領域に置く。
 set -euo pipefail
+# 裏で起動する読み手（hold_reader）の優先度を下げない（nice を変えられない環境で、& のたびに警告が出ないように）
+setopt NO_BG_NICE
 source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 LANES_DIR="${0:A:h:h}"
 scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "$scratch_base" && -d "$scratch_base" ]] || { print -u2 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }
 T="$(mktemp -d "${scratch_base%/}/test-fifo-writes.XXXXXX")"; T="${T:A}"
-trap 'st=$?; (( st != 0 )) || rm -rf -- "$T"' EXIT
+# 裏の読み手の pid と、その準備の印（hold_reader が入れ、reader_got_nothing が回収して空に戻す）
+reader_pid=""; reader_ready=""
+# 赤で途中で終わっても、裏の読み手（FIFO を開いたまま最長 60 秒待つ）を残さない
+trap 'st=$?; if [[ -n "${reader_pid:-}" ]]; then kill "$reader_pid" 2>/dev/null || true; wait "$reader_pid" 2>/dev/null || true; fi; (( st != 0 )) || rm -rf -- "$T"' EXIT
 H="$T/home"; mkdir -p "$H/.gemini/antigravity-cli" "$H/.config"
 STUBS="$LANES_DIR/tests/stubs"
 # 呼び出し元の設定を持ち込まない
@@ -73,31 +78,45 @@ cz() {
   within "$limit" zsh -fc "set -euo pipefail; source \"\$LANES_DIR/_common.sh\"; $script" cz "$@"
 }
 # FIFO の読み口を待たずに開いて持つ（書き手の O_NONBLOCK の open が通る状態にする）。<fifo> <終わりの合図のファイル> <読めた量の書き先>
-# 合図のファイルができたら、たまっている分を待たずに読んでバイト数を書く（最長 60 秒）。開いたら <fifo>.ready を作る
+# 合図のファイルができたら、たまっている分を待たずに読んでバイト数を書く（最長 60 秒）。開いたら <fifo>.ready を作る。
+# 前の回の印（.ready）が残っていると、読み手が開く前に準備ができたことになり、書く側が読み手のいない FIFO（ENXIO）で断るだけで通って
+# しまう（開いた後の fstat の確かめを確かめない）ので、先に消してから起動する。準備待ちはほかの待ちと同じくらい（30 秒）まで待ち、
+# 読み手が先に終わったら待たずに赤にする
 hold_reader() {
+  rm -f -- "$1.ready" "$2" "$3"
   python3 -I -c 'import os, sys, time
 fifo, done, out = sys.argv[1:4]
 fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
-open(fifo + ".ready", "w").close()
-end = time.monotonic() + 60
-while not os.path.exists(done) and time.monotonic() < end:
-    time.sleep(0.05)
-n = 0
 try:
-    while True:
-        b = os.read(fd, 65536)
-        if not b:
-            break
-        n += len(b)
-except BlockingIOError:
-    pass
+    open(fifo + ".ready", "w").close()
+    end = time.monotonic() + 60
+    while not os.path.exists(done) and time.monotonic() < end:
+        time.sleep(0.05)
+    n = 0
+    try:
+        while True:
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            n += len(b)
+    except BlockingIOError:
+        pass
+finally:
+    os.close(fd)
 open(out, "w").write(str(n))' "$@" &
-  reader_pid=$!
-  local n=0; while [[ ! -e "$1.ready" ]]; do n=$(( n + 1 )); (( n <= 100 )) || fail "FIFO の読み口を開けない"; sleep 0.05; done
+  reader_pid=$! reader_ready="$1.ready"
+  local n=0
+  while [[ ! -e "$reader_ready" ]]; do
+    kill -0 "$reader_pid" 2>/dev/null || fail "FIFO の読み手が、読み口を開く前に終わった"
+    n=$(( n + 1 )); (( n <= 600 )) || fail "FIFO の読み口を 30 秒で開けない"
+    sleep 0.05
+  done
 }
-# hold_reader を終わらせ、FIFO に何も書かれていないことを確かめる
+# hold_reader を終わらせ、FIFO に何も書かれていないことを確かめる（読み手を回収し、準備の印を消す）
 reader_got_nothing() {   # <終わりの合図のファイル> <読めた量の書き先> <説明>
   : > "$1"; wait "$reader_pid" || true
+  reader_pid=""; rm -f -- "$reader_ready"
+  [[ -f "$2" ]] || fail "$3: 読み手が読めた量を残していない"
   [[ "$(<"$2")" == 0 ]] || fail "$3: FIFO の先（読み手）へ書いた（$(<"$2") バイト）"
 }
 
@@ -261,17 +280,23 @@ race_chk fetch.log 'remote get-url origin' 1 'fetch=FAIL'
 race_chk merge.log 'fetch -q origin' 1 'merge=FAIL'
 race_chk check-state.json 'rev-parse --verify HEAD^{tree}' 1 'head='
 race_chk check.log 'rev-parse --verify HEAD^{tree}' 1 'check=2（LANES_CHECK_CMD）'
-# 失敗したときのログの末尾も待たずに読む: fetch が失敗した後、末尾を出す直前（tail を呼ぶ時）に fetch.log を FIFO へ差し替える
+# 失敗したときのログの末尾も待たずに読む: fetch が失敗した後、末尾を読むために fetch.log を開く直前に FIFO へ差し替える。
+# 直した後の形（"$py" … read <fetch.log> | tail -5）では、2 節の pyshim が、読む python3 を起動する直前に差し替える。直す前の形
+# （tail -5 <fetch.log>）では、引数に fetch.log を持つ tail の包みが差し替える。直した後の形の tail は標準入力を読むので包みは差し替えず、
+# パイプの左右のどちらが先に起動しても、差し替えは必ず開く前に起きる（左右の競走で、差し替える前の普通のファイルを読んで通ることは無い）。
+# どちらでもない読み方（cat <fetch.log> | tail など）に変えると差し替えが起きず、仕掛けが効いていないとして赤になる
 C2="$T/chk2"; git clone -q "$C" "$C2"; lanes_test_assert_repo "$C2"; git -C "$C2" remote set-url origin "$T/no-such-origin.git"
 REAL_TAIL="$(command -v tail)"; mkdir -p "$T/tailshim"
 cat > "$T/tailshim/tail" <<EOF
 #!/bin/sh
-if [ ! -e "\$SWAP_MARK" ]; then : > "\$SWAP_MARK"; rm -f -- "\$SWAP_TARGET"; mkfifo -- "\$SWAP_TARGET"; fi
+for a in "\$@"; do
+  if [ "\$a" = "\$SWAP_TARGET" ] && [ ! -e "\$SWAP_MARK" ]; then : > "\$SWAP_MARK"; rm -f -- "\$SWAP_TARGET"; mkfifo -- "\$SWAP_TARGET"; fi
+done
 exec "$REAL_TAIL" "\$@"
 EOF
 chmod +x "$T/tailshim/tail"
 o="$T/out-tail"; mkdir -p "$o"; rm -f -- "$T/tail.mark"
-within 90 env LANES_CHECK_CMD=true PATH="$T/tailshim:$PATH" SWAP_TARGET="$o/fetch.log" SWAP_MARK="$T/tail.mark" \
+within 90 env LANES_CHECK_CMD=true LANES_PY_FIXED="$T/pyshim" PATH="$T/tailshim:$PATH" SWAP_TARGET="$o/fetch.log" SWAP_MARK="$T/tail.mark" \
   bash "$LANES_DIR/chk-run.sh" "$C2" "$port" "$o" --force
 [[ -e "$T/tail.mark" ]] || { cat "$T/w.err" >&2; fail "失敗ログの末尾: 差し替えの仕掛けが効いていない"; }
 expect_rc 1 "chk-run.sh（失敗ログの末尾を出す直前に FIFO）"; out_has 'fetch=FAIL' "chk-run.sh（失敗ログの末尾を出す直前に FIFO）"
@@ -325,6 +350,46 @@ psq LANES_PY_FIXED="$T/pyclaim" SWAP_ON_ARG=label:sq SWAP_TARGET="$L/sq.prompt.m
 expect_rc 2 "prepare-screen-qa.sh（書く直前にプロンプトが FIFO）"; err_has 'ERROR: 書き込み先が普通のファイルではない' "prepare-screen-qa.sh（書く直前にプロンプトが FIFO）"
 still_fifo "$L/sq.prompt.md" "prepare-screen-qa.sh"
 pass "prepare-screen-qa.sh: logs/ に FIFO があれば exit 2 で断り（書く先でも、ほかの名前でも）、書く直前に FIFO へ差し替わっても止まらない"
+# logs の名前そのものが FIFO・普通のファイル・行き先の無い symlink: logs を作る mkdir で落ちず（exit 1）、本物の起動と同じ検査の理由を出して exit 2
+for kind in fifo file dangling; do
+  rm -rf -- "$L" "$T/no-such-logs"
+  case "$kind" in
+    fifo) mkfifo "$L" ;;
+    file) print -r -- '守る中身' > "$L" ;;
+    dangling) ln -s "$T/no-such-logs" "$L" ;;
+  esac
+  psq; expect_rc 2 "prepare-screen-qa.sh（logs が $kind）"; err_has '本物のフォルダではない' "prepare-screen-qa.sh（logs が $kind）"
+  cz 30 'lanes_mark_start "$1/logs" x claude "$1"' "$wt"
+  expect_rc 2 "lanes_mark_start（logs が $kind）"; err_has '本物のフォルダではない' "lanes_mark_start（logs が $kind）"
+  [[ ! -e "$T/no-such-logs" ]] || fail "logs が $kind: 行き先の無い symlink の先を作った"
+  case "$kind" in
+    fifo) still_fifo "$L" "logs が FIFO" ;;
+    file) [[ -f "$L" && "$(<"$L")" == '守る中身' ]] || fail "logs が普通のファイル: 置き換えた・書き換えた" ;;
+    dangling) [[ -L "$L" ]] || fail "logs が行き先の無い symlink: 置き換えた" ;;
+  esac
+done
+rm -f -- "$L"
+pass "prepare-screen-qa.sh・lanes_mark_start: logs の名前が FIFO・普通のファイル・行き先の無い symlink なら、作らずに理由を出して exit 2（mkdir の失敗の 1 ではない）"
+# 検査の後の差し替え: logs を作る mkdir の直前に、logs を作業ツリーの外のフォルダへのリンクへ差し替える
+# （リンクを展開した logs のパスで書くと、台帳・プロンプト・meta をリンクの先（作業ツリーの外）へ書いてしまう）
+REAL_MKDIR="$(command -v mkdir)"; [[ "$REAL_MKDIR" == /* ]] || fail "mkdir が外のコマンドではない（テストの前提の誤り）"
+mkdir -p "$T/mkdirshim"
+cat > "$T/mkdirshim/mkdir" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = "\$SWAP_TARGET" ] && [ ! -e "\$SWAP_MARK" ]; then : > "\$SWAP_MARK"; rm -rf -- "\$SWAP_TARGET"; ln -s -- "\$SWAP_TO" "\$SWAP_TARGET"; fi
+done
+exec "$REAL_MKDIR" "\$@"
+EOF
+chmod +x "$T/mkdirshim/mkdir"
+rm -rf -- "$L" "$T/mkdir.mark" "$T/psq-evil"; mkdir -p "$T/psq-evil"
+psq PATH="$T/mkdirshim:$PATH" SWAP_TARGET="$L" SWAP_TO="$T/psq-evil" SWAP_MARK="$T/mkdir.mark"
+[[ -e "$T/mkdir.mark" ]] || { cat "$T/w.err" >&2; fail "prepare-screen-qa.sh: mkdir での差し替えの仕掛けが効いていない（テストの用意の誤り）"; }
+expect_rc 2 "prepare-screen-qa.sh（logs を作る時に外へのリンクへ差し替え）"
+err_has '本物のフォルダではない' "prepare-screen-qa.sh（logs を作る時に外へのリンクへ差し替え）"
+[[ -z "$(ls -A "$T/psq-evil")" ]] || fail "prepare-screen-qa.sh が logs のリンクの先（作業ツリーの外）に書いた: $(ls -A "$T/psq-evil")"
+rm -f -- "$L"
+pass "prepare-screen-qa.sh: logs を作る時に作業ツリーの外へのリンクへ差し替えられても、リンクを展開して外へ書かず、exit 2 で断る"
 
 # dry-run を持つランチャ。<ランチャ> <label> [引数...]
 gemini_review=1

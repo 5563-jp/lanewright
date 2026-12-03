@@ -162,14 +162,20 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 - dry-run（`run-claude.sh`・`run-gemini.sh`・`run-codex-review.sh`・`run-claude-review.sh`・`run-gemini-review.sh`・`run-qa.sh` の `--dry-run`）と
   `prepare-screen-qa.sh` は、書く前に本物の起動と同じ `logs/` の検査を通すようにした。`logs/` が symlink のとき・`logs/` の中に symlink・ハードリンク・
   FIFO などがあるときは、今までは書いていた場面でも、書かずに exit 2 で止まる（`<label>.dry-run.prompt.md` がリンクのときも、置き換えずに止まる。
-  `run-gemini-review.sh` は今までリンクを新しいファイルに置き換えていた）。止まったら、出た一覧の中身を確かめてから消す。`lanes/README.md` の 1 章・7 章・10 章・
+  `run-gemini-review.sh` は今までリンクを新しいファイルに置き換えていた）。`logs` の名前そのものが FIFO・普通のファイル・行き先の無い symlink のときは、
+  本物の起動と `prepare-screen-qa.sh` も、`logs` を作る `mkdir` の失敗（exit 1）ではなく、検査の理由を出して exit 2 で止まる。`prepare-screen-qa.sh` は
+  `logs` のリンクを展開せずに扱うようにし、検査の後に作業ツリーの外を指すリンクへ差し替えられても、その先へ台帳・プロンプト・meta を書かない。
+  止まったら、出た一覧の中身を確かめてから消す。`lanes/README.md` の 1 章・7 章・10 章・13 章・
   15 章（テストの表）・16 章（落とし穴のメモ）に書いた（Issue #6）。
   / The dry-run of `run-claude.sh`, `run-gemini.sh`, `run-codex-review.sh`, `run-claude-review.sh`, `run-gemini-review.sh` and `run-qa.sh`, and
   `prepare-screen-qa.sh`, now pass the same `logs/` check as a real launch before writing. When `logs/` is a symlink, or `logs/` contains a
   symlink, a hard link, a FIFO or similar, they now exit with 2 without writing, even in cases where they used to write (a linked
-  `<label>.dry-run.prompt.md` is also refused rather than replaced; `run-gemini-review.sh` used to replace it with a new file). If this happens,
-  check the listed entries before removing them. Documented in `lanes/README.md` (chapters 1, 7 and 10, the test table in chapter 15 and the pitfall notes
-  in chapter 16) (Issue #6).
+  `<label>.dry-run.prompt.md` is also refused rather than replaced; `run-gemini-review.sh` used to replace it with a new file). When the name
+  `logs` itself is a FIFO, a regular file or a dangling symlink, a real launch and `prepare-screen-qa.sh` now also exit with 2 and give the
+  check's reason, instead of failing in the `mkdir` that creates `logs` (exit 1). `prepare-screen-qa.sh` no longer resolves a `logs` symlink,
+  so if `logs` is replaced with a link pointing outside the worktree after the check, it does not write the ledger, prompt or meta there.
+  If this happens, check the listed entries before removing them. Documented in `lanes/README.md` (chapters 1, 7, 10 and 13, the test table
+  in chapter 15 and the pitfall notes in chapter 16) (Issue #6).
 - 説明: `lanes/README.md` の 12 章（`detach-run.sh`）の起動例を `zsh -f` にそろえ（スクリプトより先に利用者の `.zshenv` を動かさない）、`parameters` という名前の
   環境変数があると `detach-run.sh` が exit 2 で止まること（zsh の特別な表と同じ名前。キットのランチャもこの表を読む）と、端末を起動ログにできることを書いた（Issue #27・#31）。
   / Docs: the launch example in chapter 12 of `lanes/README.md` (`detach-run.sh`) now uses `zsh -f` (so the user's `.zshenv` does not run first),
