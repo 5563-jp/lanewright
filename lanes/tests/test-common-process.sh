@@ -36,9 +36,12 @@ def alive(pid):
 # ほかの処理がプロセスを次々に作る負荷の下では、監督役の見回り 1 回が重くなり、回収に 15〜35 秒かかることがある（Issue #30 の追記）。
 # 本体が正しく回収し終えるのを待つ（20 秒で切って、正しく終わる回まで赤にしない）。本当に止まったときは、この上限で赤になる
 REAP_WAIT = 90
-# 模擬の子・孫・別のレーンの寿命（秒）。REAP_WAIT より十分長くする。待ちの途中で自然に消えると、監督役が止める合図を
+# 止めたランチャが終わるのを待つ上限（秒）。ランチャは監督役の回収を、12 秒 + 40 × ps 1 回の時間（3 秒で頭打ち）= 最長 132 秒まで待つ
+# （_common.sh の stop-supervisor。Issue #57）。それより長く待つ（ps が遅い機械で、上限で 3 になる形を待ちの切れと取り違えない）
+STOP_WAIT = 12 + 40 * 3 + 30
+# 模擬の子・孫・別のレーンの寿命（秒）。待ちの上限（REAP_WAIT・STOP_WAIT）より十分長くする。待ちの途中で自然に消えると、監督役が止める合図を
 # 一度も送れない不具合でも「回収できた」と合格してしまう。テストの終わりに印を消すと、この寿命を待たずに自分で終わる（hold_code）
-HOLD_SLEEP = REAP_WAIT + 60
+HOLD_SLEEP = max(REAP_WAIT, STOP_WAIT) + 60
 
 def done_note(label):
     # 終了コードが期待と違うときに、.done の EXIT と note を項目名に付けて出す（次に赤になったとき原因が分かるように）
@@ -239,14 +242,14 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
         finally:
             fault.unlink(missing_ok=True)
 
-        # 独立直後の孫への個別 ps だけが一度失敗しても、所属確認を諦めない。
+        # 独立直後の孫を含む所属確認の ps（新しく現れたプロセスをまとめて確かめる 1 回）だけが一度失敗しても、所属確認を諦めない。
         marker = root / 'individual-child.pid'
         fault = root / 'individual-fault'
         ps.write_text('#!' + sys.executable + '\n'
                       'import os,pathlib,sys\n'
                       'root=pathlib.Path(os.environ["TEST_ROOT"]); a=sys.argv[1:]\n'
                       'marker=root/"individual-child.pid"; fault=root/"individual-fault"\n'
-                      'if a and a[0]=="eww" and marker.exists() and a[a.index("-p")+1]==marker.read_text() and not fault.exists():\n'
+                      'if a and a[0]=="eww" and marker.exists() and marker.read_text() in a[a.index("-p")+1].split(",") and not fault.exists():\n'
                       ' fault.touch(); sys.exit(1)\n'
                       'os.execv("/bin/ps",["ps",*a])\n')
         worker.write_text('import os,pathlib,sys,time\n'
@@ -270,6 +273,141 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
         finally:
             if marker.exists() and alive(int(marker.read_text())):
                 os.kill(int(marker.read_text()), signal.SIGTERM)
+
+        def written(path):
+            # 模擬の孫が番号を書き終えたか（作った直後の空のファイルを読まない）
+            try:
+                return path.read_text().strip().isdigit()
+            except OSError:
+                return False
+
+        # 負荷の下（ps 1 回が遅い）でも、止めたランチャは監督役の回収を確かめて終わる（Issue #57）。
+        # 経緯: 監督役は、新しく現れたプロセス 1 つごとに ps を呼んで所属を確かめ、外側は 12 秒で待つのをやめていたので、
+        # ps が 1 回 0.3 秒かかるだけで、回収できているのに終了コード 3（回収未確認）になった。
+        # 偽の ps（監督役・外側の見張り・ランチャのどの ps も通る）に 1 秒の遅れを入れ、TERM を無視する孫 3 本で止める。
+        # 監督役の停止は、TERM の猶予 5 秒・KILL の確認と ps 十数回で 20 秒ほどかかる（12 秒で待つのをやめる形なら必ず 3 になる）
+        slowbin = root / 'slow-bin'; slowbin.mkdir()
+        (slowbin / 'ps').write_text('#!/bin/sh\nsleep 1\nexec /bin/ps "$@"\n')
+        (slowbin / 'ps').chmod(0o755)
+        many = root / 'many.py'
+        many.write_text('import pathlib,subprocess,sys,time\n'
+                        'for i in range(3): subprocess.Popen([sys.executable,sys.argv[1],sys.argv[2]+str(i)])\n'
+                        'while not all(pathlib.Path(sys.argv[2]+str(i)).exists() for i in range(3)): time.sleep(0.01)\n'
+                        + hold_code)
+        markers = [root / f'slowps.grand{i}' for i in range(3)]
+        p = start('PATH="$TEST_ROOT/slow-bin:$PATH"; '
+                  'lanes_mark_start "$TEST_REPO/logs" slowps test "$TEST_REPO"; '
+                  'lanes_start_child python3 "$TEST_ROOT/many.py" "$TEST_ROOT/grand.py" "$TEST_ROOT/slowps.grand"; '
+                  'rc=0; wait "$LANES_CHILD" || rc=$?; LANES_CHILD=""; '
+                  'lanes_mark_done "$rc" "VERDICT: CLEAN"; exit "$rc"')
+        check(wait_for(lambda: all(written(m) for m in markers), REAP_WAIT), 'ps が遅いときの孫 3 本を起動')
+        grand_pids = [int(m.read_text()) for m in markers]
+        p.terminate()
+        # ランチャの終わりを先に待つ（監督役が回収を確かめられずに残ると、出力の口を持ったままになり、終了コードを見る前に待ちが切れる）
+        rc = p.wait(timeout=STOP_WAIT)
+        check(rc == 143, 'ps が 1 回 1 秒かかっても、止めたランチャは回収を確かめて終わる' +
+              ("" if rc == 143 else f"（期待 143・実際 {rc}・{done_note('slowps')}）"))
+        check(not any(alive(pid) for pid in grand_pids), 'ps が遅くても、TERM を無視する孫 3 本を回収')
+        check("EXIT:143" in (repo / "logs/slowps.done").read_text(), 'ps が遅くても、回収後に終了記録を作る')
+        p.communicate(timeout=REAP_WAIT)
+
+        # 回収を本当に確かめられない（監督役から見た ps が失敗し続ける）ときは、今までどおり 3 と .done の理由で終わる。
+        # 外側の待ちは、上限なしに待ち続けない。偽の ps は、監督役（自分の集団の先頭）から呼ばれたときだけ失敗し、
+        # 外側の見張り・ランチャ（どちらもランチャの集団）からは本物へ渡す。障害が消えれば、残った監督役が回収を終える
+        blindbin = root / 'blind-bin'; blindbin.mkdir()
+        blind = root / 'blind-fault'
+        (blindbin / 'ps').write_text('#!' + sys.executable + '\n'
+                                     'import os,sys\n'
+                                     'pp=os.getppid()\n'
+                                     'if os.path.exists(os.path.join(os.environ["TEST_ROOT"],"blind-fault")) and os.getpgid(pp)==pp: sys.exit(1)\n'
+                                     'os.execv("/bin/ps",["ps",*sys.argv[1:]])\n')
+        (blindbin / 'ps').chmod(0o755)
+        marker = root / 'blind.grand'
+        p = start('PATH="$TEST_ROOT/blind-bin:$PATH"; '
+                  'lanes_mark_start "$TEST_REPO/logs" blind test "$TEST_REPO"; '
+                  'lanes_start_child python3 "$TEST_ROOT/fake.py" "$TEST_ROOT/grand.py" "$TEST_ROOT/blind.grand" wait; '
+                  'rc=0; wait "$LANES_CHILD" || rc=$?; LANES_CHILD=""; '
+                  'lanes_mark_done "$rc" "VERDICT: CLEAN"; exit "$rc"')
+        try:
+            check(wait_for(lambda: written(marker), REAP_WAIT), '回収を確かめられない場面の孫を起動')
+            grand_pid = int(marker.read_text())
+            blind.touch()
+            p.terminate()
+            # 監督役は回収を続けて出力の口を持ったままなので、ランチャの終わりだけを待つ
+            rc = p.wait(timeout=STOP_WAIT)
+            check(rc == 3 and "子の回収未確認" in done_note('blind'),
+                  '回収を確かめられないときは、待ちの上限で 3 と理由を残して終わる' +
+                  ("" if rc == 3 else f"（期待 3・実際 {rc}・{done_note('blind')}）"))
+        finally:
+            blind.unlink(missing_ok=True)
+        check(wait_for(lambda: not alive(grand_pid), REAP_WAIT), '障害が消えれば、残った監督役が孫を回収する')
+        p.communicate(timeout=REAP_WAIT)
+
+        # 子（AI の CLI・確認コマンド）は、ランチャのシェルと同じ環境変数で動く（Issue #9）。
+        # 監督役の python3 が、本物の前に環境変数を書き換える入口（pyenv の shims・Xcode の /usr/bin/python3 など）を通っても、
+        # 入口が足した・変えた・消した分を子へ渡さない。直に起動したときと、値の指紋・名前の一覧で比べる（作り物の値だけを表に出す）
+        shim = root / 'pyshim' / 'python3'
+        shim.parent.mkdir()
+        shim.write_text('#!/bin/sh\n'
+                        '# 偽の python3 の入口（テスト用）。本物を起動する前に環境変数を足す・変える・消す\n'
+                        'FAKE_PY_GROW="hop:${FAKE_PY_GROW-}"; export FAKE_PY_GROW\n'
+                        'FAKE_PY_SWAP=入口の値; export FAKE_PY_SWAP\n'
+                        'unset FAKE_PY_DROP\n'
+                        'exec "$FAKE_PY_REAL" "$@"\n')
+        shim.chmod(0o755)
+        (root / 'envsum.zsh').write_text(r'''#!/bin/zsh -f
+# 環境変数の指紋（値は出さない）・作り物の変数の値・名前の一覧。SHLVL（zsh を挟むたびに増える）と監督役の印は比べない。
+# 名前の付いた変数を使わない（同じ名前の環境変数と取り違えない）
+set -- ${${(ko)parameters[(R)*export*]}:#(SHLVL|LANES_PROCESS_TOKEN)}
+print -r -- "指紋 $(while (( $# )); do print -rn -- "$1=${(P)1}"$'\0'; shift; done | shasum -a 256 | cut -d' ' -f1)"
+print -r -- "FAKE_PY_GROW=${FAKE_PY_GROW-（無し）} FAKE_PY_SWAP=${FAKE_PY_SWAP-（無し）} FAKE_PY_DROP=${FAKE_PY_DROP-（無し）}"
+print -rl -- "$@"
+print -r -- "印=${#LANES_PROCESS_TOKEN}:${LANES_PROCESS_TOKEN//[0-9a-f]/}"
+''')
+        (root / 'env-case.zsh').write_text(r'''
+print -r -- "入口=$("$LANES_PY" -I -c 'import os; print(os.environ.get("FAKE_PY_GROW"))')"
+# そのまま渡りにくい形も置く: 関数の中で使われがちな名前（k・log）・空の値・改行や = や日本語を含む値・関数に前置きした代入
+export FAKE_PY_SWAP=呼び出し元の値 FAKE_PY_DROP=呼び出し元の値 k=呼び出し元の値 log=呼び出し元の値 FAKE_ENV_EMPTY= FAKE_ENV_TEXT=$'1 行目\n2 行目 = 日本語'
+unset FAKE_PY_GROW
+FAKE_ENV_PREFIX=前置き zsh -f "$TEST_ROOT/envsum.zsh" > "$TEST_ROOT/env-direct.txt"
+FAKE_ENV_PREFIX=前置き lanes_start_child zsh -f "$TEST_ROOT/envsum.zsh" > "$TEST_ROOT/env-guarded.txt"
+rc=0; wait "$LANES_CHILD" || rc=$?; LANES_CHILD=""
+print -r -- "guarded=$rc"
+# 環境の写しを渡したプロセス置換を、監督役の下にゾンビとして残さない
+lanes_start_child sleep 30
+sleep 1
+print -r -- "zombies=$(ps -axo ppid=,stat= | awk -v p="$LANES_CHILD" '$1 == p && $2 ~ /^Z/' | wc -l | tr -d ' ')"
+kill -TERM "$LANES_CHILD"; rc=0; wait "$LANES_CHILD" || rc=$?; LANES_CHILD=""
+print -r -- "stopped=$rc"
+# 環境の写しが途中で切れている・渡されないときは、子を起動しない（python3 の環境に倒さない）
+rc=0; "$LANES_PY" -I -c "$LANES_PROCESS_GUARD" supervise touch "$TEST_ROOT/env-broken.ran" 3< <(print -rn -- 'FAKE_ENV_CUT=1') 2> "$TEST_ROOT/env-broken.err" || rc=$?
+print -r -- "broken=$rc"
+rc=0; "$LANES_PY" -I -c "$LANES_PROCESS_GUARD" supervise touch "$TEST_ROOT/env-nofd.ran" 3<&- 2> /dev/null || rc=$?
+print -r -- "nofd=$rc"
+''')
+        env_case = {**env, "LANES_PY_FIXED": str(shim), "FAKE_PY_REAL": sys.executable}
+        env_case.pop("FAKE_PY_GROW", None)
+        p = subprocess.Popen(["zsh", "-fc", source + 'source "$TEST_ROOT/env-case.zsh"'], env=env_case,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        children.append(p)
+        out, err = p.communicate(timeout=REAP_WAIT)
+        result = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        check(p.returncode == 0 and result.get("入口") == "hop:", '偽の python3 の入口を監督役が通る（用意の確認）')
+        direct = (root / 'env-direct.txt').read_text().splitlines()
+        guarded = (root / 'env-guarded.txt').read_text().splitlines()
+        check(len(direct) > 3 and direct[1] == 'FAKE_PY_GROW=（無し） FAKE_PY_SWAP=呼び出し元の値 FAKE_PY_DROP=呼び出し元の値'
+              and {"k", "log", "FAKE_ENV_EMPTY", "FAKE_ENV_PREFIX"} <= set(direct[2:-1]), '直に起動したときの環境の指紋が取れている（用意の確認）')
+        check(result.get("guarded") == "0" and guarded[:-1] == direct[:-1],
+              '監督役の下の子は、ランチャのシェルと同じ環境変数で動く（python3 の入口が足した・変えた・消した分を渡さない）' +
+              ("" if guarded[:-1] == direct[:-1] else
+               f"（入口の変数: {guarded[1:2]}・足りない名前: {sorted(set(direct[2:-1]) - set(guarded[2:-1]))}・"
+               f"多い名前: {sorted(set(guarded[2:-1]) - set(direct[2:-1]))}）"))
+        check(guarded[-1:] == ["印=32:"], '監督役の下の子は、起動ごとの印（32 桁の 16 進）を受け取る')
+        check(result.get("zombies") == "0" and result.get("stopped") == "143", '環境の写しを渡したプロセス置換を、監督役の下に残さない')
+        check(result.get("broken") == "3" and not (root / 'env-broken.ran').exists()
+              and "環境変数を受け取れない" in (root / 'env-broken.err').read_text(),
+              '環境の写しが途中で切れていれば、子を起動せず 3')
+        check(result.get("nofd") == "3" and not (root / 'env-nofd.ran').exists(), '環境の写しが渡されなければ、子を起動せず 3')
 
         # コマンド引数の記録は禁止。分離した子自身は何も表示せずすぐ終了する。
         log = root / "detached.log"

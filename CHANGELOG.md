@@ -132,6 +132,39 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   the test finishes, whether it passes or fails. Expected values are unchanged
   (under heavy load, a signalled launcher can still give up its 12-second stop wait and exit 3 (reaping unconfirmed); that is a supervisor design
   matter handled separately).
+- `_common.sh` の監督役（`lanes_start_child`。AI の CLI を起動するところ）: 子に、監督役の `python3` から見えた環境変数を渡していた。Mac の `python3` は
+  本物の前に入口（pyenv の shims・Xcode の `/usr/bin/python3` など）を通ることが多く、入口が環境変数を書き換える（pyenv は `PATH` の先頭と `PYENV_DIR`、
+  Xcode は `MANPATH` など）ので、子はランチャのシェルと少し違う環境で動いていた。0.1.3 の `detach-run.sh`（#8）と同じく、ランチャのシェルの環境変数を
+  パイプで監督役へ渡し、子にはそれと合言葉（`LANES_PROCESS_TOKEN`）だけを渡すようにした（値はファイル・引数に書かない）。受け取れないときは子を起動せず、
+  監督役は終了コード 3 で終わる。動きが変わる点: 入口や `python3` 自身が足していた環境変数（ロケール未設定時の `LC_CTYPE` など）は子に渡らず、子のコマンドを
+  名前で探す `PATH` もランチャのシェルのものになる（直に起動したときと同じ）。`chk-run.sh` の確認コマンドは、今までどおり監督役の `python3` から見えた
+  環境変数で動く（Issue #9）。
+  / The supervisor in `_common.sh` (`lanes_start_child`, which starts the AI CLIs) passed children the environment as seen by its `python3`. On a Mac,
+  `python3` often goes through an entry point first (pyenv shims, Xcode's `/usr/bin/python3`, …) that rewrites environment variables (pyenv: the front of
+  `PATH` and `PYENV_DIR`; Xcode: `MANPATH`, …), so children ran in a slightly different environment from the launcher's shell. As with `detach-run.sh` in
+  0.1.3 (#8), the launcher's shell now hands its environment to the supervisor over a pipe, and children get exactly that plus the token
+  (`LANES_PROCESS_TOKEN`); values are not written to files or arguments. If it cannot be received, no child is started and the supervisor exits with 3.
+  Behavior change: variables added by the entry point or by `python3` itself (such as `LC_CTYPE` when no locale is set) no longer reach children, and the
+  `PATH` used to look up the child command by name is the launcher shell's (the same as a direct start). The check command of `chk-run.sh` still runs
+  with the environment as seen by the supervisor's `python3` (Issue #9).
+- `_common.sh` の監督役: 機械が混んでいる（`ps` 1 回が遅い）と、止めたランチャが、回収できているのに終了コード 3（回収未確認）で終わっていた。監督役は、
+  新しく現れたプロセス 1 つごとに `ps` を呼んで所属を確かめ（外側の見張りが起動する `ps` も新しいプロセスとして数える）、外側は 12 秒で待つのをやめていた
+  （偽の `ps` を 1 回 0.3 秒にすると 3 になった）。所属の確認を、見回り 1 回につき `ps` 1 回にまとめ（開始時刻も同じ行で照合する）、送る直前の照合も
+  メンバーごとではなく 1 回取った一覧で行うようにした。外側の待ちの上限は、平常時は今までどおり 12 秒ほどで、`ps` が遅いときは、外側が測った `ps` 1 回の
+  時間に合わせて延ばす（12 秒 + 40 × その最長。`ps` 1 回は 3 秒で打ち切るので最長 132 秒）。外側の見張りの `ps` が一時的に失敗しても、すぐには 3 にしない。
+  回収を本当に確かめられないとき（監督役が再試行を続ける）は、今までどおり上限で 3 と `.done` の理由になる。`lanes/tests/test-common-process.sh` に、
+  `ps` 1 回 1 秒の遅れで TERM を無視する孫 3 本を回収して 143 で終わる場面と、監督役から見た `ps` が失敗し続けると上限で 3 になる場面を足した
+  （既存の「独立直後の孫への個別 `ps` 障害」の偽の `ps` は、まとめた形（番号の並び）に合わせた。確かめている中身は同じ）（Issue #57）。
+  / The supervisor in `_common.sh`: on a busy machine (slow `ps`), a stopped launcher exited with 3 (reaping unconfirmed) even though reaping
+  succeeded. The supervisor ran `ps` once per newly seen process to check membership (counting the `ps` started by the outer watcher as new processes
+  too), and the outer side gave up after 12 seconds (a fake `ps` taking 0.3 seconds per call was enough to get 3). Membership is now checked with one
+  `ps` per patrol (start times are matched on the same line), and the check just before sending a signal uses one listing instead of one per member.
+  The outer wait is still about 12 seconds normally; when `ps` is slow it is extended by the slowest `ps` call the outer side measured
+  (12 seconds + 40 × that, capped at 132 seconds since one `ps` call is cut off at 3 seconds). A transient failure of the outer watcher's `ps` no longer
+  means 3 right away. When reaping truly cannot be confirmed (the supervisor keeps retrying), it still ends with 3 and a reason in `.done` at the cap.
+  `lanes/tests/test-common-process.sh` gains a case that reaps three TERM-ignoring grandchildren and exits with 143 when each `ps` call takes 1 second,
+  and a case that ends with 3 at the cap while the supervisor's `ps` keeps failing (the fake `ps` of the existing "per-process `ps` failure for a
+  just-detached grandchild" case now matches the batched form (a list of process IDs); what it checks is unchanged) (Issue #57).
 
 ### 変えたこと / Changed
 - 説明: `lanes/README.md` の 12 章（`detach-run.sh`）の起動例を `zsh -f` にそろえ（スクリプトより先に利用者の `.zshenv` を動かさない）、`parameters` という名前の
