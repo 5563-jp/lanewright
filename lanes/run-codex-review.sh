@@ -59,7 +59,11 @@ series="$(rvd_series "$label")"
 # 排他を取る前に止め、ほかの起動前の誤りと同じく今回の失敗（EXIT:2・note=起動前の誤り）として .done に残す（lanes_die → lanes_record_early_failure。
 # logs/ がまだ無い初回は .done を作らない）。道具・指示書の点検（下の lanes_require_tool など）より先なので、そちらの誤りは chk-run.sh を通した後に出る
 if rvd_checks_block "$allow_missing"; then lanes_die "$RVD_CHECKS_BLOCK"; fi
-(( dry )) || lanes_mark_start "$logdir" "$label" codex-review "$wt" "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+if (( dry )); then
+  lanes_logdir_require "$logdir"   # dry-run も、本物の起動と同じ logs/ の検査を通してから読み書きする（_common.sh）
+else
+  lanes_mark_start "$logdir" "$label" codex-review "$wt" "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+fi
 lanes_require_tool codex run-codex-review.sh
 lanes_entry_preflight "$wt"
 lanes_require_prompt "$prompt"
@@ -163,23 +167,24 @@ branch="$(git -C "$wt" branch --show-current 2>/dev/null)"; [[ -n "$branch" ]] |
 head="$(git -C "$wt" rev-parse --short=12 HEAD)"
 template="$LANES_DIR/templates/claude-review-$mode.md"
 [[ -s "$template" ]] || template="$LANES_DIR/templates/claude-review-full.md"
-LANES_ACCEPTED_NOTE="$(rvd_accepted_note "$wt")" "$LANES_PY" -I - "$template" "$prompt" "$final" "$wt" "$branch" "$head" "$base" "$mode" "$(lanes_now)" "$scratch" "$scratch_rule" "$(rvd_checks_rule)" <<'PY'
+# 結合した全文は標準出力に出し、書くのは lanes_write_file（待たずに開いて普通のファイルか確かめてから書く。dry-run の書き先が FIFO・リンクでも止まらない・辿らない。断れば 2 で終わり、set -e で止まる）
+LANES_ACCEPTED_NOTE="$(rvd_accepted_note "$wt")" "$LANES_PY" -I - "$template" "$prompt" "$wt" "$branch" "$head" "$base" "$mode" "$(lanes_now)" "$scratch" "$scratch_rule" "$(rvd_checks_rule)" <<'PY' | lanes_write_file "$final"
 import os, sys, pathlib
-tpl, case, out, wt, branch, head, base, mode, date, scratch, rule, checks_rule = sys.argv[1:13]
+tpl, case, wt, branch, head, base, mode, date, scratch, rule, checks_rule = sys.argv[1:12]
 t = pathlib.Path(tpl).read_text(encoding="utf-8")
 for k, v in {"WORKTREE": wt, "BRANCH": branch, "HEAD": head, "BASE": base or "(なし)", "MODE": mode, "DATE": date, "SCRATCH": scratch}.items():
     t = t.replace("{{" + k + "}}", v)
 # 役名だけ Codex に読み替え（Claude レビュー用のテンプレを流用）
 t = t.replace("Claude", "Codex")
 c = pathlib.Path(case).read_text(encoding="utf-8")
-pathlib.Path(out).write_text(
+sys.stdout.buffer.write((
 t.rstrip() + "\n\n" + rule.rstrip() + "\n\n---\n\n# 案件固有の指示\n\n" + c.rstrip()
 + "\n\nbuild はレビューでは回さない（統合先（LANES_BASE_BRANCH。今は " + (os.environ.get("LANES_BASE_BRANCH") or "develop") + "）に入れる直前の最終 head の chk-run と CI で 1 回だけ担保する）。"
 # 必須検証のきまり（review-dedup.zsh の rvd_checks_rule。使い回すときは「回さない」、使わないときは成功行の書き方）
 + ("\n\n" if checks_rule.startswith("#") else "") + checks_rule.rstrip()
 # 受け入れ済みの限界（.lanes/accepted-limitations.md。review-dedup.zsh の rvd_accepted_note）
 + (("\n\n" + os.environ["LANES_ACCEPTED_NOTE"].rstrip()) if os.environ.get("LANES_ACCEPTED_NOTE", "").strip() else "")
-+ "\n\n最終行は次のいずれか1行だけ:\nVERDICT: CLEAN\nVERDICT: NEEDS_FIX\n", encoding="utf-8")
++ "\n\n最終行は次のいずれか1行だけ:\nVERDICT: CLEAN\nVERDICT: NEEDS_FIX\n").encode("utf-8"))
 PY
 
 # --base と自由形式 PROMPT は併用せず、保存した全文を developer_instructions に渡す。

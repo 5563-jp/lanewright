@@ -36,6 +36,7 @@ log="$logdir/$label.log"; json="$logdir/$label.json"; err="$logdir/$label.stderr
 final="$logdir/$label.prompt.md"; evidence="$logdir/$label.evidence.md"
 if (( dry )); then
   final="$logdir/$label.dry-run.prompt.md"
+  lanes_logdir_require "$logdir"   # dry-run も、本物の起動と同じ logs/ の検査を通してから書く（_common.sh）
 else
   lanes_mark_start "$logdir" "$label" claude "$wt"
   for f in "$log" "$json" "$err" "$evidence" "$final"; do lanes_rotate_log "$f"; done
@@ -77,7 +78,7 @@ fi
     print -- ""
   fi
   cat "$prompt"
-} > "$final"
+} | lanes_write_file "$final"   # 待たずに開いて普通のファイルか確かめてから書く（断れば 2 で終わり、set -e で止まる。_common.sh）
 
 # 実装: 編集可。レビュー用 deny は付けない。stream-json で進行監視。
 # 非対話の -p では許可の確認を出せない（確認が要る操作は拒否される）ので、許可モードと確認なしで使えるツールを明示する。
