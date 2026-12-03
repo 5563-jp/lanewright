@@ -15,7 +15,7 @@
 
 - Claude は必須です（実装の主力で、③④ではレビューも担います）。
 - Gemini（Antigravity CLI `agy`）の主な役は軽い実装です。
-  `run-impl.sh ... --engine gemini --verify "<検証コマンド>" --allow-path <相対パス>` のように、検証コマンドと保存してよいパスを必ず渡します。
+  `run-impl.sh ... --engine gemini --verify "<検証コマンド>" --allow-path <相対パス>` のように、検証コマンドと保存してよいパス（ファイルは完全一致、実際のフォルダは末尾に `/` を付ける。フォルダへのリンク自体を変えるときは `/` を付けない。リンクを除く既にあるフォルダを `/` 無しで渡すと起動前に exit 2 で止まる）を必ず渡します。道具の許可で断られて変更なし（または応答なし）に終わったときは成功にせず `EXIT:3` にします。
 - ①③では、レビューの一部を Gemini（`run-gemini-review.sh`・読み取り専用）に回すこともできます（`LANES_REVIEW_GEMINI_PCT` の割合か `--engine gemini`。
   既定は `0` で回しません）。**Gemini で実装したものは Gemini でレビューしません**（下の「レビュー役の振り分け」）。
 - 割り振りの結果は変数で出ます: `LANES_PROFILE`（構成名）、`LANES_ROLE_IMPL`（`claude` か `claude gemini`）、

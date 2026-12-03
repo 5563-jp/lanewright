@@ -29,6 +29,14 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('LANES_SCRATCH') or os.envir
 import os,pathlib,subprocess,sys,time
 root=pathlib.Path(os.environ['CASE_ROOT'])
 action=' '.join(sys.argv[1:])
+if action=='run typecheck' and (root/'hold-until-ps-real').exists():
+    # 監督役の開始時刻の取り直しが本物の ps に届くまで終わらない（監督役が先に終わって取り直しを打ち切る、を時間まかせにしない）。
+    # 待つのはここだけ。上限を超えたら、取り直しが届かなかったと分かる終了コードで終える
+    for _ in range(400):
+        if (root/'ps-real').exists(): break
+        time.sleep(.05)
+    else:
+        print('HOLD_TIMEOUT'); sys.exit(7)
 if action=='run typecheck' and (root/'mutate').exists():
     mode=(root/'mutate').read_text()
     if mode=='source': pathlib.Path('src/value').write_text('GOOD')
@@ -264,21 +272,30 @@ print('SMOKE_OK')
     git('-c','protocol.file.allow=always','submodule','update','-q','--init','sub')
 
     # 監督役の開始時刻が起動直後に取れなくても、取り直して停止まで進める。
+    # 模擬の確認コマンドは、取り直しが本物の ps に届くまで終わらない（hold-until-ps-real）。経緯: 確認コマンドが先に終わると、
+    # 監督役も先に終わり、chk-run.sh は（正しく）取り直しを打ち切るので、失敗の回数を使い切らずに赤になることがあった（Issue #30）
     psdir=root/'flaky-ps'; psdir.mkdir()
     (psdir/'ps').write_text('''#!/bin/sh
-# 開始時刻の単独照会だけを指定回数失敗させる。それ以外は本物へ渡す。
+# 開始時刻の単独照会だけを指定回数失敗させる。それ以外は本物へ渡す。本物へ渡した開始時刻の照会は印（ps-real）を残す
 case "$*" in
   "-o lstart= -p "*)
     n=$(cat "$CASE_ROOT/ps-fails" 2>/dev/null || echo 0)
-    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$CASE_ROOT/ps-fails"; exit 1; fi ;;
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$CASE_ROOT/ps-fails"; exit 1; fi
+    : > "$CASE_ROOT/ps-real" ;;
 esac
 exec /bin/ps "$@"
 ''')
     (psdir/'ps').chmod(0o755)
     (root/'ps-fails').write_text('3')
+    (root/'ps-real').unlink(missing_ok=True); (root/'hold-until-ps-real').touch()
     r=run('--force',extra={'PATH':str(psdir)+os.pathsep+str(bindir)+os.pathsep+os.environ['PATH']})
-    check(r.returncode==0 and '開始時刻を確認できない' not in r.stderr and (root/'ps-fails').read_text().strip()=='0',
-          '開始時刻の一時取得失敗を取り直して停止する')
+    (root/'hold-until-ps-real').unlink()
+    # 赤のときは、3 つの条件のどれが外れたかを出す
+    left=(root/'ps-fails').read_text().strip()
+    missed=[f'終了コード={r.returncode}（check= の行: {[l for l in r.stdout.splitlines() if l.startswith("check=")]}）'] if r.returncode!=0 else []
+    missed+=['停止・回収未確認の文言が出た'] if '開始時刻を確認できない' in r.stderr else []
+    missed+=[f'ps-fails の残り={left}（取り直しが失敗の回数を使い切らなかった）'] if left!='0' else []
+    check(not missed, '開始時刻の一時取得失敗を取り直して停止する'+('（外れた条件: '+' / '.join(missed)+'）' if missed else ''))
 
     # 確認コマンドが呼ぶリポの外の実行ファイルを差し替えたら、前の成功記録を使い回さない。
     # 同じ大きさ・同じ更新時刻に戻しても、中身の指紋で見分ける
@@ -388,6 +405,91 @@ exec /bin/ps "$@"
     check('record=no' not in r.stdout,'記録したときは record=no を出さない')
     r=run(extra={**tool_env,'LANES_CHECK_CMD':simple}); check('skip=same-tree' in r.stdout,'単純な形は再利用する')
     import shutil as _sh; _sh.rmtree(repo/'.lanes')
+
+    # ---- FIFO（名前付きパイプ）で止まらない（Issue #7） ----
+    # 経緯: 状態の指紋づくりは、普通のファイルかを名前で確かめてから、書き手を待つ普通の open で開いていた。確かめた直後に
+    # FIFO へ差し替えられると、書き手が現れるまで open が返らず、chk-run.sh も問い合わせ（レビューの起動）も止まる。
+    # 待たずに開き、開いた後の記述子で種別を確かめる（普通のファイルでなければ「読めない」扱いで再利用を止める）。
+    def run_within(args, extra=None, limit=60):
+        # 時間内に終わること。時間切れなら、止まった子（FIFO を開こうとして待つ補助の Python）ごと止めて None を返す
+        p=subprocess.Popen(['bash',str(lanes/'chk-run.sh'),str(repo),*args],env={**env,**(extra or {})},
+                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True)
+        try:
+            out,err=p.communicate(timeout=limit)
+            return subprocess.CompletedProcess(p.args,p.returncode,out,err)
+        except subprocess.TimeoutExpired:
+            try: os.killpg(p.pid,9)
+            except ProcessLookupError: pass
+            p.communicate()
+            return None
+    # (1) 確認コマンドが名前で呼ぶ実行ファイルが、PATH の中の実行できる FIFO（which はこれも返す）。中身の指紋と #! の 1 行目の
+    #     読み取りの両方を通る。bash に FIFO を実行させると bash 自身が止まるので、確認コマンドは実際には実行しない形にする
+    fifo_dir=root/'fifo-tools'; fifo_dir.mkdir()
+    fifo_tool=fifo_dir/'fifo-tool'; os.mkfifo(fifo_tool); fifo_tool.chmod(0o755)
+    (root/'passed.tsv').write_text('')
+    r=run_within([str(stable_port),str(root/'out')],{'PATH':str(fifo_dir)+os.pathsep+env['PATH'],'LANES_CHECK_CMD':'true || fifo-tool --x'})
+    check(r is not None,'確認コマンドが呼ぶ実行ファイルが FIFO でも、状態の指紋づくりで止まらない')
+    check(r.returncode==0 and 'check=0' in r.stdout and 'recorded=' not in r.stdout,'実行ファイルが FIFO なら、回すが記録しない')
+    check('record=no reason=unresolvable（' in r.stdout and '読めないファイル: ' in r.stdout and 'fifo-tool' in r.stdout,
+          '実行ファイルが FIFO で記録しない理由を出す（FIFO を空のファイルとして数えない）')
+    fifo_tool.unlink()
+    # (2)(3) 確かめた直後の差し替え。補助の Python を、決めた所で FIFO へ差し替える包みに替える（LANES_PY_FIXED で渡す。キットの作りは
+    # そのまま）。確認コマンドを動かさない問い合わせ（--query）で回す（.lanes/check.sh を FIFO にすると確認コマンド自体が止まるため）
+    def shim_for(target, when):
+        # when=isfile: 状態の指紋づくりが os.path.isfile(target) で「普通のファイル」と答えた直後に 1 回だけ差し替える
+        # when=start : 状態の指紋づくりの最初（シェル側が確かめた後・Python が読む前）に 1 回だけ差し替える
+        marker=root/('swapped-'+target.name)
+        marker.unlink(missing_ok=True)
+        prelude=f'''import os as _o
+_T, _W, _M = {os.path.realpath(target)!r}, {when!r}, {str(marker)!r}
+def _swap():
+    open(_M, "w").close(); _o.unlink(_T); _o.mkfifo(_T)
+if _W == "start" and not _o.path.exists(_M):
+    _swap()
+_isfile = _o.path.isfile
+def _hooked(p):
+    r = _isfile(p)
+    if r and _W == "isfile" and not _o.path.exists(_M) and _o.path.realpath(p) == _T:
+        _swap()
+    return r
+_o.path.isfile = _hooked
+'''
+        shim=root/'py-shim'
+        shim.write_text('#!/usr/bin/env python3\n'
+                        'import os, sys\n'
+                        f'PRELUDE = {prelude!r}\n'
+                        'real, args = sys.executable, sys.argv[1:]\n'
+                        'if args[:2] == ["-I", "-"]:\n'
+                        '    code = sys.stdin.read()\n'
+                        '    if "def hash_file_hex" in code:\n'
+                        '        code = PRELUDE + code\n'
+                        '    os.execv(real, [real, "-I", "-c", code, *args[2:]])\n'
+                        'os.execv(real, [real, *args])\n')
+        shim.chmod(0o755)
+        return {'LANES_PY_FIXED':str(shim)}, marker
+    # (2) 追跡ファイルが、普通のファイルと確かめた直後に FIFO へ差し替わる
+    probe=repo/'fifo-probe.txt'; probe.write_text('GOOD')
+    git('add','fifo-probe.txt'); git('commit','-qm','test: FIFO の差し替えの対象')
+    (root/'passed.tsv').write_text('')
+    r=run(); check(r.returncode==0 and 'recorded=' in r.stdout,'FIFO の差し替えの前提: 記録する')
+    extra,marker=shim_for(probe,'isfile')
+    r=run_within(['--query'],extra)
+    check(marker.exists(),'追跡ファイルを確かめた直後に FIFO へ差し替えた（差し替えの包みが効いている）')
+    check(r is not None,'追跡ファイルが確かめた直後に FIFO へ差し替わっても、問い合わせは止まらない')
+    check(r.returncode==1 and r.stdout.strip()=='reuse=no reason=unresolvable','差し替わった追跡ファイルは中身を証明できないので使い回さない')
+    probe.unlink(); probe.write_text('GOOD')
+    git('rm','-q','fifo-probe.txt'); git('commit','-qm','test: FIFO の差し替えの対象を片付ける')
+    # (3) .lanes/check.sh が、シェル側で普通のファイルと確かめた後・Python が読む前に FIFO へ差し替わる
+    (repo/'.lanes').mkdir(); (repo/'.lanes/check.sh').write_text('#!/bin/bash\ntrue\n')
+    (root/'passed.tsv').write_text('')
+    r=run(); check(r.returncode==0 and '.lanes/check.sh' in r.stdout and 'recorded=' in r.stdout,'.lanes/check.sh の FIFO の差し替えの前提: 記録する')
+    extra,marker=shim_for(repo/'.lanes/check.sh','start')
+    r=run_within(['--query'],extra)
+    check(marker.exists(),'.lanes/check.sh を確かめた後に FIFO へ差し替えた（差し替えの包みが効いている）')
+    check(r is not None,'.lanes/check.sh が確かめた後に FIFO へ差し替わっても、問い合わせは止まらない')
+    check(r.returncode==1 and r.stdout.strip()=='reuse=no reason=unresolvable','差し替わった .lanes/check.sh は読めないので使い回さない')
+    _sh.rmtree(repo/'.lanes')
+
     # 記録の日時は時間帯の表記を固定しない（%Z）
     (root/'passed.tsv').write_text('')
     r=run('--force',extra={'TZ':'UTC'})
