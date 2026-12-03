@@ -19,12 +19,17 @@
 #      引数とパスを出さない（mkdir の try / 固定の文言）。文言を UTF-8 のバイト列で直に書くこと自体は、ここでは見分けられない
 #      （3.7 以降の python3 は、ロケールが C でも print が同じバイト列を出す）。
 #      起動ログの末尾が /. のときは、手前のファイルを起動ログにせずに止まる（作るフォルダを、書かれたままの引数から求めること）。
+#      作業ツリーの logs/ の直下の行き先の無いリンクの下の起動ログは、台帳を変えずに止まる（親を確かめてから台帳へ載せること）。
+#      親が、書かれたままの表記では長さの上限を超える起動ログは、整えた先を開かずに「フォルダを作れない」で止まる
+#      （作った後で、書かれたままの親をフォルダとして確かめること）。
 #      標準エラーを閉じていても、補助が決めた終了コードは同じ（無いコマンド・フォルダを作れない・起動ログがフォルダ・環境を受け取れない。文言を書けなくても止めないこと。コマンドを省いた呼び方は main と同じで、閉じると 1）
 #   7. 端の入力（消した作業場所・相対パスや - 始まりや空白と = と日本語を含む起動ログ・末尾が / や途中に // のある起動ログ・
 #      PATH が無い場所だけ・TMPPREFIX が書けない場所・名前だけのコマンド）でも起動できる
 #      （補助の前に外部コマンドを呼ばないこと / コマンドの名前の解決を足さないこと）
 #   8. 書き方の決まり（静的）: 補助へ乗り換える行までのシェルの部分が、許した命令の並びそのもの（1 行でも増えた・変わったら赤）。
 #      候補はちょうど 2 つ。補助の本文に一重引用符が無く、読み込むのは決まった標準ライブラリだけで、Python として読める
+#   9. 起動前点検（lanes-doctor.sh）は、detach-run.sh と同じ 2 つの場所を同じ順で見る（静的）。ある場所を ok の行に出し、
+#      無ければ注意だけで exit 0（NG にしない。detach-run.sh を使わない起動の前の点検を止めない）
 #   5〜7 は、呼び出し元のロケールなしと UTF-8 の 2 通りで回す。
 # 使い方: test-detach-run-helper.sh [<detach-run.sh>]
 #   引数を省くと、キットの lanes/detach-run.sh を確かめる。引数は、安全策を外した写しや直す前の版で赤になることを確かめるときに渡す。
@@ -334,6 +339,26 @@ for loc in '' LC_ALL=en_US.UTF-8; do
     stopped "$what・起動ログ $log" 1 "$MSG2" "$T/started-6"
   done
   [[ ! -e "$T/no-such-target-6" ]] || fail "$what: 行き先の無いリンクの先を作っている"
+  # 作業ツリーの logs/ の直下のリンクでも同じで、断る前後で台帳は変わらない（<リンク>/./. は整えると logs/<リンク> になるので、
+  # 台帳へ載せる処理が親の確かめより前に動くと file:<リンク> が載る。台帳は 1 で作ったもの）
+  [[ -s "$W/logs/.lanes-records" ]] || fail "$what: 作業ツリーの模型の台帳が無い（用意が誤り）"
+  rm -f -- "$W/logs/dangling6"; ln -s "$T/no-such-target-6w" "$W/logs/dangling6"
+  cp -p -- "$W/logs/.lanes-records" "$T/records6.before"
+  for log in "$W/logs/dangling6/./." "$W/logs/dangling6/./run.log"; do
+    run "$DETACH" "$W" $loc -- "$log" /usr/bin/touch "$T/started-6"
+    stopped "$what・起動ログ $log" 1 "$MSG2" "$T/started-6"
+  done
+  cmp -s "$T/records6.before" "$W/logs/.lanes-records" || fail "$what: logs/ の直下の行き先の無いリンクの下の起動ログを断ったのに、台帳が変わった"
+  [[ ! -e "$T/no-such-target-6w" ]] || fail "$what: logs/ の直下の行き先の無いリンクの先を作っている"
+  # 親が、書かれたままの表記では長さの上限を超える（./ を挟んで伸ばした）起動ログは、整えた先（/dev/null・その下の普通のファイル）を
+  # 開かずに「フォルダを作れない」で止まる（書かれたままの親を確かめること。前の版のシェルの mkdir -p と同じ）。
+  # 長さは Linux の上限（4096 バイト）も超えるようにする
+  long6="${(l:4400::./:):-}"
+  for log in "/dev/${long6}null" "$T/out-logs/${long6}long6.log"; do
+    run "$DETACH" "$W" $loc -- "$log" /usr/bin/touch "$T/started-6"
+    stopped "$what・親が長さの上限を超える起動ログ（${log[1,5]}… ${#log} バイト）" 1 "$MSG2" "$T/started-6"
+  done
+  [[ ! -e "$T/out-logs/long6.log" ]] || fail "$what: 親が長さの上限を超える起動ログで、整えた先のファイルを作った"
   for log in "$T/dot6/dir/x.log/." "$T/dot6/dir/." "$T/dot6/new/."; do
     run "$DETACH" "$W" $loc -- "$log" /usr/bin/touch "$T/started-6"
     stopped "$what・起動ログ $log" 2 "$MSG_OPEN" "$T/started-6"
@@ -357,7 +382,7 @@ for loc in '' LC_ALL=en_US.UTF-8; do
   run "$DETACH" "$W" $loc -- "$T/out-logs/6.log" /usr/bin/true
   launched "$what・成功"
 done
-pass "終了コードと文言（空 1・不足 2・無いコマンド 2・フォルダを作れない 1・起動ログがフォルダ 2・成功 0）。文言は固定で、引数・パス・例外の本文を出さない。末尾が /. の起動ログは、手前のファイルを起動ログにせずに止まる。標準エラーを閉じていても終了コードは同じ（ロケール 2 通りで同じ）"
+pass "終了コードと文言（空 1・不足 2・無いコマンド 2・フォルダを作れない 1・起動ログがフォルダ 2・成功 0）。文言は固定で、引数・パス・例外の本文を出さない。末尾が /. の起動ログは、手前のファイルを起動ログにせずに止まる。行き先の無いリンクの下の起動ログは、台帳を変えずに止まる。親が書かれたままでは長さの上限を超える起動ログは、整えた先を開かずに止まる。標準エラーを閉じていても、補助が決める 4 つの失敗（無いコマンド・フォルダを作れない・起動ログがフォルダ・環境を受け取れない）の終了コードは同じ（コマンドを省いた呼び方は前と同じく、閉じると 1）。ロケール 2 通りで同じ"
 
 # ---- 7. 端の入力でも起動できる ----
 mkdir -p "$T/bin7"
@@ -437,5 +462,40 @@ print -r -- "${(F)body}" > "$T/body.py"
 /usr/bin/env -i "$REAL" -I -S -c 'import sys; compile(open(sys.argv[1], "rb").read(), "body", "exec", dont_inherit=True)' "$T/body.py" 2> "$T/err" \
   || { cat "$T/err" >&2; fail "補助の本文が Python として読めない"; }
 pass "書き方の決まり（静的）: 乗り換える行までのシェルの部分が、許した命令の並びそのもの・候補はちょうど 2 つ・本文に一重引用符が無く、決まった標準ライブラリだけを読み、Python として読める"
+
+# ---- 9. 起動前点検（lanes-doctor.sh）が、detach-run.sh と同じ場所・同じ順で python3 を見る ----
+# 候補の行は、detach-run.sh の候補（8 で C1・C2 と照らした）と同じ 2 つ・同じ順の 1 行だけ（静的）
+DOCTOR="$LANES_DIR/lanes-doctor.sh"
+DOCTOR_SRC="$(<"$DOCTOR")"
+drows=("${(@f)DOCTOR_SRC}")
+dline9="for detach_py_candidate in $C1 $C2; do"
+found=(${(M)drows:#*detach_py_candidate in *})
+[[ "${(F)found}" == "$dline9" ]] || fail "lanes-doctor.sh の python3 の候補が、detach-run.sh と同じ 2 つの場所（この順）の 1 行になっていない"
+# 空の環境と作り物の変数だけで回す（構成は claude だけ・CLI はスタブ。本物の CLI は動かさない）: doctor9 <lanes-doctor.sh> → rc・$T/doctor.out
+doctor9() {
+  rc=0
+  /usr/bin/env -i HOME="$H" LOGNAME=fake-user PATH="$LANES_DIR/tests/stubs:/usr/bin:/bin" XDG_CONFIG_HOME="$H/.config" \
+    LANES_CONF="$T/no-such.conf" LANES_TOOLS=claude /bin/zsh -f "$1" > "$T/doctor.out" 2>&1 < /dev/null || rc=$?
+}
+# (a) 決まった場所にある（この機械で detach-run.sh が選ぶもの = REAL）: ok の行にその場所を出し、注意は出さない
+doctor9 "$DOCTOR"
+grep -qxF -- "ok   detach-run.sh の python3: $REAL" "$T/doctor.out" \
+  || { cat "$T/doctor.out" >&2; fail "lanes-doctor.sh が、detach-run.sh の選ぶ python3（$REAL）を ok の行に出さない"; }
+if grep -q '^注意 detach-run.sh' "$T/doctor.out"; then cat "$T/doctor.out" >&2; fail "lanes-doctor.sh が、python3 があるのに注意を出した"; fi
+(( rc == 0 )) || { cat "$T/doctor.out" >&2; fail "lanes-doctor.sh がそろっている構成で exit 0 にならない（rc=$rc。用意が誤り）"; }
+# (b) どちらにも無い（候補の行だけを、無い場所に置き換えた写し。ほかのファイルは本物へのリンク）: 注意だけで、NG にしない（exit 0）
+K9="$T/kit9"; mkdir -p "$K9" "$T/w9"
+for f in "$LANES_DIR"/*(N); do [[ "${f:t}" == lanes-doctor.sh ]] || ln -s "$f" "$K9/${f:t}"; done
+new9="for detach_py_candidate in ${(q)T}/w9/none1 ${(q)T}/w9/none2; do"
+body="${DOCTOR_SRC//$dline9/$new9}"
+[[ "$body" != *"$dline9"* && "$body" == *"$new9"* ]] || fail "lanes-doctor.sh の写しを作れない（候補の行が決まった形でない・置き換えが効いていない）"
+print -r -- "$body" > "$K9/lanes-doctor.sh"
+doctor9 "$K9/lanes-doctor.sh"
+grep -q '^注意 detach-run.sh が切り離しに使う python3 が、決まった場所' "$T/doctor.out" && (( rc == 0 )) \
+  || { cat "$T/doctor.out" >&2; fail "detach-run.sh の python3 が決まった場所に無いとき、lanes-doctor.sh が注意だけ（exit 0）にならない（rc=$rc）"; }
+if grep -qE '^(ok|NG)   detach-run\.sh' "$T/doctor.out"; then
+  cat "$T/doctor.out" >&2; fail "detach-run.sh の python3 が決まった場所に無いのに、lanes-doctor.sh が ok か NG の行を出した"
+fi
+pass "起動前点検（lanes-doctor.sh）は、detach-run.sh と同じ 2 つの場所を同じ順で見て、ある場所を ok の行に出し、無ければ注意だけ（NG にしない）"
 
 print -r -- "合格 $count 件"
