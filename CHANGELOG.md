@@ -186,17 +186,23 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   which the kit's launchers also read) and that a terminal can be used as the launch log (Issues #27, #31).
 - `_common.sh` の監督役: 止めたランチャが監督役の回収を待つ間、0.1 秒ごとに全プロセスの一覧（`ps -axo`）を取っていたのを、監督役 1 つだけを聞く形にした
   （監督役が終わった後は `ps` も呼ばない）。番号が空いたかは OS に直接聞き、`ps` の失敗を「終わった」と読まない（確かめられないまま上限に着けば、今までどおり 3）。
-  開始時刻の照合・TERM を 1 回だけ送ること・待ちの上限（12 秒 + 40 × `ps` 1 回の最長。最長 132 秒）は変えていない。あわせて、監督役の停止の最後で
-  同じ所属の確認が続けて 2 回あったのを 1 回にまとめ、停止 1 回あたりの `ps` を 1〜2 回減らした。`lanes/tests/test-common-process.sh` に、外側が全プロセスの
-  一覧を取らないこと・外側の `ps` が失敗し続けると上限で 3 になること・監督役の止め方でも開始時刻が合わなければ TERM を送らないこと・停止の最後にメンバーが
-  残れば回収未確認になることを足した（Issue #64）。
+  1 つの番号だけを聞く `ps` は全プロセスの一覧の `ps` より 10 倍ほど軽く、その時間だけでは監督役（一覧を何度も取る）の遅さを測れないので、上限に着いても
+  終わらないときだけ一覧を 1 回取って重さを測り、延ばせるなら待ち続ける（平常の停止では一覧を取らない）。開始時刻の照合・TERM を 1 回だけ送ること・
+  待ちの上限の式（12 秒 + 40 × `ps` 1 回の最長。最長 132 秒）は変えていない。あわせて、監督役の停止の最後で同じ所属の確認が続けて 2 回あったのを 1 回に
+  まとめ、停止 1 回あたりの `ps` を 1〜2 回減らした。`lanes/tests/test-common-process.sh` に、外側が平常の待ちの間に全プロセスの一覧を取らないこと・
+  一覧だけが 1 回 2 秒かかっても止めたランチャが 143 で終わること・外側の `ps` が失敗し続けると上限で 3 になること・監督役の止め方でも開始時刻が
+  合わなければ TERM を送らないこと・停止の最後にメンバーが残れば回収未確認になることを足した（Issue #64）。
   / The supervisor in `_common.sh`: while a stopped launcher waits for the supervisor to finish reaping, it no longer lists every process (`ps -axo`)
   every 0.1 seconds; it asks about the supervisor alone (and runs no `ps` once the supervisor is gone). Whether the process ID is gone is asked of the
-  OS directly, so a failed `ps` is not read as "finished" (reaching the cap while unconfirmed still means 3). Start-time matching, sending TERM only
-  once, and the wait cap (12 seconds + 40 × the slowest `ps` call, at most 132 seconds) are unchanged. The membership check that ran twice in a row
-  at the end of the supervisor's stop is now done once, saving one or two `ps` calls per stop. `lanes/tests/test-common-process.sh` gains cases checking
-  that the outer side never lists all processes, that a persistently failing outer `ps` ends with 3 at the cap, that the supervisor stop path also
-  sends no TERM when the start time does not match, and that a member left at the end of a stop is reported as reaping unconfirmed (Issue #64).
+  OS directly, so a failed `ps` is not read as "finished" (reaching the cap while unconfirmed still means 3). Because a single-process `ps` is about
+  ten times lighter than the full listing the supervisor keeps taking, its time alone cannot gauge how slow the supervisor is; only when the cap is
+  reached and the supervisor is still there does the outer side take one listing to measure its cost and keep waiting if the cap can be extended
+  (a normal stop takes no listing). Start-time matching, sending TERM only once, and the cap formula (12 seconds + 40 × the slowest `ps` call, at most
+  132 seconds) are unchanged. The membership check that ran twice in a row at the end of the supervisor's stop is now done once, saving one or two
+  `ps` calls per stop. `lanes/tests/test-common-process.sh` gains cases checking that the outer side takes no full listing during the normal wait,
+  that a stopped launcher still ends with 143 when only the full listing takes 2 seconds per call, that a persistently failing outer `ps` ends with 3
+  at the cap, that the supervisor stop path also sends no TERM when the start time does not match, and that a member left at the end of a stop is
+  reported as reaping unconfirmed (Issue #64).
 
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 
