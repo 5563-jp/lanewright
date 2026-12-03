@@ -254,20 +254,14 @@ def tokenize(text, start=0, stop_paren=False):
             toks.append(("op", "\n"))
             i += 1
             for strip_tab, delim, delim_quoted, mark in heredocs:
-                j = i
-                while j < n:
-                    nl = text.find("\n", j)
-                    line = text[j:n if nl < 0 else nl].rstrip("\r")
-                    if (line.lstrip("\t") if strip_tab else line) == delim:
-                        body = text[i:j]
-                        mark[1].append(body)
-                        if not delim_quoted:
-                            scan_double(body, 0, mark[3], close=None)
-                        i = n if nl < 0 else nl + 1
-                        break
-                    j = n if nl < 0 else nl + 1
-                else:
+                end = re.compile("^" + ("\t*" if strip_tab else "") + re.escape(delim) + "\r*$", re.M).search(text, i)
+                if end is None:
                     break   # 終わりの印の行が無い: ヒアドキュメントとして扱わず、続きをコマンドとして読む
+                body = text[i:end.start()]
+                mark[1].append(body)
+                if not delim_quoted:
+                    scan_double(body, 0, mark[3], close=None)
+                i = min(end.end() + 1, n)
             heredocs.clear()
         else:
             op = next((x for x in OPS if text.startswith(x, i)), None)
