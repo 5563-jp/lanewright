@@ -945,6 +945,27 @@ def same(table, pid, start):
     row = table.get(pid)
     return row is not None and row[2] == start and not row[3].startswith("Z")
 
+def same_one(pid, start):
+    # 1 つの pid だけを問い合わせる（全プロセスの一覧を取らない。Issue #64）。True = 開始時刻の合う同じプロセスが生きている /
+    # False = 終わった（番号が空いた・別の開始時刻のプロセスに使い回された・ゾンビ）/ 例外 = 確かめられない。
+    # ps -p は、番号が無いときも失敗のときも 0 以外で終わるので、番号が空いたことは OS に直接聞く（ps の失敗を「終わった」と読まない）。
+    # pid 0 と負の数は、kill がプロセス集団への問い合わせになるので使わない
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass   # 別の利用者のプロセスが番号を使っている。開始時刻で見分ける
+    p = subprocess.run(["ps", "-o", "lstart=,stat=", "-p", str(pid)],
+                       capture_output=True, text=True, errors="replace", timeout=3,
+                       env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
+    fields = p.stdout.split()
+    if p.returncode or len(fields) != 6:
+        raise RuntimeError("プロセスを確かめられない")
+    return " ".join(fields[:5]) == start and not fields[5].startswith("Z")
+
 def caller_environ():
     # 呼び出し元のシェルの環境変数（lanes_start_child が fd 3 のパイプで渡す「名前=値」の NUL 区切り。最後に空の 1 件を置くので、
     # 終わりが NUL 2 つなら最後まで読めた）。読めない・途中で切れている・形が違うときは None。値はメモリに置くだけで、出力・保存しない
@@ -1057,11 +1078,15 @@ class Family:
         self.send(signal.SIGKILL)
         if child is not None:
             child.wait()
+        # 最後の判定は、毎回の所属の確認の結果をそのまま使う（直後にもう一度確かめない。間に待ちも信号も無く、同じ確認を繰り返すだけで
+        # ps が増えるので。Issue #64）。上限の時点でメンバーが残っていれば False（監督役は再試行して回収を確かめてから 3）
         deadline = time.monotonic() + 2
-        while self.collect() and time.monotonic() < deadline:
+        while self.collect():
+            if time.monotonic() >= deadline:
+                return False
             self.send(signal.SIGKILL)
             time.sleep(0.1)
-        return not self.collect()
+        return True
 
 def main():
     if sys.argv[1] == "owns-child":
@@ -1095,12 +1120,13 @@ def main():
         # 監督役だけが、既に独立した孫の追跡情報も持っている。外側から KILL せず、開始時刻が合うと確かめてから TERM を 1 回送り、終わるのを待つ。
         # 待ちの上限は、平常時は 12 秒。監督役の停止 1 回は、TERM の猶予 5 秒・KILL の確認 2 秒と ps 20 回ほどなので、ps が遅い（機械が混んでいる）
         # ときは、その分だけ延ばす: 12 秒 + 40 × ここで測った ps 1 回の時間の最長（3 秒で頭打ち。どんなに遅くても 132 秒であきらめる。Issue #57）。
-        # ps が一時的に失敗しても、すぐにはあきらめない。上限の時点で、生きている・確かめられないなら 3（回収を確かめられない）
+        # ps が一時的に失敗しても、すぐにはあきらめない。上限の時点で、生きている・確かめられないなら 3（回収を確かめられない）。
+        # 聞くのは監督役 1 つだけ（全プロセスの一覧を 0.1 秒ごとに取らない。番号が空けば ps も呼ばない。Issue #64）
         began, slowest, signalled = time.monotonic(), 0.0, False
         while True:
             asked = time.monotonic()
             try:
-                alive = same(snapshot(), root, start)
+                alive = same_one(root, start)
             except Exception:
                 alive = None
             slowest = max(slowest, min(time.monotonic() - asked, 3.0))
