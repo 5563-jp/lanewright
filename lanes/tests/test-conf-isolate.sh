@@ -28,7 +28,8 @@
 #      出力の空・非空ではなく終了コードで判定し、空の値・0・未設定の呼び出しが 1 回でもあれば赤にする（selftest.sh の写しで守りを外して確かめる）。
 #      偽の git は 1 以外の呼び出しでは本物の git を起動しない（守りを外した試験でも、手元の本物のシステム設定に触れない）。
 #      lanes/tests/test-*.sh 全本がコメントではない実行行の先頭で lanes_test_conf_isolate [--keep-tools] "$0" "$@"; shift を呼んでいること
-#   5. 作り物の汚染環境・未ログイン偽 HOME の下で実テストを直接回して緑になり、既存の lanes/__pycache__/ を誤検出しないこと
+#   5. 作り物の汚染環境・未ログイン偽 HOME の下で軽い実テスト 4 本を直接回して緑になり、既存の lanes/__pycache__/ を誤検出しないこと
+#      （重い実テストは 2 節の隔離確認と 4 節の冒頭検査で直接実行の守りを確かめ、本体は selftest.sh の実行に任せる）
 set -euo pipefail
 source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 LANES_DIR="${0:A:h:h}"
@@ -797,7 +798,7 @@ for bad_h in "$T"/bad-hdr*.sh; do
 done
 pass "selftest.sh は README の 3 項目だけを渡し、自身の git もシステム設定を読まず（空の値・0・未設定の守り外しは赤）、小型キット対照試験とコメント除外の冒頭検査（全 28 本）が通る"
 
-# ---- 5. 作り物の汚染環境・未ログイン偽 HOME の下で実テストを直接回し、既存の __pycache__ を誤検出しない ----
+# ---- 5. 作り物の汚染環境・未ログイン偽 HOME の下で軽い実テストを直接回し、既存の __pycache__ を誤検出しない ----
 pycache_state() {
   python3 -I -B - "$1" <<'PY_CACHE_STATE'
 import hashlib, os, sys
@@ -862,31 +863,22 @@ run_direct_test() {
   pass "直接実行で緑・汚染設定とキャッシュ変化なし: $rel"
 }
 
+# 重い実テスト（test-chk-run.sh・test-chk-regressions.sh・test-review-dedup.sh・test-gemini-launcher.sh）は
+# 2 節の隔離確認と 4 節の冒頭検査で直接実行の守りを確かめ、本体は selftest.sh の実行に任せる（Issue #54）。
 for rel in \
   "lanes/tests/test-stop-guard.sh" \
   "lanes/tests/test-cleanup-pg-failures.sh"; do
   run_direct_test "$rel"
 done
 
-typeset -a partial_reasons
-partial_reasons=()
 if /bin/ps -p "$$" >/dev/null 2>&1; then
   for rel in \
-    "lanes/tests/test-chk-run.sh" \
-    "lanes/tests/test-chk-regressions.sh" \
     "lanes/tests/test-lanes-monitor.sh" \
-    "lanes/tests/test-prepare-screen-qa.sh" \
-    "lanes/tests/test-review-dedup.sh"; do
+    "lanes/tests/test-prepare-screen-qa.sh"; do
     run_direct_test "$rel"
   done
-  if /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-write*)' /usr/bin/true 2>/dev/null; then
-    run_direct_test "lanes/tests/test-gemini-launcher.sh"
-  else
-    partial_reasons+=("入れ子の sandbox-exec が制限されているため test-gemini-launcher.sh の直接通し実行は省略")
-  fi
 else
-  partial_reasons+=("端末サンドボックス内で /bin/ps と入れ子の sandbox-exec が制限されているため、6 本の直接通し実行は省略（--verify と selftest.sh で実行）")
+  print -r -- "LANES_PARTIAL: 端末サンドボックス内で /bin/ps が制限されているため、2 本の直接通し実行は省略（--verify と selftest.sh で実行）"
 fi
 
-(( ! ${#partial_reasons} )) || print -r -- "LANES_PARTIAL: ${(j:・:)partial_reasons}"
 print -r -- "PASS: $count 件"

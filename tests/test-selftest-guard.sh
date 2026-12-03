@@ -21,7 +21,14 @@
 #   - キットのリポを git が読めないとき（所有者の違うコピー・その worktree・所有者の違う外側のリポの下に置いたキット・キットの .git が読めず
 #     外側の別のリポを見ている）は、比べずに「変化なし」と言わず、テストを始めずに理由と直し方を出して exit 2 になること。
 #     所有者が違っても git の共通設定の safe.directory で許せば進んで本当に比べ（書き換える偽テストは赤）、読める外側のリポの下に置いたキットは
-#     外側を比べて進むこと（所有者違いは GIT_TEST_ASSUME_DIFFERENT_OWNER=1 で模擬。見ない git では LANES_PARTIAL で省く）
+#     外側を比べて進むこと（所有者違いは GIT_TEST_ASSUME_DIFFERENT_OWNER=1 で模擬。見ない git では LANES_PARTIAL で省く）。
+#     キットの .git が無い場所を指すファイルでも止まり、git の 1 行だけの答えを途中で切らずに出すこと
+#   - .git がどこにも無いキット（git の管理外）は止めずに回すが、最後の行は「変化なし」ではなく、前後を比べていないと出すこと
+#     （上のフォルダに .git がある端末ではその場面を作れないので LANES_PARTIAL で省く）
+#   - リポ全体は読めても一部（キットの中のファイル・索引・hooks のフォルダ・packed-refs）を読めないときは、比べずに「変化なし」と言わず、テストを始めずに読めない種類と理由と
+#     直し方を出して exit 2 になること。テストの後に読めなくなったら「読めなくなった」と出して赤になること（chmod 000 でも読める root などでは省く）
+#   - 追跡していたフォルダを同じ名前のファイルに置き換えた作業ツリーでは、読めないと誤って止まらず、変わらなければ「変化なし」、そのファイルの中身が変われば赤になること
+#   - python3 が無い PATH では、権限の直し方ではなく「python3 が無い（キットの前提）」と出してテストを始めずに exit 2 になること
 # 本物のキットのリポには触らない（コピーにだけ書く）。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
@@ -319,7 +326,118 @@ else
     || { print -r -- "$OUT" >&2; fail "共通設定の safe.directory で許した所有者違いの作業ツリーで、キットに書く偽テストを赤にしない（rc=$ST_RC）"; }
   pass "所有者が違っても git の共通設定の safe.directory で許せば進み、前後を本当に比べる（書き換える偽テストは赤）"
 fi
+# キットの .git が、無い場所を指すファイル（本体を動かした worktree など）: git の答えが 1 行だけでも、途中で切らずに全部出す
+rsync -a --exclude .git "$copy/" "$outer/vendor/kit3/"
+print -r -- "gitdir: $T/no-such-gitdir" > "$outer/vendor/kit3/.git"
+expect_unreadable "$outer/vendor/kit3/selftest.sh" "キットの .git が無い場所を指している"
+[[ "${OUT:l}" == *"git の答え: fatal: not a git repository"* ]] \
+  || { print -r -- "$OUT" >&2; fail "git の 1 行だけの答えを途中で切った（行を配列にせずに切り出すと、文字の切り出しになる）"; }
+pass "git の 1 行だけの答えも、途中で切らずに出す"
 rm -rf -- "$outer"
+
+# ---- 比べていないのに「変化なし」と言わない残りの場面（Issue #51） ----
+# <フォルダ> から / まで上へたどって .git（フォルダ・ファイル・リンク）があるか（selftest.sh と同じたどり方）
+git_above() {
+  local d="${1:A}"
+  while :; do
+    [[ -e "$d/.git" || -L "$d/.git" ]] && return 0
+    [[ "$d" == / ]] && return 1
+    d="${d:h}"
+  done
+}
+# .git がどこにも無いキット（git の管理外）: 止めずに回すが、最後の行は「変化なし」ではなく、前後を比べていないことが分かる言い方にする。
+# 上のフォルダに .git がある端末（一時領域がリポの中にあるなど）では、その .git のリポを比べる場面になって作れないので省く
+mkdir -p "$T/nogit"
+rsync -a --exclude .git "$copy/" "$T/nogit/kit/"
+if git_above "$T/nogit/kit"; then
+  partial_reasons+=("一時領域の上のフォルダに .git があり、git の管理外のキットを作れないため、その場面の確かめを省略")
+else
+  st_home "$T/fh" "$T/nogit/kit/selftest.sh" tests/test-zz-ran.sh
+  (( ST_RC == 0 )) && [[ "$OUT" == *"キットのリポ: git の管理外"*"比べていない"* && "$OUT" != *"変化なし"* && -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "git の管理外のキットで、比べていないのに「変化なし」と出したか、止まった（rc=$ST_RC）"; }
+  pass "git の管理外のキットは止めずに回し、最後の行は「変化なし」ではなく、前後を比べていないと出す"
+fi
+rm -rf -- "$T/nogit"
+# リポ全体は読めるが一部だけを読めない: テストを始める前なら、理由と直し方を出して exit 2（偽テストは動かない）。
+# テストの後に読めなくなったら赤（「読めなくなった」と出す）。読めなくするのは chmod 000 なので、それでも読める（root など）ときは省く
+fake test-zz-lose-index.sh 'chmod 000 "$KIT/.git/index"'
+unread="$copy/zz-unreadable.txt"
+print -r -- x > "$unread"; chmod 000 "$unread"
+if [[ -r "$unread" ]]; then
+  partial_reasons+=("読み取りの権限を外しても読める（root など）ため、キットのリポの一部を読めない場面の確かめを省略")
+else
+  # 読めない未追跡のファイル: git status は中身を読まないので通り、中身の指紋（content）だけが読めない
+  st_home "$T/fh" "$copy/selftest.sh" tests/test-zz-ran.sh
+  chmod 600 "$unread"
+  (( ST_RC == 2 )) && [[ "$OUT" == *"キットのリポの一部を読めない（content）"*"content の答え: Permission denied"*"直し方:"* \
+    && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "キットの中に読めないファイルがあるのに、中身を比べずに進んだ（rc=$ST_RC）"; }
+  pass "キットの中に読めないファイルがあると、中身を比べられないので、テストを始めずに理由と直し方を出して exit 2"
+  # 読めない索引: status・content・index が読めない
+  chmod 000 "$copy/.git/index"
+  st_home "$T/fh" "$copy/selftest.sh" tests/test-zz-ran.sh
+  chmod 644 "$copy/.git/index"
+  (( ST_RC == 2 )) && [[ "$OUT" == *"キットのリポの一部を読めない（status・content・index）"*"index の答え: fatal: "*"直し方:"* \
+    && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "索引を読めないのに、理由を出して exit 2 で止まらない（rc=$ST_RC）"; }
+  pass "索引を読めないと、テストを始めずに読めない種類と理由を出して exit 2"
+  # テストの後に読めなくなった索引: 比べられないので赤
+  run_guard 1 test-zz-lose-index.sh
+  chmod 644 "$copy/.git/index"
+  [[ "$OUT" == *"キットのリポが変わった"*"index: テストの後に読めなくなった"* ]] \
+    || { print -r -- "$OUT" >&2; fail "テストの後に索引を読めなくなったのを、読めなくなったと赤にしない"; }
+  pass "テストの後にリポの一部を読めなくなったら、読めなくなったと出して赤"
+  # 読めない hooks/ のフォルダ: git はどこも失敗しない（中身を並べられないだけ）ので、hooks の種類だけが見つける
+  mkdir -p "$copy/.git/hooks"
+  hooks_mode="$(stat -f '%Lp' "$copy/.git/hooks")"
+  chmod 000 "$copy/.git/hooks"
+  st_home "$T/fh" "$copy/selftest.sh" tests/test-zz-ran.sh
+  chmod "$hooks_mode" "$copy/.git/hooks"
+  (( ST_RC == 2 )) && [[ "$OUT" == *"キットのリポの一部を読めない（hooks）"*"hooks の答え: 読めないフォルダ: hooks"*"直し方:"* \
+    && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "hooks のフォルダを読めないのに、中身を比べずに進んだ（rc=$ST_RC）"; }
+  pass "hooks のフォルダを読めないと、中身を比べられないので、テストを始めずに理由を出して exit 2"
+  # 読めない packed-refs（ref をまとめたファイル）: ref の一覧が失敗する（ref の値は変えない）
+  git -C "$copy" pack-refs --all
+  chmod 000 "$copy/.git/packed-refs"
+  st_home "$T/fh" "$copy/selftest.sh" tests/test-zz-ran.sh
+  chmod 644 "$copy/.git/packed-refs"
+  (( ST_RC == 2 )) && [[ "$OUT" == *"キットのリポの一部を読めない（refs"*"refs の答え: fatal: "*"直し方:"* \
+    && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "packed-refs を読めないのに、理由を出して exit 2 で止まらない（rc=$ST_RC）"; }
+  pass "ref をまとめたファイル（packed-refs）を読めないと、テストを始めずに読めない種類と理由を出して exit 2"
+fi
+rm -f -- "$unread"
+
+# 追跡していたフォルダを同じ名前のファイルに置き換えた作業ツリー: git から見ればふつうの未保存の変更なので、
+# NotADirectoryError で「一部を読めない」と止めず、変わらなければ「変化なし」、そのファイルの中身が変われば content で赤
+head_dirfile="$(git -C "$copy" rev-parse HEAD)"
+fake test-zz-overwrite-dirfile.sh 'print -r -- after > "$KIT/zz-dir"'
+mkdir -p "$copy/zz-dir"; print -r -- tracked > "$copy/zz-dir/a.txt"
+git -C "$copy" add zz-dir/a.txt
+git -C "$copy" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm "test: 追跡フォルダ zz-dir"
+rm -rf -- "$copy/zz-dir"; print -r -- before > "$copy/zz-dir"
+run_guard 0 test-zz-clean.sh
+[[ "$OUT" == *"キットのリポ: 変化なし"* && "$OUT" != *"一部を読めない"* ]] \
+  || { print -r -- "$OUT" >&2; fail "フォルダを同じ名前のファイルに置き換えた作業ツリーで「変化なし」にならない"; }
+expect_red test-zz-overwrite-dirfile.sh content "フォルダを置き換えたファイルの中身の上書き"
+rm -f -- "$copy/zz-dir"
+git -C "$copy" reset -q --hard "$head_dirfile"
+pass "追跡フォルダを同じ名前のファイルに置き換えた作業ツリーでは誤って止まらず、変化なし・中身の変更を正しく判定する"
+
+# python3 が無い PATH: 「一部を読めない」や権限の直し方ではなく、「python3 が無い（キットの前提）」と出してテストを始めずに exit 2
+mkdir -p "$T/nopy-bin"
+for cmd_name in zsh sh git mktemp shasum cut sed sort stat readlink rm head tail grep tr wc ls chmod mkdir rmdir cp env; do
+  cmd_path="$(command -v "$cmd_name" || true)"
+  [[ -n "$cmd_path" ]] && ln -s "$cmd_path" "$T/nopy-bin/$cmd_name"
+done
+! ( PATH="$T/nopy-bin"; command -v python3 ) >/dev/null 2>&1 || fail "テスト用の PATH に python3 が残っている"
+st_home "$T/fh" "$copy/selftest.sh" tests/test-zz-ran.sh PATH="$T/nopy-bin"
+(( ST_RC == 2 )) && [[ "$OUT" == *"python3 が無い（キットの前提）"* \
+  && "$OUT" != *"一部を読めない"* && "$OUT" != *"持ち主と権限"* && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+  || { print -r -- "$OUT" >&2; fail "python3 が無い PATH で、前提不足の見出しで exit 2 にならない（rc=$ST_RC）"; }
+rm -rf -- "$T/nopy-bin"
+pass "python3 が無い PATH では、権限の直し方ではなく「python3 が無い（キットの前提）」と出してテストを始めずに exit 2"
 
 # 片付けたあとは、何もしない偽テストがまた緑（見張りが前の状態を引きずらない）
 run_guard 0 test-zz-clean.sh
