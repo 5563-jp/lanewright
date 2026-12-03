@@ -7,6 +7,37 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 ## [Unreleased]
 
 ### 直したこと / Fixed
+- `lanes/run-gemini.sh`: 道具の許可で断られた（`result.denied_actions` が空でない）あと、最初の 1 行（「これから確認します」など）だけ出して終わると、
+  応答が空でないため `EXIT:0`（成功・変更なし）になっていた不具合を直した（Issue #53）。道具を断られ、かつ作業ツリーに変更が無いとき（または従来どおり
+  応答が空のとき）は、応答の有無に関わらず `EXIT:3`（メモに断られた操作の名前）にする。断られた後に別のやり方で許可範囲の変更とメッセージと応答を残して
+  `SUCCESS` になったときは、今までどおり成功になる。
+  / `lanes/run-gemini.sh`: when a tool call was denied (`result.denied_actions` non-empty) after printing only a short opening line, the non-empty
+  response previously caused the run to finish with `EXIT:0` ("no changes") as a false success (Issue #53). Runs with denied actions and no working-tree
+  changes (or an empty response, as before) now exit with 3 and record the denied action names regardless of whether response text is present; runs that
+  leave allowed changes, a commit message, and a non-empty response with `SUCCESS` after a denial still succeed as before.
+- `lanes/run-gemini.sh`: `--allow-path` に作業場所で既にあるフォルダを末尾の `/` 無し（例: `--allow-path src`）で渡すと、完全一致のファイル指定として
+  起動し、レーンが最後まで働いた後の保存段階で範囲外（`EXIT:4`）になっていた不具合を直した（Issue #45）。起動前の検査（`--dry-run` を含む）で、末尾 `/` 無しの
+  値が作業場所内の既存のフォルダ（シンボリックリンクを除く実ディレクトリ）を指していたら、`agy` を起動せずに案内（「フォルダなら git が記録する綴りに合わせて
+  末尾に `/` を付ける」。入力をそのまま正解例として表示しない）を出して `EXIT:2` で止める。保存前・保存時の検査（`check`・`stage`）は変えず、まだ無いパスと
+  フォルダへのシンボリックリンク自体は今までどおり完全一致（`/` 無し）として扱い、利用者向けの説明（`docs/roles.md`・`lanes/README.md`・`skills/lanes/SKILL.md`）にも
+  フォルダへのリンク自体を変えるときは `/` を付けないことを明記した。
+  / `lanes/run-gemini.sh`: passing an existing directory to `--allow-path` without a trailing `/` (for example, `--allow-path src`) previously started as
+  an exact-file rule and failed with `EXIT:4` only at commit time after the lane finished working (Issue #45). Pre-launch validation (including
+  `--dry-run`) now stops before starting `agy` with `EXIT:2` and a hint to add a trailing `/` matching the path spelling recorded by `git` (without echoing
+  the raw input as a suggested path) when a value without `/` points to an existing non-symlink directory inside the worktree; post-run `check` / `stage`
+  validation is unchanged, non-existent paths and directory symlinks continue to be treated as exact matches (without `/`), and the user-facing docs
+  (`docs/roles.md`, `lanes/README.md`, `skills/lanes/SKILL.md`) now note not to add `/` when updating a directory symlink itself.
+- `lanes/tests/test-gemini-launcher.sh`: `noout` の場面で `export GEMINI_NOOUTPUT_SEC=2` と置いた値が次の `scratch_links` の場面まで残り、並列実行などの負荷で
+  無出力停止（`EXIT:8`）になっていた不具合と、`active_test` の場面で子の睡眠時間（4 秒）と idle 猶予（`GEMINI_IDLE_GRACE=5`）の差が 1 秒しかなく負荷で揺れていた
+  不具合を直した（Issue #56）。短い `GEMINI_NOOUTPUT_SEC=2` は `noout`・`noout_links` の呼び出しにだけ付け（`export` しない）、`active_test` は見張りの時計と両ログの
+  更新時刻を同じ固定基準にそろえて子が生きたまま `GEMINI_IDLE_GRACE=10` の猶予超過判定を 1 回通してから解放する形にし、スタブの `agy` が受け取った時間の見張り値を含む
+  起動印を一時ファイル経由で一度に公開して場面ごとに固定の期待値と照合するようにした。
+  / `lanes/tests/test-gemini-launcher.sh`: fixed two load-sensitive test flakes (Issue #56): `export GEMINI_NOOUTPUT_SEC=2` in `noout` leaked into the
+  following `scratch_links` case and could trigger a false no-output stop (`EXIT:8`) under load, and `active_test` left only a 1-second margin between the
+  child's 4-second sleep and `GEMINI_IDLE_GRACE=5`. Scoped `GEMINI_NOOUTPUT_SEC=2` to the `noout` and `noout_links` invocations without `export`, updated
+  `active_test` to align the monitor clock and both log modification times on a fixed epoch and advance once past `GEMINI_IDLE_GRACE=10` while the child is
+  still alive before releasing it, and atomically published the stub `agy` startup marker containing the received timer settings via `os.replace` to assert
+  the expected values without racing against early stops.
 - `chk-run.sh`（と問い合わせ `--query`）の入力の指紋づくりが、普通のファイルかを確かめた直後に FIFO（名前付きパイプ）へ差し替えられたファイルや、
   確認コマンドが名前で呼ぶ `PATH` の中の実行できる FIFO を開くところで、書き手が現れるまで止まりえた（Issue #7）。指紋のために中身を読む所
   （入力のファイル・追跡ファイル・リンクの行き先・生成物・確認コマンドの実行ファイルとその `#!`・`.lanes/check.sh`）は、1 つの関数で、待たずに開いて
