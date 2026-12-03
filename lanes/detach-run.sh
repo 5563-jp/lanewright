@@ -474,8 +474,24 @@ def tmux_pane(work):
             return False
         show(chunk)
         return bool(chunk)
+    def drop():
+        """起動ログの読み口を、流し終えた・流さないと分かった所で閉じる。握ったままだと、起動ログが端末のとき、コマンドが終わっても
+        端末の持ち主（SSH・script・疑似端末の親の側）が終端を受け取れず、--linger の間待たされる（付けない起動は、コマンドの終わりで閉じる）。
+        閉じたら -1 を入れる（二重に閉じない・番号を使い回した別の口を閉じない）。閉じた後の size・forward は、OSError で -1・False になる
+        （止まるのは流すことだけ）。閉じるのに失敗しても先へ進む（ここで投げると、終了コードの行も --linger の待ちも無くなる）"""
+        nonlocal log_r
+        if log_r >= 0:
+            fd, log_r = log_r, -1
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    # 流すのは、最初に普通のファイルと確かめられたときだけ。流さないもの（端末・/dev/zero など）は、コマンドが動いている間も握らない
+    following = size() >= 0
+    if not following:
+        drop()
     show(("lanes: 起動した pid %d。この画面を閉じても、Ctrl-C を押しても、起動したコマンドは止まらない（止めるのは kill %d）。" % (pid, pid)
-          + ("以下は起動ログの続き\n" if size() >= 0
+          + ("以下は起動ログの続き\n" if following
              else "今は、起動ログの続きをこの画面に流せない（起動ログが普通のファイルでないか、状態を取れない）\n")).encode("utf-8"))
     code = None
     while code is None:
@@ -490,6 +506,7 @@ def tmux_pane(work):
     end = size()
     while forward(end):
         pass
+    drop()   # 流し終えた。--linger の間は起動ログを握らない（終了コードの行より前に閉じる）
     code = os.WEXITSTATUS(code) if os.WIFEXITED(code) else 128 + os.WTERMSIG(code)
     show(("\n=== 終了: 終了コード %d。この画面は %d 秒後に閉じる ===\n" % (code, linger)).encode("utf-8"))
     time.sleep(linger)

@@ -23,10 +23,15 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   parent is reachable as a directory exactly as written, and otherwise exits with 1 ("cannot create the launch-log directory"), as up to 0.1.10,
   without touching the ledger (Issue #27).
 - `detach-run.sh --tmux`: 起動ログが端末（位置を持たない文字デバイス）のとき、読み口の位置を進められずに exit 2 で起動しなかった（付けない起動はできた）。
-  位置を進めるのを普通のファイルだけにし、付けないときと同じに起動するようにした（画面には流さず、最初の行で「今は、起動ログの続きをこの画面に流せない」と断る）（Issue #31）。
+  位置を進めるのを普通のファイルだけにし、付けないときと同じに起動するようにした（画面には流さず、最初の行で「今は、起動ログの続きをこの画面に流せない」と断る）。
+  画面の中の親は、流さない起動ログ（端末など）の読み口をすぐに、普通のファイルの読み口は流し終えた所（`--linger` の待ちの前）で閉じるので、コマンドが終われば、
+  端末の持ち主（SSH・`script`・疑似端末の親の側）は `--linger` を待たずに終端を受け取れる（付けないときと同じ）（Issue #31）。
   / `detach-run.sh --tmux`: a terminal (a character device without a file position) as the launch log made it exit with 2 because the read side
   could not be seeked (it worked without `--tmux`). It now seeks only regular files and starts the command as without `--tmux` (nothing is
-  forwarded to the pane, and the first line says so) (Issue #31).
+  forwarded to the pane, and the first line says so). The pane closes its read side of the launch log right away when it does not forward it
+  (a terminal, for example), and for a regular file as soon as it has finished forwarding (before waiting for `--linger`), so once the command
+  ends, whoever owns the terminal (SSH, `script`, the master side of a pseudo-terminal) gets end-of-file without waiting for `--linger`, as
+  without `--tmux` (Issue #31).
 - テスト: `lanes/tests/test-detach-run-tmux.sh` で、検査対象を起動して待つ所すべてに上限を置き（返らない退行で止まり続けない）、門を開ける直前の期限の場面に
   着いた印を必須にし、大量追記の場面では、上限を使い切っても読み口がすでに終端かを待たずに確かめ、赤のときは画面の中の親をプロセスグループごと止めて
   書き口を持つ子を残さないようにした。一時領域が、置いたファイルを直接実行できない設定（noexec）のときは、赤ではなく tmux の要る項目を省いて `緑(一部)` にする。

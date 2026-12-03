@@ -9,8 +9,9 @@
 #      作らない。PATH の tmux は動かない（PATH へ倒さないこと）
 #   4. 門（画面の側）: テストが相手役（呼び出し元）になって --tmux-pane を直に呼ぶ。合図を書かずに口を閉じたら、コマンドは始まらない。
 #      合図を書いたら始まり、画面に pid・起動ログの続き・終了コードが出て、--linger の秒数だけ待ってから終わる（待つ操作に渡る秒数を
-#      見張る写しで見る）。切り替われないコマンドは、失敗の印が返る。pid を受け取った後で画面の中の親が居なくなっても、合図を書けば
-#      コマンドは最後まで動く（門で待つこと / 結果を子が直に返すこと / --linger の秒数だけ待つこと）
+#      見張る写しで見る）。待つ間に開いているのは画面（0〜2）だけ（同じ写しが、そのとき開いている fd を出す）。切り替われないコマンドは、
+#      失敗の印が返る。pid を受け取った後で画面の中の親が居なくなっても、合図を書けばコマンドは最後まで動く
+#      （門で待つこと / 結果を子が直に返すこと / --linger の秒数だけ待つこと / 流し終えたら起動ログの読み口を閉じること）
 #   5. 相手の確かめと期限（画面の側）: 相手が同じ利用者だと OS が言わない（別の利用者の番号が返る・取れない）とき、画面の中の親は、
 #      受け取りの操作を 1 度も呼ばずに終わる（受け取りの操作を見張る写しで見る。子を作らない = pid を返さない。コマンドは始まらない）。
 #      相手がつないだまま何も送らない・合図を書かないときは、自分の期限で、コマンドを始めずに終わる
@@ -33,9 +34,11 @@
 #   9. 画面に pid・起動ログの続き・終了コードを出し、--linger の間は残して、過ぎたら自分で閉じる（短い正の値で、手で閉じずに見る）。
 #      0 ならすぐ閉じる（利用者の設定が「終わった画面を残す」でも）。同じ起動ログへの 2 回目は、今回の分だけを流す。画面の中の親の
 #      下に居るのは、起動したコマンドだけ。読み終わらない起動ログ（/dev/zero）と端末（疑似端末）は流さず、コマンドが終われば終了コードを
-#      出して閉じる。端末でも、付けないときと同じに起動できる
+#      出して閉じる。端末でも、付けないときと同じに起動でき、画面の中の親は端末を開いたままにしない（コマンドが自分の出力を閉じて
+#      動いている間も、終わった後の --linger の間も、疑似端末の親の側が終端になる）
 #      （待った後で終わること / remain-on-exit を切ること / 読み口を見出しの後ろへ進めること / 子の回収 /
-#      使わない環境の写しを閉じること / 流すのは普通のファイルだけ / 位置を進めるのは普通のファイルだけ）
+#      使わない環境の写しを閉じること / 流すのは普通のファイルだけ / 位置を進めるのは普通のファイルだけ /
+#      流さない起動ログの読み口は最初に閉じること）
 #  10. 画面で Ctrl-C・Ctrl-Z・Ctrl-\ を押しても、画面の中の親は動き続け（押した後の新しい出力が画面に届く）、セッションを閉じても、
 #      コマンドは最後まで動く（画面の中の親が、画面のキーを受け流すこと）
 #  11. 同じ名前のセッションがあれば <名前>-2。ほかのセッションには触らない。9 つとも埋まっていれば exit 2
@@ -192,10 +195,18 @@ STATE_FAULT='    def no_state(fd, real=os.fstat, calls=[]):
             raise OSError
         return real(fd)
     os.fstat = no_state'
-#  同じ所から、待つ操作（time.sleep）を「画面に秒数を出して、長くても 0.2 秒で戻る」ものに置き換える（終了コードを出した後で
-#  --linger の秒数だけ待つことを、その時間を待たずに・時計に頼らずに見る）
+#  同じ所から、待つ操作（time.sleep）を「画面に秒数と、そのとき 0〜2 のほかに開いている fd の番号を出して、長くても 0.2 秒で戻る」ものに
+#  置き換える（終了コードを出した後で --linger の秒数だけ待つことを、その時間を待たずに・時計に頼らずに見る。待つ間に、起動ログの
+#  読み口を握っていないことも見る。一覧を読むのに開いた口は、読み終わると閉じるので、状態を取れずに数えない）
 NAP_WATCH='    def nap(seconds, real=time.sleep):
-        say("TEST: 待つ %s 秒" % seconds)
+        held = []
+        for name in os.listdir("/dev/fd"):
+            try:
+                os.fstat(int(name))
+                held += [int(name)] if int(name) > 2 else []
+            except OSError:
+                pass
+        say("TEST: 待つ %s 秒（0〜2 のほかに開いている fd: %s）" % (seconds, ",".join(str(n) for n in sorted(held)) or "なし"))
         real(min(seconds, 0.2))
     time.sleep = nap'
 #  部品を読み込む行。この後ろで、受け取りの操作（ソケットの 6 つと、fd を直に読む os.read）を「画面に目印を出して、失敗する」ものに
@@ -630,12 +641,13 @@ caller_scene ack
   || fail "合図を書いたのに、通った印が返らない・コマンドが動かない・画面の中の親が終わらない: ${REPLY//$'\n'/ / }"
 [[ "$(<"$T/caller-ack.screen")" == "lanes: 起動した pid "<1->"$SCREEN_HEAD_REST"<1->"）。以下は起動ログの続き"$'\nstarted\nfinished\n\n=== 終了: 終了コード 7。この画面は 1 秒後に閉じる ===' ]] \
   || { cat "$T/caller-ack.screen" >&2; fail "画面に出るもの（pid・起動ログの続き・終了コード）が決まった形でない"; }
-# 終了コードを出した後で待つのは、--linger の秒数（待つ操作を見張る写しで見る。10 倍に延びても・縮んでも・待たなくても、赤になる）
+# 終了コードを出した後で待つのは、--linger の秒数（待つ操作を見張る写しで見る。10 倍に延びても・縮んでも・待たなくても、赤になる）。
+# 待つ間に開いているのは画面（0〜2）だけ（起動ログ = 普通のファイルの読み口は、流し終えたら閉じる。開いたままだと番号が出て赤）
 mkedit pane-nap "$NONE" "$STATUS_LINE" "$STATUS_LINE"$'\n'"$NAP_WATCH"
 caller_scene nap "$REPLY"
 [[ "$REPLY" == $'child-of-pane True\nown-session True\nanswer G\nstarted True\npane-exit 0\nlog started|' \
-    && "$(<"$T/caller-nap.screen")" == *$'\n=== 終了: 終了コード 7。この画面は 300 秒後に閉じる ===\nTEST: 待つ 300 秒' ]] \
-  || { cat "$T/caller-nap.screen" >&2; fail "終了コードを出した後で待つ時間が、--linger の秒数（300）でない・画面の中の親が終わらない: ${REPLY//$'\n'/ / }"; }
+    && "$(<"$T/caller-nap.screen")" == *$'\n=== 終了: 終了コード 7。この画面は 300 秒後に閉じる ===\nTEST: 待つ 300 秒（0〜2 のほかに開いている fd: なし）' ]] \
+  || { cat "$T/caller-nap.screen" >&2; fail "終了コードを出した後で待つ時間が、--linger の秒数（300）でない・待つ間に起動ログの読み口（0〜2 のほかの fd）を開いたまま・画面の中の親が終わらない: ${REPLY//$'\n'/ / }"; }
 caller_scene no-command
 [[ "$REPLY" == $'child-of-pane True\nown-session True\nanswer GF\npane-exit 2\nlog-bytes 0' ]] \
   || fail "切り替われないコマンドで、失敗の印が返らない・画面の中の親が終わらない・起動ログに何か書いた: ${REPLY//$'\n'/ / }"
@@ -645,7 +657,7 @@ caller_scene pane-killed
 caller_scene garbage
 [[ "$REPLY" == 'pane-exit 2' ]] || fail "形の違う中身を受け取った画面の中の親が、exit 2 で終わらない: $REPLY"
 no_work || fail "相手役の受け渡しのフォルダが残っている（用意が誤り）"
-pass "門（画面の側）: 合図を書かずに口を閉じたら、コマンドは始まらない。合図を書いたら始まり、画面に pid・起動ログの続き・終了コードが出て、--linger の秒数だけ待ってから終わる。切り替われないコマンドは失敗の印が返る。pid の後で画面の中の親が居なくなっても、合図を書けば最後まで動く"
+pass "門（画面の側）: 合図を書かずに口を閉じたら、コマンドは始まらない。合図を書いたら始まり、画面に pid・起動ログの続き・終了コードが出て、--linger の秒数だけ待ってから終わる（待つ間は、起動ログを開いていない）。切り替われないコマンドは失敗の印が返る。pid の後で画面の中の親が居なくなっても、合図を書けば最後まで動く"
 
 # ---- 5. 相手の確かめと期限（画面の側）----
 # 別の利用者は用意できないので、「相手の利用者番号を返す行」だけを置き換えた写しで確かめる（確かめる行そのものは、検査対象のまま）。
@@ -1031,9 +1043,10 @@ launched "読み終わらない起動ログ・--linger 0"; finished "読み終�
 wait_for "$LIMIT" hasnt lt-zero-now || fail "読み終わらない起動ログ（/dev/zero）のとき、コマンドが終わってもセッションが閉じない"
 # 起動ログが端末（位置を持たない文字デバイス）でも、付けないときと同じに起動でき、画面には流さず、そう断る（読み口の位置を進めるのは
 # 普通のファイルだけ）。端末は、小道具が開いた疑似端末（親の側は小道具が持ち、書かれた分を読み捨てる。合図のファイル・後片付けの
-# release-all・一時領域が消えた・10 分のどれかで閉じる）
+# release-all・一時領域が消えた・10 分のどれかで閉じる）。小道具は、<名前のファイル>.check があるときに、親の側が終端（端末の口が
+# 1 つも開いていない。macOS は読むと b""、Linux は EIO）だと分かったら、<名前のファイル>.eof を作る
 cat > "$T/pty-hold.py" <<'EOF_PTY'
-import os, sys, time
+import errno, os, sys, time
 T, name_file, release = sys.argv[1:4]
 master, slave = os.openpty()
 os.set_blocking(master, False)
@@ -1045,9 +1058,11 @@ for n in range(6000):
     if os.path.exists(release) or os.path.exists(os.path.join(T, "release-all")) or not os.path.isdir(T):
         break
     try:
-        os.read(master, 65536)
-    except OSError:
-        pass
+        ended = not os.read(master, 65536)
+    except OSError as e:
+        ended = e.errno == errno.EIO      # 書かれた分が無いだけ（EAGAIN）は、終端でない
+    if ended and os.path.exists(name_file + ".check"):
+        open(name_file + ".eof", "w").close()
     time.sleep(0.1)
 EOF_PTY
 py "$T/pty-hold.py" "$T" "$T/pty.name" "$T/release-pty" &
@@ -1055,14 +1070,35 @@ pty_holder=$!
 wait_for "$LIMIT" test -s "$T/pty.name" || fail "疑似端末を用意できない（用意が誤り）"
 pty="$(<"$T/pty.name")"
 [[ -c "$pty" ]] || fail "疑似端末が文字デバイスでない（用意が誤り）"
+# <説明>: 今、疑似端末の親の側が終端か（小道具に確かめさせる。上限つき）。確かめの印は、毎回作り直して消す
+pty_ended() {
+  rm -f -- "$T/pty.name.eof"; : > "$T/pty.name.check"
+  wait_for "$LIMIT" test -e "$T/pty.name.eof" || fail "$1"
+  rm -f -- "$T/pty.name.check" "$T/pty.name.eof"
+}
 run "$DR" "$CWD" -- "$pty" /usr/bin/true
 launched "付けない起動・起動ログが端末（基準）"; finished "付けない起動・起動ログが端末（基準）"
-run "$DR" "$CWD" -- --tmux lt-tty --linger 600 "$pty" /usr/bin/true
-launched "起動ログが端末"; finished "起動ログが端末"
+# 付けない起動は、コマンドが終われば端末を誰も開いていない（基準。小道具の確かめが効いていること）
+pty_ended "付けない起動で、コマンドが終わっても、疑似端末の親の側が終端にならない（用意が誤り）"
+# 起動するコマンドは、自分の出力（端末）を閉じてから、テストの合図（go-9t）まで待つ。呼び出し元は終わっているので、その間に端末を
+# 開いているのは、画面の中の親だけになりうる
+run "$DR" "$CWD" -- --tmux lt-tty --linger 600 "$pty" /bin/sh -c \
+  'exec >&- 2>&-; n=0; while [ ! -e "$0" ] && [ ! -e "${0%/*}/release-all" ] && [ -d "${0%/*}" ] && [ "$n" -lt 6000 ]; do sleep 0.1; n=$((n + 1)); done' \
+  "$T/go-9t"
+launched "起動ログが端末"
 wait_for "$LIMIT" screen_has lt-tty "lanes: 起動した pid $pid$SCREEN_HEAD_REST$pid）。$SCREEN_NOFOLLOW" \
   || fail "起動ログが端末のとき、画面に「今は、続きを流せない」と出ていない: $(screen_tail lt-tty)"
+# 流さない起動ログ（端末）は、コマンドが動いている間も握らない
+pty_ended "起動ログが端末のとき、コマンドが自分の出力を閉じて動いている間、疑似端末の親の側が終端にならない（画面の中の親が、流さない端末を開いたまま）"
+alive "$pid" || fail "起動ログが端末のとき、合図の前にコマンドが終わった（確かめの前提が崩れた）"
+: > "$T/go-9t"
+finished "起動ログが端末"
 wait_for "$LIMIT" screen_has lt-tty '=== 終了: 終了コード 0。この画面は 600 秒後に閉じる ===' \
   || fail "起動ログが端末のとき、コマンドが終わっても、画面に終了コードが出ない: $(screen_tail lt-tty)"
+# 画面が残っている間（--linger 600 の途中・セッションを閉じる前）も、端末を握らない（付けない起動と同じく、コマンドの終わりで終端になる）
+pp="$(pane_pid lt-tty)"; [[ "$pp" == <1-> ]] || fail "画面のプロセスが分からない（用意が誤り）"
+pty_ended "起動ログが端末のとき、コマンドが終わっても、画面が残っている間（--linger）、疑似端末の親の側が終端にならない（画面の中の親が、端末を開いたまま待っている）"
+has lt-tty && alive "$pp" || fail "起動ログが端末のとき、--linger の間なのに、画面の中の親かセッションが居ない（確かめの前提が崩れた）"
 tm kill-session -t '=lt-tty'
 : > "$T/release-pty"
 wait_for "$LIMIT" job_done "$pty_holder" || fail "疑似端末の小道具が終わらない（用意が誤り）"
@@ -1077,7 +1113,7 @@ wait_for "$LIMIT" hasnt lt-linger || fail "--linger 2 が過ぎても、セッ�
 # --linger の間は残る: 上の場面より前に終わった lt-screen（--linger 600）が、まだある
 has lt-screen || fail "--linger の間なのに、セッションが閉じた"
 tm kill-session -t '=lt-screen'
-pass "画面に pid・起動ログの続き・終了コードを出し、--linger の間は残して、過ぎたら自分で閉じる。0 ならすぐ閉じる（利用者の設定が「終わった画面を残す」でも）。同じ起動ログへの 2 回目は今回の分だけを流す。画面の中の親の下に居るのは、起動したコマンドだけ。読み終わらない起動ログ（/dev/zero）と端末は流さず、コマンドが終われば終了コードを出して閉じる（端末でも、付けないときと同じに起動できる）"
+pass "画面に pid・起動ログの続き・終了コードを出し、--linger の間は残して、過ぎたら自分で閉じる。0 ならすぐ閉じる（利用者の設定が「終わった画面を残す」でも）。同じ起動ログへの 2 回目は今回の分だけを流す。画面の中の親の下に居るのは、起動したコマンドだけ。読み終わらない起動ログ（/dev/zero）と端末は流さず、コマンドが終われば終了コードを出して閉じる（端末でも、付けないときと同じに起動でき、画面の中の親は端末を開いたままにしない）"
 
 # ---- 10. 画面でキーを押しても、セッションを閉じても、コマンドは最後まで動く ----
 run "$DR" "$CWD" -- --tmux lt-keys --linger 600 "$T/logs/keys.log" /bin/sh "$T/steps.sh" "$T/go-10" 2 "$T/keys.mark"
