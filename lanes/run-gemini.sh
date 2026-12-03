@@ -4,7 +4,7 @@
 # 使い方: run-gemini.sh <worktree> <prompt.md> [label] --verify "<検証コマンド>" --allow-path <相対パス> [--no-push] [--dry-run]
 #   label は指示書の直後に置く（不明なオプションは止めて記録する。その後ろの - で始まらない語は、そのオプションの値として読み捨てる）
 # --verify は必須。長時間の全体テストと build はここへ渡す。正常終了なら差分なしでも検証する。
-# --allow-path は必須・複数指定可。ファイルは完全一致、末尾 / は配下。開始時の未保存変更は拒否する。
+# --allow-path は必須・複数指定可。ファイルは完全一致、末尾 / は配下（フォルダへのリンク自体を変えるときは / を付けない。リンクを除く既存のフォルダに / が無ければ起動前に拒否）。開始時の未保存変更は拒否する。
 # agy には --sandbox / --settings / ANTIGRAVITY_HEADLESS=true を強制し、MCP と作業場所外の編集を拒否する。
 # MCP 設定自体の読み込み・接続開始を隔離するものではない。ツール呼び出しの拒否を強制する。
 # Git の書き込みはランチャが担当。今回の COMMIT_MSG.txt と許可範囲の差分だけを、検証成功後に保存する。
@@ -69,8 +69,11 @@ for scope in scopes:
     if (not plain or scope.startswith('/') or any(c in scope for c in '\n\r\0')
             or any(p in ('', '.', '..') for p in plain.split('/')) or reserved(plain)):
         fail('--allow-path が不正（相対パス・logs と .git 以外を指定）')
-    if not (root / plain).resolve().is_relative_to(root):
+    target = root / plain
+    if not target.resolve().is_relative_to(root):
         fail('--allow-path が作業場所の外を指している')
+    if mode == 'initial' and not scope.endswith('/') and not target.is_symlink() and target.is_dir():
+        fail(f"--allow-path の '{scope}' は既存のフォルダ → フォルダなら git が記録する綴りに合わせて末尾に / を付ける")
 def allowed(p):
     return any(p == s or (s.endswith('/') and p.startswith(s)) for s in scopes)
 raw = subprocess.check_output(['git', '-C', wt, 'status', '--porcelain=v1', '-z', '--untracked-files=all'])
@@ -549,9 +552,10 @@ elif (( outside_n > 0 || suspect_n > 0 )); then
   rc=4; note="worktree / scratch の外へ書き込み ${outside_n} 件: ${outside_paths% }（$audit）。戻していない。親が確認"
 elif (( ! scope_ok )) || [[ "$(git rev-parse HEAD)" != "$head_full_before" ]]; then
   rc=4; note="保存範囲または HEAD が開始時の前提と違う → commit しない"
-elif [[ "$(audit_get empty_response)" == 1 && -n "$(audit_get denied)" ]]; then
-  # 道具の許可で断られて、何も返さずに終わった（ヘッドレスでは承認を聞けないので、agy はそこで止まる）。成功にしない
-  rc=3; agy_err=1; note="agy が道具の許可で断られて（$(audit_get denied)）、応答なしで終わった（$gstatus）。作業場所の外を読もうとした可能性。$json"
+elif [[ -n "$(audit_get denied)" ]] && { (( changes == 0 )) || [[ "$(audit_get empty_response)" == 1 ]]; }; then
+  # 道具の許可で断られて変更なし（宣言の 1 行だけで終了を含む）、または応答なしで終わった。ヘッドレスでは承認を聞けないので成功にしない
+  denied_how="変更なし"; [[ "$(audit_get empty_response)" == 1 ]] && denied_how="応答なし"
+  rc=3; agy_err=1; note="agy が道具の許可で断られて（$(audit_get denied)）、${denied_how}で終わった（$gstatus）。作業場所の外を読もうとした可能性。$json"
 elif (( ! GEM_IDLE_KILLED && GEM_RC == 0 )) && [[ "$gstatus" == "SUCCESS" ]]; then
   rc=0
 else
