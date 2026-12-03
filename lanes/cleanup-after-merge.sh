@@ -12,7 +12,7 @@
 #      ignore 済みの生成物（確認コマンドのビルドが残した dist/ .cloudflare/ next-env.d.ts や、LANES_CONF の LANES_GENERATED_EXTRA_DIRS で
 #      足したパッケージ配下の出力など。定義は _common.sh で chk-run.sh と同じ）も、残骸と同じく退避して続ける。
 #      依存とキャッシュ（node_modules/ .next/ .vinext/ など）は退避せず worktree ごと消す
-#   4. worktree 削除 → ローカル枝削除 → リモート枝はリモート先端も origin/<統合先> 済み（--merged-commit 指定時は同じ条件）のときだけ削除
+#   4. worktree 削除 → ローカル枝削除 → リモート枝はリモート先端も origin/<統合先> 済み（祖先か、--merged-commit 指定時はその commit での木の照合。HEAD と同じ判定）のときだけ削除
 #   5. main / master / 統合先は永久枝。ローカルもリモートも絶対に消さない
 #   .env* は退避しない。linked worktree の .env* は本体 checkout と同一でなければ停止（worktree 削除で消えるため）
 #   本体 checkout（.git ディレクトリを直接持つ方）を渡した場合は 3 の退避 + 残骸削除だけ行い、worktree / 枝は消さない

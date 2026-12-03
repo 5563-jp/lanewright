@@ -374,7 +374,7 @@ zsh lanes/lanes-watch.sh --check
 2. 追跡ファイルの未 commit 変更（staged を含む）があれば `uncommitted.patch` を退避先に保存して停止（`EXIT:4`）
 3. 残骸（`run-*.sh` / `prompts/` / `logs/` / `*.log` / レビュー出力など。ignore 済みも含む）を `$LANES_ARCHIVE_ROOT/<repo>/<日付>-<枝>/` へ退避（消さない・GitHub にも上げない）。
    ignore 済みの生成物（確認コマンドのビルドが残した、作業ツリー直下の `dist/` `build/` `out/` `.cloudflare/` の中、`next-env.d.ts`、`LANES_CONF` の `LANES_GENERATED_EXTRA_DIRS` で足した `packages/*/dist` など）も、残骸と同じく退避してから続けます（ビルドの出力が千件を超えても止まりません）。生成物の定義は `chk-run.sh` と同じ（`_common.sh` の `LANES_GENERATED_DIRS` / `LANES_GENERATED_SUFFIXES` / `LANES_GENERATED_FILES`。7 章）。依存とキャッシュ（下の表の「削除してよいもの」。`.vinext/` と、直下およびパッケージ配下の `node_modules/.vite/` などの `node_modules/` の中の道具のキャッシュもここ）は退避せず worktree ごと消します
-4. worktree を削除 → ローカル枝を削除 → リモート枝は先端も統合済み（`--merged-commit` 指定時は同じ木の照合条件）のときだけ削除。`main` / `master` / 統合先の枝は永久枝として、ローカルもリモートも絶対に消さない
+4. worktree を削除 → ローカル枝を削除 → リモート枝は先端も統合済み（統合先の祖先か、`--merged-commit` 指定時はその commit での木の照合を満たす。ローカルと同じ判定）のときだけ削除。`main` / `master` / 統合先の枝は永久枝として、ローカルもリモートも絶対に消さない
 5. そのレーンの scratch を削除（中の一時 PostgreSQL は実体を照合して `pg_ctl stop`）
 6. `LANES_DOWNLOADS_SCAN=1` のときだけ、`~/Downloads` に直近 3 日で置き忘れたレビュー出力らしいもの（`*review*` / `*.diff` / `*.patch` / `*.prompt.md` / `*.log` など）を報告だけする（消さない。既定 `0` では見ない）
 
