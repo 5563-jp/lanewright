@@ -21,7 +21,7 @@
 #   - セッションを閉じても、画面で Ctrl-C を押しても、起動したコマンドは止まらない（別のセッションで動いている。止めるのは、
 #     今までどおり標準出力に出した pid への kill）。コマンドが終わると、画面に終了コードを出し、--linger 秒（0〜86400 の整数。既定 600）
 #     待ってからセッションが閉じる。
-#   - 画面に流す起動ログの続きは、普通のファイルのときだけ（/dev/null のような文字デバイスは流さない）。1 回に流す量を区切り、画面が
+#   - 画面に流す起動ログの続きは、普通のファイルのときだけ（/dev/null や端末のような文字デバイスは流さない。起動はできる）。1 回に流す量を区切り、画面が
 #     遅れすぎたら間を省くので、起動ログがどんな速さで増えても、コマンドが終われば終了コードが出て、--linger どおりに閉じる。
 #     起動ログを読めなくなった・状態を取れなくなったときも、止まるのは流すことだけ（終了コードは出て、--linger どおりに閉じる）。
 #   - セッション名は英数と _ -（先頭は英数・100 字まで）。同じ名前のセッションがあれば <名前>-2 … <名前>-9 を順に試す。
@@ -284,7 +284,10 @@ def tmux_launch(tmux, session, linger, cmd, stdout, env, **plain):
         # 画面の側は、起動ログも作業場所もパスでは開かない（ここで開いた fd をそのまま使う）
         try:
             log_r = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            os.lseek(log_r, 0, os.SEEK_END)   # 見出しの後ろ（今回の分）から流す
+            # 見出しの後ろ（今回の分）から流す。画面へ流すのは普通のファイルだけなので、位置を進めるのも普通のファイルだけ
+            # （端末は位置を持たないので進められない。進めなくても、画面の側は普通のファイルでないものを読まない）
+            if stat.S_ISREG(os.fstat(log_r).st_mode):
+                os.lseek(log_r, 0, os.SEEK_END)
             same = os.path.samestat(os.fstat(log_r), os.fstat(stdout.fileno()))
         except OSError:
             same = False
@@ -437,7 +440,8 @@ def tmux_pane(work):
     if outcome != b"G":
         os.waitpid(pid, 0)   # コマンドを始めずに終わった子を回収する
         return 2
-    # 画面のキー（Ctrl-C・Ctrl-\・Ctrl-Z）で、この親は止まらない（子はもう別のセッションで動いていて、この設定を引き継がない）
+    # 画面のキー（Ctrl-C・Ctrl-\・Ctrl-Z）で、この親は止まらない（子はもう別のセッションで動いていて、この設定を引き継がない）。
+    # Ctrl-Z で止まった画面のプロセスは tmux が動かし直すが、それには頼らない（一度も止まらない）
     for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
         signal.signal(signum, signal.SIG_IGN)
     def show(data):
@@ -470,8 +474,24 @@ def tmux_pane(work):
             return False
         show(chunk)
         return bool(chunk)
+    def drop():
+        """起動ログの読み口を、流し終えた・流さないと分かった所で閉じる。握ったままだと、起動ログが端末のとき、コマンドが終わっても
+        端末の持ち主（SSH・script・疑似端末の親の側）が終端を受け取れず、--linger の間待たされる（付けない起動は、コマンドの終わりで閉じる）。
+        閉じたら -1 を入れる（二重に閉じない・番号を使い回した別の口を閉じない）。閉じた後の size・forward は、OSError で -1・False になる
+        （止まるのは流すことだけ）。閉じるのに失敗しても先へ進む（ここで投げると、終了コードの行も --linger の待ちも無くなる）"""
+        nonlocal log_r
+        if log_r >= 0:
+            fd, log_r = log_r, -1
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    # 流すのは、最初に普通のファイルと確かめられたときだけ。流さないもの（端末・/dev/zero など）は、コマンドが動いている間も握らない
+    following = size() >= 0
+    if not following:
+        drop()
     show(("lanes: 起動した pid %d。この画面を閉じても、Ctrl-C を押しても、起動したコマンドは止まらない（止めるのは kill %d）。" % (pid, pid)
-          + ("以下は起動ログの続き\n" if size() >= 0
+          + ("以下は起動ログの続き\n" if following
              else "今は、起動ログの続きをこの画面に流せない（起動ログが普通のファイルでないか、状態を取れない）\n")).encode("utf-8"))
     code = None
     while code is None:
@@ -486,6 +506,7 @@ def tmux_pane(work):
     end = size()
     while forward(end):
         pass
+    drop()   # 流し終えた。--linger の間は起動ログを握らない（終了コードの行より前に閉じる）
     code = os.WEXITSTATUS(code) if os.WIFEXITED(code) else 128 + os.WTERMSIG(code)
     show(("\n=== 終了: 終了コード %d。この画面は %d 秒後に閉じる ===\n" % (code, linger)).encode("utf-8"))
     time.sleep(linger)
@@ -510,9 +531,14 @@ log, cmd = Path(sys.argv[1]), sys.argv[2:]
 # 作るフォルダは、書かれたままの引数から求める（末尾の / を除いた、最後の / より前。/ が無ければ今の場所）。Path は末尾の /. を
 # 落とすので、log.parent から求めると、<ファイル>/. や /dev/null/. が「そのファイルを起動ログにする」指定として通ってしまう
 # 切り出した親は Path で整えてから作る（main の mkdir -p と同じく、親の中の余分な . を落とす。行き先の無いリンクの下の <リンク>/./x.log を
-# 「作れた」ことにして先へ進まない）
+# 「作れた」ことにして先へ進まない）。作った後で、書かれたままの表記でもフォルダとして参照できることを確かめる（Path は余分な ./ と / を
+# 落とすので、書かれたままでは長さの上限を超える親でも作れてしまい、整えた先の別のもの（/dev/./…/null なら /dev/null）を開いて起動する。
+# 前の版は、書かれたままの親をシェルの mkdir -p で作っていたので、ここで止まっていた）
 try:
-    Path(os.path.dirname(sys.argv[1].rstrip("/") or "/") or ".").mkdir(parents=True, exist_ok=True)
+    parent = os.path.dirname(sys.argv[1].rstrip("/") or "/") or "."
+    Path(parent).mkdir(parents=True, exist_ok=True)
+    if not os.path.isdir(parent):
+        raise OSError
 except OSError:
     say("ERROR: 起動ログのフォルダを作れないので起動しない。書けるフォルダの下のパスを指定する")
     sys.exit(1)
