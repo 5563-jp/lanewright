@@ -19,6 +19,18 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   for the index or `packed-refs`, the run died without a reason); it now exits with 2 before running any test, naming what it could not read, Git's or Python's answer,
   and how to fix it. Anything that becomes unreadable during the tests is reported as such and turns the run red. A one-line Git answer shown when
   stopping is no longer cut off after 8 characters.
+- `lanes/tests/test-conf-isolate.sh`: 5 節（作り物の汚染環境・未ログインの偽 `HOME` の下で実テストを直接回す確かめ）で、`selftest.sh` が別に回す重い 4 本
+  （`test-chk-run.sh`・`test-chk-regressions.sh`・`test-review-dedup.sh`・`test-gemini-launcher.sh`）までまるごと通しで回していたため、このテスト 1 本で約 20 分かかっていた（Issue #54）。
+  その 4 本の直接実行時の隔離は 2 節のプローブと 4 節の全テスト冒頭検査（`check_isolate_header`）で確かめられ、テスト本体は `selftest.sh` の実行で回るため、
+  5 節の直接実行は軽い 4 本（`test-stop-guard.sh`・`test-cleanup-pg-failures.sh`・`test-lanes-monitor.sh`・`test-prepare-screen-qa.sh`）だけに絞った
+  （`test-conf-isolate.sh` 単体は約 1 分に短縮）。あわせて、`README.md`・`README.en.md`・`CONTRIBUTING.md`・`lanes/README.md` の `selftest.sh` 所要時間の目安を更新した。
+  / `lanes/tests/test-conf-isolate.sh`: section 5 (running real test scripts directly under a synthetic polluted environment and an unlogged-in fake
+  `HOME`) previously ran four heavy tests (`test-chk-run.sh`, `test-chk-regressions.sh`, `test-review-dedup.sh`, and `test-gemini-launcher.sh`) in full
+  even though `selftest.sh` runs them separately, making this single test take about 20 minutes (Issue #54). Because direct-run isolation for those
+  scripts is already covered by the probes in section 2 and the startup-line check across all tests in section 4 (`check_isolate_header`), and the test
+  bodies themselves run under `selftest.sh`, section 5 now runs only the four lightweight tests (`test-stop-guard.sh`, `test-cleanup-pg-failures.sh`,
+  `test-lanes-monitor.sh`, and `test-prepare-screen-qa.sh`), cutting `test-conf-isolate.sh` alone to about a minute. Updated the `selftest.sh` runtime
+  estimates in `README.md`, `README.en.md`, `CONTRIBUTING.md`, and `lanes/README.md` accordingly.
 
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 
