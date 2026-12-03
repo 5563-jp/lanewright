@@ -717,10 +717,12 @@ for claude in (False, True):
     (wt_md / 'a.txt').write_text('2回目'); git(wt_md, 'commit', '-qam', 'test: 2回目')
     r, argv, done = launch(wt_md, 'md-r2', claude=claude, args=('--mode', 'delta'))
     text = sent(wt_md, 'md-r2', claude, argv)
+    dsec = text.split('# 再レビュー（round 2・delta', 1)[1].split('\n- 見るのは', 1)[0] if '# 再レビュー（round 2・delta' in text else ''
     check(f'明示delta-前回CLEAN後は前回HEAD起点のdelta-{kind}', r.returncode == 0 and argv is not None and 'VERDICT: CLEAN' in done
           and f'モード: delta / base={h1_md} / round=2' in (wt_md / 'logs' / 'md-r2.evidence.md').read_text()
           and 'delta 再レビュー' in text and f'git diff {h1_md}...HEAD' in text
-          and '再レビュー（round 2・delta' in text and 'test: 2回目' in text
+          and f'前回レビューした head `{h1_md[:12]}` からの差分だけを見る' in dsec
+          and 'test: 2回目' in dsec and 'test: 1回目' not in text
           and (claude or argv[argv.index('--base') + 1] == h1_md))
     r, argv, done = launch(wt_md, 'md-r2', claude=claude, args=('--mode', 'delta'))
     check(f'明示delta-同じHEADは省略-{kind}', r.returncode == 0 and argv is None and 'skip-same-head' in done and 'VERDICT: CLEAN' in done)

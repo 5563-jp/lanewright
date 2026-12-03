@@ -506,16 +506,27 @@ for rev_kind rev_script in codex run-codex-review.sh claude run-claude-review.sh
   grep -q "git diff $d_h1...HEAD" "$wtd/logs/md-r2.prompt.md" \
     || { cat "$wtd/logs/md-r2.prompt.md" >&2; fail "[$rev_kind] 明示 --mode delta の指示書が前回の HEAD 起点になっていない"; }
   if [[ "$rev_kind" == codex ]]; then
-    python3 -I - "$STUB_LOG" "$d_h1" <<'PY' || fail "[codex] 明示 --mode delta で CLI の --base と developer_instructions が前回の HEAD にならない"
+    python3 -I - "$STUB_LOG" "$d_h1" <<'PY' || fail "[codex] 明示 --mode delta で CLI の --base と developer_instructions が前回の HEAD 起点（1 回目非含有）にならない"
 import json, sys
 calls = [json.loads(l)["args"] for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
 run = [a for a in calls if "review" in a][-1]
 dev = json.loads(next(a.split("=", 1)[1] for a in run if a.startswith("developer_instructions=")))
-assert run[run.index("--base") + 1] == sys.argv[2] and "# 再レビュー（round 2・delta" in dev and "feat: 2 回目の変更" in dev, run
+h1 = sys.argv[2]
+dsec = dev.split("# 再レビュー（round 2・delta", 1)[1].split("\n- 見るのは", 1)[0] if "# 再レビュー（round 2・delta" in dev else ""
+assert (run[run.index("--base") + 1] == h1
+        and f"前回レビューした head `{h1[:12]}` からの差分だけを見る" in dsec
+        and "feat: 2 回目の変更" in dsec
+        and "feat: 1 回目の変更" not in dev), run
 PY
   else
-    grep -q '# 再レビュー（round 2・delta' "$wtd/logs/md-r2.prompt.md" && grep -q 'feat: 2 回目の変更' "$wtd/logs/md-r2.prompt.md" \
-      || fail "[$rev_kind] 明示 --mode delta の指示書に delta の追記が入っていない"
+    python3 -I - "$wtd/logs/md-r2.prompt.md" "$d_h1" <<'PY' || fail "[$rev_kind] 明示 --mode delta の指示書の delta 追記が前回の HEAD 起点（1 回目非含有）になっていない"
+import pathlib, sys
+text, h1 = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"), sys.argv[2]
+dsec = text.split("# 再レビュー（round 2・delta", 1)[1].split("\n- 見るのは", 1)[0] if "# 再レビュー（round 2・delta" in text else ""
+assert (f"前回レビューした head `{h1[:12]}` からの差分だけを見る" in dsec
+        and "feat: 2 回目の変更" in dsec
+        and "feat: 1 回目の変更" not in text)
+PY
   fi
   d_run 0 md-r2 --mode delta
   grep -q 'skip-same-head' "$wtd/logs/md-r2.done" && [[ ! -s "$STUB_LOG" ]] \
