@@ -36,12 +36,13 @@ python3 -I - "$transcript" <<'PY' 2>/dev/null || exit 0
 import json, os, re, sys
 
 # 引用符・エスケープ・行継続・パラメータ展開・コメント・リダイレクト・ヒアドキュメントを解釈した上で、
-# 関数の定義本体を除き、コマンド区切りと括弧で分ける。前置きの変数代入・ラッパーコマンド
+# コマンド区切りと括弧で分ける。前置きの変数代入・ラッパーコマンド
 # （env / exec / nohup / time / command / builtin / noglob / nocorrect / nice / caffeinate / eval）と
 # そのオプション、シェル（zsh / bash / sh / dash / ksh）とそのオプションを剥がした実行対象が lanes-watch.sh で、
-# -- より前の引数に --until-wake（argparse が受け付ける省略形を含む）があるものだけを「見張りの起動」とみなす。
-# grep・cat・echo・command -v・zsh -fn / -o no_exec・関数定義などの実行しない形は拾わず、前置きやシェルに
-# 未知のオプションがある迷う書き方は 0 引数と 1 引数の両方を試して見落とさない側（安全側）に倒す。
+# -- より前の引数に --until-wake（argparse が受け付ける省略形を含む）があり、--check・--help が無いものを「見張りの起動」とみなす。
+# 決まり: 迷う書き方は「起動あり」（止めて知らせる側）に倒す。「起動なし」と言い切るのは、grep・echo・command -v・
+# シェルの実行が無効（-n / -o noexec）・引用した印のヒアドキュメント本文など、確かに実行されない形だけ。
+# 関数の定義の本体・未知のオプション（0 引数と 1 引数の両方を試す）・終わりの印が見つからないヒアドキュメントは「起動あり」の側に読む。
 OPS = ("&&", "||", "|&", ";;&", ";;", ";&", "&>>", "&>", ">>", "<<<", "<<-", "<<", ">&", "<&", ">|", "<>",
        ";", "&", "|", "(", ")", "<", ">")
 SEPS = {";", "\n", "&", "|", "&&", "||", "|&", "(", ")", ";;", ";&", ";;&"}
@@ -137,7 +138,8 @@ def scan_param(text, i, wsubs, in_dq=False):
     return None, n
 
 
-def scan_double(text, i, wsubs):
+def scan_double(text, i, wsubs, close='"'):
+    # close=None は、引用していないヒアドキュメントの本文（" で終わらず、置換だけが展開される）を最後まで読むとき
     buf, n = [], len(text)
     while i < n:
         if text.startswith("\\\n", i):
@@ -145,7 +147,7 @@ def scan_double(text, i, wsubs):
         if text.startswith("\\\r\n", i):
             i += 3; continue
         c = text[i]
-        if c == '"':
+        if c == close:
             return "".join(buf), i + 1
         if c == "\\" and i + 1 < n:
             nxt = text[i + 1]
@@ -173,9 +175,12 @@ def scan_double(text, i, wsubs):
 
 
 def tokenize(text, start=0, stop_paren=False):
-    toks, heredocs = [], []
+    # 返す語の並び: ("w", 語, 引用の有無, 置換) / ("op", 演算子) / ("h", 本文のリスト, True, 置換)。
+    # "h" はヒアドキュメントの位置の印で、コマンド語には数えない（本文と、引用していない本文の中の置換を持つ）。
+    # parens は開いている括弧ごとに「算術式 (( の中か」を積む。算術式の中の << はヒアドキュメントではない。
+    toks, heredocs, parens = [], [], []
     word, quoted, wsubs = None, False, []
-    i, n, paren_depth = start, len(text), 0
+    i, n = start, len(text)
     expect_heredoc = None
 
     def add(s):
@@ -190,7 +195,9 @@ def tokenize(text, start=0, stop_paren=False):
         if word is not None:
             joined = "".join(word)
             if expect_heredoc is not None:
-                heredocs.append((expect_heredoc, joined))
+                mark = ("h", [], True, [])
+                toks.append(mark)
+                heredocs.append((expect_heredoc, joined, quoted, mark))
                 expect_heredoc = None
             else:
                 toks.append(("w", joined, quoted, wsubs))
@@ -246,13 +253,21 @@ def tokenize(text, start=0, stop_paren=False):
             flush(); expect_heredoc = None
             toks.append(("op", "\n"))
             i += 1
-            for strip_tab, delim in heredocs:
-                while i < n:
-                    nl = text.find("\n", i)
-                    line = text[i:n if nl < 0 else nl].rstrip("\r")
-                    i = n if nl < 0 else nl + 1
+            for strip_tab, delim, delim_quoted, mark in heredocs:
+                j = i
+                while j < n:
+                    nl = text.find("\n", j)
+                    line = text[j:n if nl < 0 else nl].rstrip("\r")
                     if (line.lstrip("\t") if strip_tab else line) == delim:
+                        body = text[i:j]
+                        mark[1].append(body)
+                        if not delim_quoted:
+                            scan_double(body, 0, mark[3], close=None)
+                        i = n if nl < 0 else nl + 1
                         break
+                    j = n if nl < 0 else nl + 1
+                else:
+                    break   # 終わりの印の行が無い: ヒアドキュメントとして扱わず、続きをコマンドとして読む
             heredocs.clear()
         else:
             op = next((x for x in OPS if text.startswith(x, i)), None)
@@ -261,13 +276,13 @@ def tokenize(text, start=0, stop_paren=False):
             if word is not None and not quoted and not wsubs and "".join(word).isdigit() and op[0] in "<>":
                 word = None   # 2>&1 の 2 などはファイル記述子番号でありコマンド語ではない
             flush(); expect_heredoc = None
-            if stop_paren and op == ")" and paren_depth == 0:
+            if stop_paren and op == ")" and not parens:
                 return toks, i + 1, True
             if op == "(":
-                paren_depth += 1
-            elif op == ")" and paren_depth > 0:
-                paren_depth -= 1
-            if op in ("<<", "<<-"):
+                parens.append(text[i - 1:i] == "(" or bool(parens and parens[-1]))
+            elif op == ")" and parens:
+                parens.pop()
+            if op in ("<<", "<<-") and not (parens and parens[-1]):
                 expect_heredoc = (op == "<<-")
             else:
                 toks.append(("op", op))
@@ -276,94 +291,32 @@ def tokenize(text, start=0, stop_paren=False):
     return toks, i, False
 
 
-def is_bare_word(tk, target=None):
-    return tk[0] == "w" and not tk[2] and (target is None or tk[1] == target)
-
-
-def skip_newlines(toks, idx):
-    while idx < len(toks) and toks[idx] == ("op", "\n"):
-        idx += 1
-    return idx
-
-
-def strip_func_defs(toks):
-    out = []
-    i, n, cmd_start, skip_redir = 0, len(toks), True, False
-    while i < n:
-        tk = toks[i]
-        if skip_redir:
-            out.append(tk); skip_redir = False; i += 1; continue
-        if cmd_start:
-            m = None
-            if (tk[0] == "w" and tk[1] and not (not tk[2] and tk[1] in KEYWORDS)
-                    and i + 2 < n and toks[i + 1] == ("op", "(") and toks[i + 2] == ("op", ")")):
-                m = skip_newlines(toks, i + 3)
-            elif is_bare_word(tk, "function") and i + 1 < n and toks[i + 1][0] == "w" and not is_bare_word(toks[i + 1], "{"):
-                j = i + 2
-                if j + 1 < n and toks[j] == ("op", "(") and toks[j + 1] == ("op", ")"):
-                    j += 2
-                m = skip_newlines(toks, j)
-            if m is not None and m < n and (is_bare_word(toks[m], "{") or toks[m] == ("op", "(")):
-                if toks[m] == ("op", "("):
-                    depth, j = 1, m + 1
-                    while j < n and depth > 0:
-                        if toks[j] == ("op", "("):
-                            depth += 1
-                        elif toks[j] == ("op", ")"):
-                            depth -= 1
-                        j += 1
-                else:
-                    depth, j, b_start, b_redir = 1, m + 1, True, False
-                    while j < n and depth > 0:
-                        bt = toks[j]
-                        if b_redir:
-                            b_redir = False
-                        elif bt[0] == "op":
-                            if bt[1] in SEPS:
-                                b_start = True
-                            else:
-                                b_redir = True
-                        elif is_bare_word(bt, "}"):
-                            depth -= 1; b_start = True
-                        elif b_start and is_bare_word(bt, "{"):
-                            depth += 1; b_start = True
-                        elif b_start and not bt[2] and (bt[1] in KEYWORDS or ASSIGN_RE.match(bt[1])):
-                            b_start = True
-                        else:
-                            b_start = False
-                        j += 1
-                while j < n and toks[j][0] == "op" and toks[j][1] not in SEPS:
-                    j += 2 if (j + 1 < n and toks[j + 1][0] == "w") else 1
-                i = j; cmd_start = True; continue
-        out.append(tk)
-        if tk[0] == "op":
-            if tk[1] in SEPS:
-                cmd_start = True
-            else:
-                skip_redir = True
-        elif cmd_start and not tk[2] and (tk[1] in KEYWORDS or ASSIGN_RE.match(tk[1])):
-            cmd_start = True
-        else:
-            cmd_start = False
-        i += 1
-    return out
-
-
 def segments(toks):
-    cur, skip = [], False
+    # コマンドのまとまりごとに (語の並び, 標準入力の本文〔ヒアドキュメント・ヒアストリング〕) を返す
+    cur, bodies, skip = [], [], None
     for tk in toks:
         if skip:
-            skip = False; continue
+            if skip == "<<<" and tk[0] == "w":
+                bodies.append(tk[1])
+            skip = None; continue
         if tk[0] == "op":
             if tk[1] in SEPS:
                 if cur:
-                    yield tuple(cur); cur = []
+                    yield tuple(cur), tuple(bodies)
+                cur, bodies = [], []
             else:
-                skip = True   # リダイレクト先の 1 語をコマンド語から外す
+                skip = tk[1]   # リダイレクト先の 1 語をコマンド語から外す
+        elif tk[0] == "h":
+            bodies.extend(tk[1])
         else:
             cur.append(tk[1])
     if cur:
-        yield tuple(cur)
+        yield tuple(cur), tuple(bodies)
+
+
+def picks(a, opt):
+    # argparse の省略形（-- のあと 1 文字以上の前方一致）。lanes_watch.py の長いオプションで頭が重なるものは無い
+    return len(a) >= 3 and opt.startswith(a)
 
 
 def is_watch_target(w, i):
@@ -371,23 +324,29 @@ def is_watch_target(w, i):
         args = w[i + 1:]
         if "--" in args:
             args = args[:args.index("--")]
-        return any(len(a) >= 3 and "--until-wake".startswith(a) for a in args)
+        # --check（確認だけ）・-h / --help（説明だけ）が選ばれたら、lanes_watch.py は見張りを回さない
+        if any(a == "-h" or picks(a, "--help") or picks(a, "--check") for a in args):
+            return False
+        return any(picks(a, "--until-wake") for a in args)
     return False
 
 
-def is_noexec(opt):
-    return opt.lower().replace("_", "").replace("-", "") == "noexec"
+def exec_state(name, sign, noexec):
+    # シェルのオプション名（大文字・小文字と _ - を区別しない）から、実行が無効かどうかの新しい状態を返す
+    key = name.lower().replace("_", "").replace("-", "")
+    if key in ("exec", "noexec"):
+        return (key == "noexec") == (sign == "-")
+    return noexec
 
 
 def toks_run_watch(toks, depth):
     if depth > 5:
         return False
-    toks = strip_func_defs(toks)
-    for seg in segments(toks):
-        if seg_runs_watch(seg, depth):
+    for seg, bodies in segments(toks):
+        if seg_runs_watch(seg, bodies, depth):
             return True
     for tk in toks:
-        if tk[0] == "w":
+        if tk[0] != "op":
             for sub in tk[3]:
                 if (toks_run_watch(sub, depth + 1) if isinstance(sub, list) else runs_watch(sub, depth + 1)):
                     return True
@@ -401,20 +360,16 @@ def runs_watch(cmd, depth=0):
     return toks_run_watch(toks, depth)
 
 
-def seg_runs_watch(seg, depth):
+def seg_runs_watch(seg, bodies, depth):
+    # seg はコマンドのまとまりの語の並び、bodies はそのまとまりの標準入力の本文（ヒアドキュメント・ヒアストリング）
     memo = set()
 
     def split_env(w, val, nxt):
+        # env -S が分けた語（実行するコマンドと引数）だけを見る。語の中の置換は env が展開しないので見ない
         if depth > 5:
             return False
-        sub_toks = tokenize(val)[0]
-        extra = tuple(tk[1] for tk in sub_toks if tk[0] == "w")
-        if seg_runs_watch(("env",) + extra + w[nxt:], depth + 1):
-            return True
-        return any(
-            toks_run_watch(sub, depth + 1) if isinstance(sub, list) else runs_watch(sub, depth + 1)
-            for tk in sub_toks if tk[0] == "w" for sub in tk[3]
-        )
+        extra = tuple(tk[1] for tk in tokenize(val)[0] if tk[0] == "w")
+        return seg_runs_watch(("env",) + extra + w[nxt:], bodies, depth + 1)
 
     def check_wrap(prog, w, i):
         state = ("wrap", prog, w, i)
@@ -470,57 +425,65 @@ def seg_runs_watch(seg, depth):
             return check_wrap(prog, w, i + 1) or check_wrap(prog, w, i + 2)
         return check_wrap(prog, w, i + 1)
 
-    def check_shell(prog, w, i, has_c, has_s):
-        state = ("sh", prog, w, i, has_c, has_s)
-        if state in memo or i >= len(w):
+    def check_shell(prog, w, i, has_c, has_s, noexec):
+        # オプションを左から読み、-c・-s と「実行が無効か」（-n・-o noexec など。後ろの +n・+o noexec で戻る）を更新していき、
+        # オペランドにたどり着いた時点の状態で決める
+        state = ("sh", prog, w, i, has_c, has_s, noexec)
+        if state in memo:
             return False
         memo.add(state)
+        if i >= len(w):
+            return check_shell_operand(w, i, has_c, has_s, noexec)
         t = w[i]
         if t in ("--", "-"):
-            return check_shell_operand(w, i + 1, has_c, has_s)
-        if t in ("--help", "--version") or (t.startswith("--") and is_noexec(t[2:])):
+            return check_shell_operand(w, i + 1, has_c, has_s, noexec)
+        if t in ("--help", "--version"):
             return False
         if t == "--command":
-            return check_shell(prog, w, i + 1, True, has_s)
+            return check_shell(prog, w, i + 1, True, has_s, noexec)
         if t.startswith("--"):
             name, eq, _ = t.partition("=")
+            ne = exec_state(name[2:], "-", None)   # zsh の --noexec・--no-exec・--exec
+            if ne is not None:
+                return check_shell(prog, w, i + 1, has_c, has_s, ne)
             if name in ("--rcfile", "--init-file"):
-                return check_shell(prog, w, i + (1 if eq else 2), has_c, has_s)
-            if name in ("--login", "--norc", "--noprofile", "--posix", "--restricted", "--interactive"):
-                return check_shell(prog, w, i + 1, has_c, has_s)
-            if eq:
-                return check_shell(prog, w, i + 1, has_c, has_s)
-            return check_shell(prog, w, i + 1, has_c, has_s) or check_shell(prog, w, i + 2, has_c, has_s)
+                return check_shell(prog, w, i + (1 if eq else 2), has_c, has_s, noexec)
+            if eq or name in ("--login", "--norc", "--noprofile", "--posix", "--restricted", "--interactive"):
+                return check_shell(prog, w, i + 1, has_c, has_s, noexec)
+            return check_shell(prog, w, i + 1, has_c, has_s, noexec) or check_shell(prog, w, i + 2, has_c, has_s, noexec)
         if len(t) > 1 and t[0] in "-+":
             sign, chars = t[0], t[1:]
             for idx, ch in enumerate(chars):
-                if sign == "-" and ch == "n":
-                    return False
-                if sign == "-" and ch == "c":
+                if ch == "n":
+                    noexec = sign == "-"
+                elif sign == "-" and ch == "c":
                     has_c = True
                 elif sign == "-" and ch == "s":
                     has_s = True
                 elif ch == "o" or (prog == "bash" and ch == "O"):
-                    opt_name = chars[idx + 1:]
-                    if opt_name:
-                        if sign == "-" and ch == "o" and is_noexec(opt_name):
-                            return False
-                        return check_shell(prog, w, i + 1, has_c, has_s)
-                    if i + 1 >= len(w) or (sign == "-" and ch == "o" and is_noexec(w[i + 1])):
-                        return False
-                    return check_shell(prog, w, i + 2, has_c, has_s)
+                    if chars[idx + 1:]:
+                        name, step = chars[idx + 1:], 1
+                    elif i + 1 < len(w):
+                        name, step = w[i + 1], 2
+                    else:
+                        name, step = "", 1   # bash は名前の無い -o で止まらない
+                    if ch == "o":
+                        noexec = exec_state(name, sign, noexec)
+                    return check_shell(prog, w, i + step, has_c, has_s, noexec)
                 elif not ch.isalnum():
-                    return check_shell(prog, w, i + 1, has_c, has_s) or check_shell(prog, w, i + 2, has_c, has_s)
-            return check_shell(prog, w, i + 1, has_c, has_s)
-        return check_shell_operand(w, i, has_c, has_s)
+                    return (check_shell(prog, w, i + 1, has_c, has_s, noexec)
+                            or check_shell(prog, w, i + 2, has_c, has_s, noexec))
+            return check_shell(prog, w, i + 1, has_c, has_s, noexec)
+        return check_shell_operand(w, i, has_c, has_s, noexec)
 
-    def check_shell_operand(w, i, has_c, has_s):
-        if i >= len(w):
+    def check_shell_operand(w, i, has_c, has_s, noexec):
+        if noexec:
             return False
         if has_c:
-            return runs_watch(w[i], depth + 1)
-        if has_s:
-            return False
+            return i < len(w) and runs_watch(w[i], depth + 1)
+        if has_s or i >= len(w):
+            # 標準入力をスクリプトとして読む: ヒアドキュメント・ヒアストリングの本文を実行する
+            return any(runs_watch(b, depth + 1) for b in bodies)
         return is_watch_target(w, i)
 
     def check_head(w, i):
@@ -529,7 +492,7 @@ def seg_runs_watch(seg, depth):
             return False
         memo.add(state)
         while i < len(w) and w[i] in KEYWORDS:
-            i += 1
+            i += 2 if w[i] == "function" else 1   # function は名前も飛ばす（定義の本体の中の起動も「起動あり」と数える）
         while i < len(w) and ASSIGN_RE.match(w[i]):
             i += 1
         if i >= len(w):
@@ -543,7 +506,7 @@ def seg_runs_watch(seg, depth):
         if prog in WRAP_SPEC:
             return check_wrap(prog, w, i + 1)
         if prog in SHELLS:
-            return check_shell(prog, w, i + 1, False, False)
+            return check_shell(prog, w, i + 1, False, False, False)
         return is_watch_target(w, i)
 
     return check_head(seg, 0)

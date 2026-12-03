@@ -76,14 +76,10 @@ cmd_jsonl "$T/subst-nested-heredoc-run.jsonl" $'msg="$(echo "$(cat <<\'E1\'\n(#1
 cmd_jsonl "$T/backtick-heredoc-run.jsonl" $'msg=`cat <<\'EOF\'\n(#1) don\'t\nEOF\n` && zsh -f lanes/lanes-watch.sh --until-wake'
 cmd_jsonl "$T/commit-heredoc-only.jsonl" $'git commit -m "$(cat <<\'EOF\'\ndocs: `lanes-watch.sh --until-wake` の説明を追加\nEOF\n)"'
 cmd_jsonl "$T/pr-heredoc-only.jsonl" $'gh pr create --title "fix" --body "$(cat <<\'EOF\'\n- `zsh -f lanes/lanes-watch.sh --until-wake` を確認\nEOF\n)"'
-python3 -I - "$T/empty-arg-then-run.jsonl" "$T/bad-input-then-run.jsonl" <<'PY'
+cmd_jsonl "$T/empty-arg-then-run.jsonl" "bash -c '' && zsh -f lanes/lanes-watch.sh --until-wake"
+python3 -I - "$T/bad-input-then-run.jsonl" <<'PY'
 import json, sys
-empty_tr, bad_tr = sys.argv[1], sys.argv[2]
-def bash_row(cmd):
-    return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": cmd}}]}}
-with open(empty_tr, "w", encoding="utf-8") as f:
-    for c in ["bash -c ''", 'zsh -f "" lanes/lanes-watch.sh --until-wake', "sh -c '' ''", "zsh -f lanes/lanes-watch.sh --until-wake"]:
-        f.write(json.dumps(bash_row(c), ensure_ascii=False) + "\n")
+bad_tr = sys.argv[1]
 with open(bad_tr, "w", encoding="utf-8") as f:
     f.write(json.dumps({"type": "assistant", "message": "not-a-dict"}) + "\n")
     f.write(json.dumps({"type": "assistant", "message": {"content": [
@@ -91,6 +87,22 @@ with open(bad_tr, "w", encoding="utf-8") as f:
         {"type": "tool_use", "name": "Bash", "input": {"command": "zsh -f lanes/lanes-watch.sh --until-wake"}},
     ]}}, ensure_ascii=False) + "\n")
 PY
+# r2: 関数の本体の中の起動は、定義だけでも「起動あり」と数える（呼んだかを追わない。定義だけの形は受け入れる）
+cmd_jsonl "$T/func-def-call.jsonl" 'start_watch() { zsh -f lanes/lanes-watch.sh --until-wake; }; start_watch'
+cmd_jsonl "$T/func-case-brace-run.jsonl" 'f() { case foo in x) :;; {) :;; esac; }; zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/func-def-only.jsonl" 'w() { zsh -f lanes/lanes-watch.sh --until-wake; }'
+cmd_jsonl "$T/func-keyword-def-only.jsonl" 'function w { zsh -f lanes/lanes-watch.sh --until-wake; }'
+# r2: 終わりの印の行が見つからない << はヒアドキュメントとして扱わない（$[ ] の算術式）・(( )) の中の << は読まない
+cmd_jsonl "$T/arith-bracket-run.jsonl" $'n=$[1 << 2\n]; zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/arith-paren-run.jsonl" $'n=$((1 << 2\n)) && zsh -f lanes/lanes-watch.sh --until-wake\n2'
+# r2: 引用していないヒアドキュメントの本文の置換は実行される。シェルが標準入力から読む本文も実行される
+cmd_jsonl "$T/heredoc-unquoted-subst.jsonl" $'msg="$(cat <<EOF\nrun $(zsh -f lanes/lanes-watch.sh --until-wake)\nEOF\n)"'
+cmd_jsonl "$T/heredoc-unquoted-backtick.jsonl" $'cat <<EOF\nrun `zsh -f lanes/lanes-watch.sh --until-wake`\nEOF'
+cmd_jsonl "$T/heredoc-to-shell.jsonl" $'zsh -f <<\'EOF\'\nzsh -f lanes/lanes-watch.sh --until-wake\nEOF'
+cmd_jsonl "$T/herestring-to-shell.jsonl" "bash <<< 'zsh -f lanes/lanes-watch.sh --until-wake'"
+# r2: シェルの実行の有効・無効は、オペランドの時点の最後の状態で決める
+cmd_jsonl "$T/noexec-then-plus-n.jsonl" "zsh -o NOEXEC +n -c 'zsh -f lanes/lanes-watch.sh --until-wake'"
+cmd_jsonl "$T/n-then-plus-o.jsonl" 'zsh -n +o no_exec lanes/lanes-watch.sh --until-wake'
 cmd_jsonl "$T/wrappers.jsonl" 'command -p exec -a watch nice -n 10 time -p zsh -f lanes/lanes-watch.sh --until-wake >/dev/null 2>&1 &'
 cmd_jsonl "$T/sh-opt-o.jsonl" 'zsh -f -o pipefail lanes/lanes-watch.sh --until-wake'
 cmd_jsonl "$T/sh-opt-c.jsonl" 'zsh -fc "cd /kit && ./lanes/lanes-watch.sh --until-wake"'
@@ -123,9 +135,13 @@ cmds = [
     "msg=`cat <<'EOF'\n\\`zsh -f lanes/lanes-watch.sh --until-wake\\`\nEOF\n`",
     'env -S "grep --" lanes/lanes-watch.sh --until-wake',
     'eval "echo lanes-watch.sh --until-wake"',
-    'w() { zsh -f lanes/lanes-watch.sh --until-wake; }',
-    'function w { zsh -f lanes/lanes-watch.sh --until-wake; }',
-    'function w() { pid=$(zsh -f lanes/lanes-watch.sh --until-wake); }',
+    'zsh +o exec lanes/lanes-watch.sh --until-wake',
+    "zsh -c ':' <<'EOF'\nzsh -f lanes/lanes-watch.sh --until-wake\nEOF",
+    "cat <<EOF\nzsh -f lanes/lanes-watch.sh --until-wake\nEOF",
+    "env -S 'echo `zsh -f lanes/lanes-watch.sh --until-wake`'",
+    'zsh -f lanes/lanes-watch.sh --u --check',
+    'zsh -f lanes/lanes-watch.sh --u --help',
+    'zsh -f lanes/lanes-watch.sh --until-wake -h',
     'echo ${Y:-; zsh -f lanes/lanes-watch.sh --until-wake ;}',
     'zsh -f lanes/lanes-watch.sh -u',
     'zsh -f lanes/lanes-watch.sh --until=1',
@@ -194,7 +210,19 @@ case_run block '<<< ヒアストリングをヒアドキュメントと混同せ
 case_run block 'コマンド置換内の同一行 2 つのヒアドキュメントの後続の起動も見る' "$T/subst-two-heredocs-run.jsonl" false "$dead_running"
 case_run block '入れ子のコマンド置換内のヒアドキュメントの後続の起動も見る' "$T/subst-nested-heredoc-run.jsonl" false "$dead_running"
 case_run block 'バッククォート置換内のヒアドキュメントの後続の起動も見る' "$T/backtick-heredoc-run.jsonl" false "$dead_running"
-case_run block "bash -c '' などの空の語の後に本物の起動があれば止める" "$T/empty-arg-then-run.jsonl" false "$dead_running"
+case_run block "bash -c '' の空の語の後に、同じ呼び出しで本物の起動があれば止める" "$T/empty-arg-then-run.jsonl" false "$dead_running"
+case_run block "関数を定義して同じ呼び出しで呼んだ起動を見る（r2）" "$T/func-def-call.jsonl" false "$dead_running"
+case_run block '関数の本体の case のパターン {) で、後ろの起動を捨てない（r2）' "$T/func-case-brace-run.jsonl" false "$dead_running"
+case_run block "関数を定義しただけでも本体の起動を数える（受け入れる形）" "$T/func-def-only.jsonl" false "$dead_running"
+case_run block "function で定義しただけでも本体の起動を数える（受け入れる形）" "$T/func-keyword-def-only.jsonl" false "$dead_running"
+case_run block '終わりの印の行が無い << は捨てず、$[ ] の後ろの起動を見る（r2）' "$T/arith-bracket-run.jsonl" false "$dead_running"
+case_run block '$(( )) の中の << はヒアドキュメントと読まない（r2）' "$T/arith-paren-run.jsonl" false "$dead_running"
+case_run block '引用していないヒアドキュメントの本文の $( ) の起動を見る（r2）' "$T/heredoc-unquoted-subst.jsonl" false "$dead_running"
+case_run block '引用していないヒアドキュメントの本文のバッククォートの起動を見る（r2）' "$T/heredoc-unquoted-backtick.jsonl" false "$dead_running"
+case_run block "シェルに渡したヒアドキュメントの本文の起動を見る" "$T/heredoc-to-shell.jsonl" false "$dead_running"
+case_run block "シェルに渡したヒアストリングの起動を見る" "$T/herestring-to-shell.jsonl" false "$dead_running"
+case_run block "-o NOEXEC の後ろの +n で実行が戻る起動を見る（r2）" "$T/noexec-then-plus-n.jsonl" false "$dead_running"
+case_run block "-n の後ろの +o no_exec で実行が戻る起動を見る（r2）" "$T/n-then-plus-o.jsonl" false "$dead_running"
 case_run block "input や message が辞書でない要素の後に本物の起動があれば止める" "$T/bad-input-then-run.jsonl" false "$dead_running"
 case_run none "git commit のヒアドキュメント本文内のバッククォート記述は止めない" "$T/commit-heredoc-only.jsonl" false "$dead_running"
 case_run none "gh pr create のヒアドキュメント本文内のバッククォート記述は止めない" "$T/pr-heredoc-only.jsonl" false "$dead_running"
