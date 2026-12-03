@@ -6,7 +6,43 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 足したこと / Added
+- `lanes-doctor.sh`: `detach-run.sh` が切り離しに使う `python3` を、`detach-run.sh` と同じ 2 つの決まった場所（`/Library/Developer/CommandLineTools/usr/bin/python3`・`/usr/bin/python3`）を
+  同じ順で見て、ある場所を `ok` の行に出すようにした（動かしはしない）。どちらにも無ければ「`detach-run.sh`（`--tmux` も）は exit 2 で起動しない」と注意だけ出す
+  （ランチャを直に起動するなら要らないので、失敗にはしない。`--quiet` の起動前点検も止めない）（Issue #27）。
+  / `lanes-doctor.sh` now checks the `python3` that `detach-run.sh` uses for detaching, looking at the same two fixed locations in the same order
+  (without running it), and prints the one found as an `ok` line. If neither exists it prints only a note that `detach-run.sh` (including `--tmux`)
+  will exit with 2 (not a failure, since launching a launcher directly does not need it; `--quiet` pre-launch checks are not blocked) (Issue #27).
+
 ### 直したこと / Fixed
+- `detach-run.sh`: 起動ログの親が、書かれたままの表記ではパスの長さの上限を超える（`./` を重ねた）とき、表記を整えた別の場所（`/dev/./…/null` なら `/dev/null`）を開いて
+  コマンドを起動していた（0.1.11 から）。起動ログのフォルダを作った後で、書かれたままの表記の親をフォルダとして参照できることを確かめ、できなければ
+  「起動ログのフォルダを作れない」で exit 1 にした（0.1.10 までと同じ。台帳にも載せない）（Issue #27）。
+  / `detach-run.sh`: when the parent of the launch log exceeded the path length limit as written (padded with `./`), it opened a different, normalized
+  location (`/dev/null` for `/dev/./…/null`) and started the command (since 0.1.11). After creating the launch-log directory it now checks that the
+  parent is reachable as a directory exactly as written, and otherwise exits with 1 ("cannot create the launch-log directory"), as up to 0.1.10,
+  without touching the ledger (Issue #27).
+- `detach-run.sh --tmux`: 起動ログが端末（位置を持たない文字デバイス）のとき、読み口の位置を進められずに exit 2 で起動しなかった（付けない起動はできた）。
+  位置を進めるのを普通のファイルだけにし、付けないときと同じに起動するようにした（画面には流さず、最初の行で「今は、起動ログの続きをこの画面に流せない」と断る）。
+  画面の中の親は、流さない起動ログ（端末など）の読み口をすぐに、普通のファイルの読み口は流し終えた所（`--linger` の待ちの前）で閉じるので、コマンドが終われば、
+  端末の持ち主（SSH・`script`・疑似端末の親の側）は `--linger` を待たずに終端を受け取れる（付けないときと同じ）（Issue #31）。
+  / `detach-run.sh --tmux`: a terminal (a character device without a file position) as the launch log made it exit with 2 because the read side
+  could not be seeked (it worked without `--tmux`). It now seeks only regular files and starts the command as without `--tmux` (nothing is
+  forwarded to the pane, and the first line says so). The pane closes its read side of the launch log right away when it does not forward it
+  (a terminal, for example), and for a regular file as soon as it has finished forwarding (before waiting for `--linger`), so once the command
+  ends, whoever owns the terminal (SSH, `script`, the master side of a pseudo-terminal) gets end-of-file without waiting for `--linger`, as
+  without `--tmux` (Issue #31).
+- テスト: `lanes/tests/test-detach-run-tmux.sh` で、検査対象を起動して待つ所すべてに上限を置き（返らない退行で止まり続けない）、門を開ける直前の期限の場面に
+  着いた印を必須にし、大量追記の場面では、上限を使い切っても読み口がすでに終端かを待たずに確かめ、赤のときは画面の中の親をプロセスグループごと止めて
+  書き口を持つ子を残さないようにした。一時領域が、置いたファイルを直接実行できない設定（noexec）のときは、赤ではなく tmux の要る項目を省いて `緑(一部)` にする。
+  `lanes/tests/test-detach-run-helper.sh` は、作業ツリーの `logs/` の直下の行き先の無いリンクを断ったときに台帳が変わらないこと・長さの上限を超える親・起動前点検の
+  点検を確かめ、項目 6 の合格の表示を確かめている範囲に合わせた（Issue #27・#31）。
+  / Tests: `lanes/tests/test-detach-run-tmux.sh` now bounds every wait for the script under test (a hanging regression no longer stalls the test),
+  requires a marker that the last-moment gate-deadline scene was actually reached, checks once without waiting whether the pane output already
+  reached its end when the flood scene runs out of time, and kills the pane's whole process group when that scene fails so no child keeps the
+  output open. On a temporary directory that cannot execute files (noexec) it now skips the tmux items with `LANES_PARTIAL` instead of failing.
+  `lanes/tests/test-detach-run-helper.sh` now checks that refusing a launch log under a dangling link directly in a worktree's `logs/` leaves the
+  ledger unchanged, the over-long parent case, and the new `lanes-doctor.sh` check, and its item 6 pass message now matches what it checks (Issues #27, #31).
 - `selftest.sh`: テストの前後でキットのリポを比べていないのに、最後の行が「キットのリポ: 変化なし」と出る場面が 2 つ残っていた（Issue #51）。
   `.git` がどこにも無いキット（git の管理外）は、今までどおり止めずに回すが、最後の行を「git の管理外（…前後でキットの中身が変わったかは比べていない）」にした。
   リポ全体は読めても一部（索引 `.git/index`・`packed-refs`・キットの中の読めないファイル・`info` や `hooks` のフォルダなど）を読めないときは、その部分が前後とも同じ失敗の扱いになって比べずに
@@ -96,6 +132,13 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   the test finishes, whether it passes or fails. Expected values are unchanged
   (under heavy load, a signalled launcher can still give up its 12-second stop wait and exit 3 (reaping unconfirmed); that is a supervisor design
   matter handled separately).
+
+### 変えたこと / Changed
+- 説明: `lanes/README.md` の 12 章（`detach-run.sh`）の起動例を `zsh -f` にそろえ（スクリプトより先に利用者の `.zshenv` を動かさない）、`parameters` という名前の
+  環境変数があると `detach-run.sh` が exit 2 で止まること（zsh の特別な表と同じ名前。キットのランチャもこの表を読む）と、端末を起動ログにできることを書いた（Issue #27・#31）。
+  / Docs: the launch example in chapter 12 of `lanes/README.md` (`detach-run.sh`) now uses `zsh -f` (so the user's `.zshenv` does not run first),
+  and the chapter now notes that an environment variable named `parameters` makes `detach-run.sh` exit with 2 (it shadows zsh's special table,
+  which the kit's launchers also read) and that a terminal can be used as the launch log (Issues #27, #31).
 
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 
