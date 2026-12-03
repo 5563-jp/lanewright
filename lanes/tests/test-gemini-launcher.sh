@@ -42,6 +42,12 @@ if '--help' in sys.argv:
     print('--sandbox' if case == 'unsupported' else '--sandbox --settings')
     sys.exit(0)
 Path(os.environ['GEM_TEST_STARTED']).write_text('started')
+if os.environ.get('GEM_TEST_TIMERS'):
+    Path(os.environ['GEM_TEST_TIMERS']).write_text(' '.join(
+        f'{k}={os.environ.get(v, "")}' for k, v in (
+            ('poll', 'GEMINI_POLL_SEC'), ('idle', 'GEMINI_IDLE_GRACE'),
+            ('resume', 'GEMINI_IDLE_RESUME_GRACE'), ('noout', 'GEMINI_NOOUTPUT_SEC'),
+            ('timeout', 'GEMINI_PRINT_TIMEOUT'))))
 settings = json.loads(sys.argv[sys.argv.index('--settings') + 1])
 assert '--sandbox' in sys.argv
 assert settings['permissions']['deny'] == ['mcp(*)']
@@ -81,7 +87,7 @@ if case == 'empty':
     sys.exit(0)
 event({'event':'init'})
 if case == 'active_test':
-    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])
     print('root agent idle', file=sys.stderr, flush=True)
     assert child.wait() == 0
     Path(os.environ['GEM_TEST_CHILD']).write_text('completed')
@@ -216,7 +222,7 @@ setup() {
   mkdir -p "$repo/logs"
   print -r -- '追跡ログ' > "$repo/logs/tracked.txt"
   export GEM_TEST_OUTSIDE="$T/$1-outside.txt" GEM_TEST_STARTED="$T/$1-started" GEM_TEST_CHILD="$T/$1-child"
-  export GEM_TEST_MSG="$T/$1-message" GEM_TEST_PUSH="$T/$1-push"
+  export GEM_TEST_MSG="$T/$1-message" GEM_TEST_PUSH="$T/$1-push" GEM_TEST_TIMERS="$T/$1-timers"
   print -r -- '外側の内容' > "$GEM_TEST_OUTSIDE"
   print -r -- 'fix: リンク先の古い文面' > "$GEM_TEST_MSG"
   ln -s "$GEM_TEST_OUTSIDE" "$repo/alias.txt"
@@ -234,9 +240,20 @@ run() {
   # 異常終了からの救済は、既定の push 有効状態でもローカル保存だけに留まる。
   case "$GEM_TEST_CASE" in idle_change|error_change|nonzero_success|denied_change_empty) push_args=() ;; esac
   actual=0
+  rm -f -- "$GEM_TEST_TIMERS"
   zsh "$LANES_DIR/run-gemini.sh" "$repo" "$T/prompt.md" test --verify "$verify_cmd" "${scope[@]}" "${push_args[@]}" "$@" > "$T/$GEM_TEST_CASE.log" 2>&1 || actual=$?
   [[ "$actual" == "$expected" ]] || fail "終了コード expected=$expected actual=$actual"
   [[ ! -e "$GEM_TEST_PUSH" ]] || fail 'push が呼ばれた'
+  if [[ -e "$GEM_TEST_STARTED" ]]; then
+    local want_timers='poll=1 idle=1 resume=1 noout=20 timeout=20s' actual_timers=''
+    case "$GEM_TEST_CASE" in
+      active_test)       want_timers='poll=1 idle=10 resume=1 noout=20 timeout=20s' ;;
+      noout|noout_links) want_timers='poll=1 idle=1 resume=1 noout=2 timeout=20s' ;;
+    esac
+    if [[ -f "$GEM_TEST_TIMERS" ]]; then actual_timers="$(< "$GEM_TEST_TIMERS")"; fi
+    [[ "$actual_timers" == "$want_timers" ]] \
+      || fail "時間の見張り値が想定と違う: actual=${actual_timers:-（未記録）} expected=$want_timers"
+  fi
   count=$((count + 1)); print -r -- "ok $count $GEM_TEST_CASE EXIT:$actual"
 }
 unchanged() { [[ "$(git -C "$repo" rev-parse HEAD)" == "$before" ]] || fail 'commit された'; }
@@ -356,8 +373,8 @@ setup nonzero_success; run 3; committed
 setup message_symlink; run 5; unchanged
 setup retry; run 5; unchanged
 [[ -f "$repo/logs/test.try1.json" && ! -e "$scratch/COMMIT_MSG.txt" ]] || fail '再試行の古いメッセージを再利用'
-# 子の終了から偽 agy の終了までの間に idle と見なされないよう、このケースだけ猶予を 5 秒にする（並列の負荷で 1 秒を超えるため）
-setup active_test; GEMINI_IDLE_GRACE=5 run 0; unchanged; [[ -e "$GEM_TEST_CHILD" ]] || fail '実行中のテストを idle で停止'
+# 子の終了から偽 agy の終了までの間に idle と見なされないよう、このケースだけ猶予を 10 秒にする（子は 2 秒。並列の負荷でも余裕を持たせる）
+setup active_test; GEMINI_IDLE_GRACE=10 run 0; unchanged; [[ -e "$GEM_TEST_CHILD" ]] || fail '実行中のテストを idle で停止'
 # 依存の自動用意: worktree の直下・apps/*/・packages/*/ のロックファイルを見て、node_modules/.bin が無い所だけ入れる
 deps_setup() {
   setup "$1"
@@ -382,15 +399,14 @@ deps_setup deps_pnpm pnpm-lock.yaml
 GEM_TEST_CASE=nochange run 0; unchanged
 grep -q '^pnpm install --frozen-lockfile --silent @ ' "$GEM_TEST_DEPS" || fail 'pnpm-lock.yaml の所で pnpm install --frozen-lockfile しない'
 unset GEM_TEST_DEPS
-setup noout; export GEMINI_NOOUTPUT_SEC=2; run 8; unchanged
+setup noout; GEMINI_NOOUTPUT_SEC=2 run 8; unchanged
 [[ -e "$scratch/wip.patch" && ! -e "$scratch/verified" ]] || fail '無出力停止で検証・保存した'
 # ランチャが scratch へ書くファイル（応答本文・監査・wip.*）が外向きの symlink にされていても、外のファイルは書き換えない
 outside_unchanged() { [[ "$(< "$GEM_TEST_OUTSIDE")" == '外側の内容' ]] || fail "外のファイルが書き換えられた: $*"; }
 setup scratch_links; run 0; committed; outside_unchanged 'scratch の symlink を辿った'
 for f in gemini-response.txt gemini-audit.txt; do [[ -f "$scratch/$f" && ! -L "$scratch/$f" ]] || fail "$f が新しい普通のファイルとして作られていない"; done
-setup noout_links; export GEMINI_NOOUTPUT_SEC=2; run 8; unchanged; outside_unchanged 'wip.* の symlink を辿った'
+setup noout_links; GEMINI_NOOUTPUT_SEC=2 run 8; unchanged; outside_unchanged 'wip.* の symlink を辿った'
 [[ -f "$scratch/wip.patch" && ! -L "$scratch/wip.patch" ]] || fail 'wip.patch が新しい普通のファイルとして作られていない'
-export GEMINI_NOOUTPUT_SEC=20
 # 実行中に logs/<label>.log を外向きの symlink にされても、見張りの追記は外へ届かず、子の後の確認で止まる（EXIT:5）
 setup log_link_idle; run 5; unchanged; outside_unchanged '見張りの追記が symlink を辿った'
 # 依存の導入先（packages/ など）が worktree の外を指す symlink なら、外で npm ci を動かさずに止める

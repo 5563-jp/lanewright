@@ -23,6 +23,15 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   an exact-file rule and failed with `EXIT:4` only at commit time after the lane finished working (Issue #45). Pre-launch validation (including
   `--dry-run`) now stops before starting `agy` with `EXIT:2` and a hint to add a trailing `/` when a value without `/` points to an existing non-symlink
   directory inside the worktree; non-existent paths and directory symlinks continue to be treated as exact matches without silently widening the scope.
+- `lanes/tests/test-gemini-launcher.sh`: `noout` の場面で `export GEMINI_NOOUTPUT_SEC=2` と置いた値が次の `scratch_links` の場面まで残り、並列実行などの負荷で
+  無出力停止（`EXIT:8`）になっていた不具合と、`active_test` の場面で子の睡眠時間（4 秒）と idle 猶予（`GEMINI_IDLE_GRACE=5`）の差が 1 秒しかなく負荷で揺れていた
+  不具合を直した（Issue #56）。短い `GEMINI_NOOUTPUT_SEC=2` は `noout`・`noout_links` の呼び出しにだけ付け（`export` しない）、`active_test` は確かめる中身を
+  変えずに子 2 秒・`GEMINI_IDLE_GRACE=10` へ広げ、スタブの `agy` が受け取った時間の見張り値を場面ごとに固定の期待値と照合するようにした。
+  / `lanes/tests/test-gemini-launcher.sh`: fixed two load-sensitive test flakes (Issue #56): `export GEMINI_NOOUTPUT_SEC=2` in `noout` leaked into the
+  following `scratch_links` case and could trigger a false no-output stop (`EXIT:8`) under load, and `active_test` left only a 1-second margin between the
+  child's 4-second sleep and `GEMINI_IDLE_GRACE=5`. Scoped `GEMINI_NOOUTPUT_SEC=2` to the `noout` and `noout_links` invocations without `export`, widened
+  `active_test` to a 2-second child sleep with `GEMINI_IDLE_GRACE=10` without changing what the case verifies, and recorded the timer settings received by
+  the stub `agy` to assert the expected values in every launched case.
 
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 
