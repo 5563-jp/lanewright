@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
     repo.mkdir()
     # 模擬のプロセスが生き続ける部分（スクリプトの最後に付ける）。印 keep がある間だけ、最長 HOLD_SLEEP 秒生きる。
     # 生きている間は holds に共有ロックを持つ（テストの終わりに、全部終わったかを番号に頼らず確かめるため）。
-    # TERM を無視する孫も、印が消えれば自分で終わる。子を作るのはここより前なので、子にロックは受け継がれない
+    # TERM を無視する孫も、印が消えれば自分で終わる。どのスクリプトも子を作り終えてからこの部分に入るので、子にロックは受け継がれない
     keep, holds = root / "keep-holds", root / "holds.lock"
     keep.touch()
     hold_code = ('import fcntl as _f, os as _o, time as _t\n'
