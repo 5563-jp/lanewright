@@ -43,6 +43,95 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   output open. On a temporary directory that cannot execute files (noexec) it now skips the tmux items with `LANES_PARTIAL` instead of failing.
   `lanes/tests/test-detach-run-helper.sh` now checks that refusing a launch log under a dangling link directly in a worktree's `logs/` leaves the
   ledger unchanged, the over-long parent case, and the new `lanes-doctor.sh` check, and its item 6 pass message now matches what it checks (Issues #27, #31).
+- `selftest.sh`: テストの前後でキットのリポを比べていないのに、最後の行が「キットのリポ: 変化なし」と出る場面が 2 つ残っていた（Issue #51）。
+  `.git` がどこにも無いキット（git の管理外）は、今までどおり止めずに回すが、最後の行を「git の管理外（…前後でキットの中身が変わったかは比べていない）」にした。
+  リポ全体は読めても一部（索引 `.git/index`・`packed-refs`・キットの中の読めないファイル・`info` や `hooks` のフォルダなど）を読めないときは、その部分が前後とも同じ失敗の扱いになって比べずに
+  「変化なし」になる（索引・`packed-refs` のときは理由を出さずに落ちる）ことがあったので、テストを始めずに、読めない種類・その答え・直し方を出して exit 2 で止まるようにした
+  （git が警告だけ出して飛ばす読めないフォルダ・読めない枝の ref・stash の記録は見分けない。追跡していたフォルダを同じ名前のファイルに置き換えた作業ツリーは読めない扱いにせず、
+  `python3` が無いときは権限の直し方ではなく前提不足の見出しを出して exit 2 で止まる）。
+  テストの後に読めなくなったときは「読めなくなった」と出して赤にする。あわせて、止めるときの git の答えが 1 行だけだと 8 文字で切れていたのを直した。
+  / `selftest.sh`: two cases remained where the last line said "キットのリポ: 変化なし" (no change in the kit's repository) even though nothing
+  was compared (Issue #51). A kit with no `.git` anywhere (not under Git) still runs without stopping, but the last line now says it is not under Git
+  and that its contents were not compared. When the repository as a whole is readable but part of it is not (the index `.git/index`, `packed-refs`, an unreadable
+  file inside the kit, `info` or `hooks` directories, and so on), the unreadable part used to produce the same failure value before and after and was reported as unchanged (or,
+  for the index or `packed-refs`, the run died without a reason); it now exits with 2 before running any test, naming what it could not read, Git's or Python's answer,
+  and how to fix it (items that Git skips with only a warning—unreadable directories, unreadable branch refs, and stash records—are not distinguished; a tracked directory
+  replaced with a same-named file in the working tree is not treated as unreadable, and a missing `python3` stops with exit 2 under its own prerequisite message rather than
+  permission-fix guidance). Anything that becomes unreadable during the tests is reported as such and turns the run red. A one-line Git answer shown when
+  stopping is no longer cut off after 8 characters.
+- `lanes/tests/test-conf-isolate.sh`: 5 節（作り物の汚染環境・未ログインの偽 `HOME` の下で実テストを直接回す確かめ）で、`selftest.sh` が別に回す重い 4 本
+  （`test-chk-run.sh`・`test-chk-regressions.sh`・`test-review-dedup.sh`・`test-gemini-launcher.sh`）までまるごと通しで回していたため、このテスト 1 本で約 20 分かかっていた（Issue #54）。
+  その 4 本の直接実行時の隔離は 2 節のプローブと 4 節の全テスト冒頭検査（`check_isolate_header`）で確かめられ、テスト本体は `selftest.sh` の実行で回るため、
+  5 節の直接実行は軽い 4 本（`test-stop-guard.sh`・`test-cleanup-pg-failures.sh`・`test-lanes-monitor.sh`・`test-prepare-screen-qa.sh`）だけに絞った
+  （`test-conf-isolate.sh` 単体は約 1 分に短縮）。あわせて、`selftest.sh`・`README.md`・`README.en.md`・`CONTRIBUTING.md`・`lanes/README.md` の `selftest.sh` 所要時間の目安を更新した。
+  / `lanes/tests/test-conf-isolate.sh`: section 5 (running real test scripts directly under a synthetic polluted environment and an unlogged-in fake
+  `HOME`) previously ran four heavy tests (`test-chk-run.sh`, `test-chk-regressions.sh`, `test-review-dedup.sh`, and `test-gemini-launcher.sh`) in full
+  even though `selftest.sh` runs them separately, making this single test take about 20 minutes (Issue #54). Because direct-run isolation for those
+  scripts is already covered by the probes in section 2 and the startup-line check across all tests in section 4 (`check_isolate_header`), and the test
+  bodies themselves run under `selftest.sh`, section 5 now runs only the four lightweight tests (`test-stop-guard.sh`, `test-cleanup-pg-failures.sh`,
+  `test-lanes-monitor.sh`, and `test-prepare-screen-qa.sh`), cutting `test-conf-isolate.sh` alone to about a minute. Updated the `selftest.sh` runtime
+  estimates in `selftest.sh`, `README.md`, `README.en.md`, `CONTRIBUTING.md`, and `lanes/README.md` accordingly.
+- `lanes/run-gemini.sh`: 道具の許可で断られた（`result.denied_actions` が空でない）あと、最初の 1 行（「これから確認します」など）だけ出して終わると、
+  応答が空でないため `EXIT:0`（成功・変更なし）になっていた不具合を直した（Issue #53）。道具を断られ、かつ作業ツリーに変更が無いとき（または従来どおり
+  応答が空のとき）は、応答の有無に関わらず `EXIT:3`（メモに断られた操作の名前）にする。断られた後に別のやり方で許可範囲の変更とメッセージと応答を残して
+  `SUCCESS` になったときは、今までどおり成功になる。
+  / `lanes/run-gemini.sh`: when a tool call was denied (`result.denied_actions` non-empty) after printing only a short opening line, the non-empty
+  response previously caused the run to finish with `EXIT:0` ("no changes") as a false success (Issue #53). Runs with denied actions and no working-tree
+  changes (or an empty response, as before) now exit with 3 and record the denied action names regardless of whether response text is present; runs that
+  leave allowed changes, a commit message, and a non-empty response with `SUCCESS` after a denial still succeed as before.
+- `lanes/run-gemini.sh`: `--allow-path` に作業場所で既にあるフォルダを末尾の `/` 無し（例: `--allow-path src`）で渡すと、完全一致のファイル指定として
+  起動し、レーンが最後まで働いた後の保存段階で範囲外（`EXIT:4`）になっていた不具合を直した（Issue #45）。起動前の検査（`--dry-run` を含む）で、末尾 `/` 無しの
+  値が作業場所内の既存のフォルダ（シンボリックリンクを除く実ディレクトリ）を指していたら、`agy` を起動せずに案内（「フォルダなら git が記録する綴りに合わせて
+  末尾に `/` を付ける」。入力をそのまま正解例として表示しない）を出して `EXIT:2` で止める。保存前・保存時の検査（`check`・`stage`）は変えず、まだ無いパスと
+  フォルダへのシンボリックリンク自体は今までどおり完全一致（`/` 無し）として扱い、利用者向けの説明（`docs/roles.md`・`lanes/README.md`・`skills/lanes/SKILL.md`）にも
+  フォルダへのリンク自体を変えるときは `/` を付けないことを明記した。
+  / `lanes/run-gemini.sh`: passing an existing directory to `--allow-path` without a trailing `/` (for example, `--allow-path src`) previously started as
+  an exact-file rule and failed with `EXIT:4` only at commit time after the lane finished working (Issue #45). Pre-launch validation (including
+  `--dry-run`) now stops before starting `agy` with `EXIT:2` and a hint to add a trailing `/` matching the path spelling recorded by `git` (without echoing
+  the raw input as a suggested path) when a value without `/` points to an existing non-symlink directory inside the worktree; post-run `check` / `stage`
+  validation is unchanged, non-existent paths and directory symlinks continue to be treated as exact matches (without `/`), and the user-facing docs
+  (`docs/roles.md`, `lanes/README.md`, `skills/lanes/SKILL.md`) now note not to add `/` when updating a directory symlink itself.
+- `lanes/tests/test-gemini-launcher.sh`: `noout` の場面で `export GEMINI_NOOUTPUT_SEC=2` と置いた値が次の `scratch_links` の場面まで残り、並列実行などの負荷で
+  無出力停止（`EXIT:8`）になっていた不具合と、`active_test` の場面で子の睡眠時間（4 秒）と idle 猶予（`GEMINI_IDLE_GRACE=5`）の差が 1 秒しかなく負荷で揺れていた
+  不具合を直した（Issue #56）。短い `GEMINI_NOOUTPUT_SEC=2` は `noout`・`noout_links` の呼び出しにだけ付け（`export` しない）、`active_test` は見張りの時計と両ログの
+  更新時刻を同じ固定基準にそろえて子が生きたまま `GEMINI_IDLE_GRACE=10` の猶予超過判定を 1 回通してから解放する形にし、スタブの `agy` が受け取った時間の見張り値を含む
+  起動印を一時ファイル経由で一度に公開して場面ごとに固定の期待値と照合するようにした。
+  / `lanes/tests/test-gemini-launcher.sh`: fixed two load-sensitive test flakes (Issue #56): `export GEMINI_NOOUTPUT_SEC=2` in `noout` leaked into the
+  following `scratch_links` case and could trigger a false no-output stop (`EXIT:8`) under load, and `active_test` left only a 1-second margin between the
+  child's 4-second sleep and `GEMINI_IDLE_GRACE=5`. Scoped `GEMINI_NOOUTPUT_SEC=2` to the `noout` and `noout_links` invocations without `export`, updated
+  `active_test` to align the monitor clock and both log modification times on a fixed epoch and advance once past `GEMINI_IDLE_GRACE=10` while the child is
+  still alive before releasing it, and atomically published the stub `agy` startup marker containing the received timer settings via `os.replace` to assert
+  the expected values without racing against early stops.
+- `chk-run.sh`（と問い合わせ `--query`）の入力の指紋づくりが、普通のファイルかを確かめた直後に FIFO（名前付きパイプ）へ差し替えられたファイルや、
+  確認コマンドが名前で呼ぶ `PATH` の中の実行できる FIFO を開くところで、書き手が現れるまで止まりえた（Issue #7）。指紋のために中身を読む所
+  （入力のファイル・追跡ファイル・リンクの行き先・生成物・確認コマンドの実行ファイルとその `#!`・`.lanes/check.sh`）は、1 つの関数で、待たずに開いて
+  （`O_NONBLOCK`）、開いた後の記述子で普通のファイルかを確かめるようにした。普通のファイルでなければ中身を証明できないので記録しない
+  （`record=no reason=unresolvable（…読めないファイル: <パス>）` など。問い合わせは `reuse=no reason=unresolvable`）。普通のファイルの指紋は変わらない。
+  / Fingerprinting in `chk-run.sh` (and `--query`) could block until a writer appeared when a file was swapped for a FIFO (named pipe) right after
+  being checked as a regular file, or when the check command named an executable FIFO on `PATH` (Issue #7). Every place that reads file contents for
+  the fingerprint (inputs, tracked files, link targets, build outputs, the check command's executables and their `#!` line, `.lanes/check.sh`) now
+  goes through one helper that opens without blocking (`O_NONBLOCK`) and checks the type on the opened descriptor. Anything that is not a regular file
+  is not recorded (for example `record=no reason=unresolvable（…読めないファイル: <path>）`; `--query` answers `reuse=no reason=unresolvable`). Fingerprints of
+  regular files are unchanged.
+- テスト: `lanes/tests/test-chk-regressions.sh` の「開始時刻の一時取得失敗を取り直して停止する」は、模擬の確認コマンドが取り直しより先に終わると
+  （監督役も先に終わり、`chk-run.sh` は正しく取り直しを打ち切る）、Issue で報告された形で赤になる（偽の `ps` を 1 回 2 秒に遅くすると毎回再現する。Issue #30）。模擬の確認コマンドを、取り直しが本物の `ps` に
+  届くまで待たせ（待つ側だけに上限 20 秒）、赤のときは 3 つの条件（終了コード・停止の文言・失敗の残り回数）のどれが外れたかを出すようにした。
+  `lanes/tests/test-common-process.sh` は、ほかの処理がプロセスを次々に作る負荷の下で、監督役の回収（TERM を無視する孫の停止を含む）に 15〜35 秒
+  かかり、テストの待ち（20 秒）が先に切れて赤になっていたので、回収を待つ上限を 90 秒にし、終了コードが期待と違うときは実際の値と `.done` の
+  note を出すようにした。模擬の子・孫の寿命は待ちの上限より長くし（待ちの途中で自然に消えて、止める合図を送れない不具合でも合格になる、を防ぐ）、
+  テストの終わりには緑でも赤でも自分で終わらせて残さない。どちらも確かめている中身（期待値）は変えていない（重い負荷の下で、シグナルで止めたランチャの停止の待ち（12 秒）が
+  先に切れて終了コード 3（回収未確認）になる形は残る。監督役の作りの話なので別に扱う）。
+  / Tests: the "retry the start time after transient lookup failures, then stop" item in `lanes/tests/test-chk-regressions.sh` fails in the reported
+  way when the mock check command finishes before the retries (the supervisor ends first and `chk-run.sh` correctly stops retrying); slowing the fake
+  `ps` to 2 seconds per call reproduces it every time (Issue #30). The
+  mock now waits until the retry reaches the real `ps` (only the waiting side has a 20-second limit), and a failure names which of the three
+  conditions (exit code, stop message, remaining failures) broke. In `lanes/tests/test-common-process.sh`, under load from processes being created
+  rapidly, the supervisor took 15–35 seconds to reap (including a grandchild that ignores TERM) and the test's 20-second wait expired first; the reap
+  wait is now 90 seconds, and an unexpected exit code is reported with the actual value and the `.done` note. The mock children and grandchildren
+  now live longer than that wait (so one that dies on its own mid-wait cannot hide a bug that never signals it), and they always end themselves when
+  the test finishes, whether it passes or fails. Expected values are unchanged
+  (under heavy load, a signalled launcher can still give up its 12-second stop wait and exit 3 (reaping unconfirmed); that is a supervisor design
+  matter handled separately).
 
 ### 変えたこと / Changed
 - 説明: `lanes/README.md` の 12 章（`detach-run.sh`）の起動例を `zsh -f` にそろえ（スクリプトより先に利用者の `.zshenv` を動かさない）、`parameters` という名前の
