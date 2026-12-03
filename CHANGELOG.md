@@ -11,12 +11,12 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   確認コマンドが名前で呼ぶ `PATH` の中の実行できる FIFO を開くところで、書き手が現れるまで止まりえた（Issue #7）。指紋のために中身を読む所
   （入力のファイル・追跡ファイル・リンクの行き先・生成物・確認コマンドの実行ファイルとその `#!`・`.lanes/check.sh`）は、1 つの関数で、待たずに開いて
   （`O_NONBLOCK`）、開いた後の記述子で普通のファイルかを確かめるようにした。普通のファイルでなければ中身を証明できないので記録しない
-  （`record=no reason=unresolvable（…読めないファイル: <パス>）`。問い合わせは `reuse=no reason=unresolvable`）。普通のファイルの指紋は変わらない。
+  （`record=no reason=unresolvable（…読めないファイル: <パス>）` など。問い合わせは `reuse=no reason=unresolvable`）。普通のファイルの指紋は変わらない。
   / Fingerprinting in `chk-run.sh` (and `--query`) could block until a writer appeared when a file was swapped for a FIFO (named pipe) right after
   being checked as a regular file, or when the check command named an executable FIFO on `PATH` (Issue #7). Every place that reads file contents for
   the fingerprint (inputs, tracked files, link targets, build outputs, the check command's executables and their `#!` line, `.lanes/check.sh`) now
   goes through one helper that opens without blocking (`O_NONBLOCK`) and checks the type on the opened descriptor. Anything that is not a regular file
-  is not recorded (`record=no reason=unresolvable（…読めないファイル: <path>）`; `--query` answers `reuse=no reason=unresolvable`). Fingerprints of
+  is not recorded (for example `record=no reason=unresolvable（…読めないファイル: <path>）`; `--query` answers `reuse=no reason=unresolvable`). Fingerprints of
   regular files are unchanged.
 - テスト: `lanes/tests/test-chk-regressions.sh` の「開始時刻の一時取得失敗を取り直して停止する」が、模擬の確認コマンドが取り直しより先に終わると
   （監督役も先に終わり、`chk-run.sh` は正しく取り直しを打ち切る）たまに赤になっていた（Issue #30）。模擬の確認コマンドを、取り直しが本物の `ps` に
