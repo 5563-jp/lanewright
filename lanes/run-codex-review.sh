@@ -4,6 +4,7 @@
 #   label は指示書の直後に置く（不明なオプションは止めて記録する。その後ろの - で始まらない語は、そのオプションの値として読み捨てる）
 # 同じ確認を繰り返さないため、既定は --mode auto。
 #   前回 CLEAN・条件一致・未保存変更なしの場合は delta / 同一結果を再利用。前回 NEEDS_FIX の後も前回の HEAD からの delta で、未解決指摘を引き継ぐ。
+#   明示の --mode delta も前回の記録が使えなければ full にする。
 #   round は --round か label 末尾 -r<N>。round 3 以降の P2/P3 は必須検証の成功確認がある場合だけ、後回し票を保存して CLEAN へ進める。
 #   仕組みは review-dedup.zsh。
 # 必須検証の使い回し（LANES_REVIEW_REUSE_CHECKS=1 が既定）: 起動直後に chk-run.sh --query で問い合わせ、親が同じ中身で確認コマンドを
@@ -94,17 +95,11 @@ if rvd_reuse_blocked "$logdir"; then
   print -u2 -- "注意: logs/.review-reuse-blocked がある（前のレビューで再利用の記録を戻しきれなかった）。前回の記録を使わず full でレビューする。logs/.*.review-state を確かめてから印を消す"
 fi
 skip_same=0
-if [[ "$mode" == auto ]]; then
-  case "$decided" in
-    delta) mode=delta; base="$prev_head" ;;
-    same) if (( force )); then mode=full; else skip_same=1; mode=full; fi ;;
-    *) mode=full ;;
-  esac
-elif [[ "$mode" == delta && "$decided" == full ]]; then
-  mode=full
-elif [[ "$decided" == same ]] && (( ! force )); then
-  skip_same=1
-fi
+case "$mode:$decided" in
+  auto:delta|delta:delta) mode=delta; base="$prev_head" ;;
+  *:same) mode=full; (( force )) || skip_same=1 ;;
+  *) mode=full ;;   # 明示の delta も、前回の記録が使えなければ（初回・条件変更・未保存変更）全体を見る。前回 NEEDS_FIX は下で決め直す
+esac
 unresolved_note=""
 if [[ "$prev_v" == 'VERDICT: NEEDS_FIX' ]]; then
   # 未解決のある系列も、2 回目からは前回レビューした HEAD からの差分だけを見る（前回の指摘は全件引き継ぐ）。
@@ -156,12 +151,6 @@ scratch_rule="$(lanes_scratch_rule "$scratch")"
 
 lanes_require_prompt "$prompt"
 lanes_check_codex_subscription
-
-if [[ "$mode" == "delta" ]]; then
-  [[ -n "$base" ]] || base="$prev_head"
-  [[ -n "$base" ]] || lanes_die "--mode delta には --base が必要（前回レビューの記録も無い）"
-fi
-[[ -n "$base" ]] || base="origin/${LANES_BASE_BRANCH:-develop}"
 
 branch="$(git -C "$wt" branch --show-current 2>/dev/null)"; [[ -n "$branch" ]] || branch="(detached)"
 head="$(git -C "$wt" rev-parse --short=12 HEAD)"
