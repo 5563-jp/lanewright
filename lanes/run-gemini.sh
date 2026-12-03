@@ -4,7 +4,7 @@
 # 使い方: run-gemini.sh <worktree> <prompt.md> [label] --verify "<検証コマンド>" --allow-path <相対パス> [--no-push] [--dry-run]
 #   label は指示書の直後に置く（不明なオプションは止めて記録する。その後ろの - で始まらない語は、そのオプションの値として読み捨てる）
 # --verify は必須。長時間の全体テストと build はここへ渡す。正常終了なら差分なしでも検証する。
-# --allow-path は必須・複数指定可。ファイルは完全一致、末尾 / は配下（既存のフォルダに / が無ければ起動前に拒否）。開始時の未保存変更は拒否する。
+# --allow-path は必須・複数指定可。ファイルは完全一致、末尾 / は配下（フォルダへのリンク自体を変えるときは / を付けない。リンクを除く既存のフォルダに / が無ければ起動前に拒否）。開始時の未保存変更は拒否する。
 # agy には --sandbox / --settings / ANTIGRAVITY_HEADLESS=true を強制し、MCP と作業場所外の編集を拒否する。
 # MCP 設定自体の読み込み・接続開始を隔離するものではない。ツール呼び出しの拒否を強制する。
 # Git の書き込みはランチャが担当。今回の COMMIT_MSG.txt と許可範囲の差分だけを、検証成功後に保存する。
@@ -73,7 +73,7 @@ for scope in scopes:
     if not target.resolve().is_relative_to(root):
         fail('--allow-path が作業場所の外を指している')
     if mode == 'initial' and not scope.endswith('/') and not target.is_symlink() and target.is_dir():
-        fail(f"--allow-path の '{scope}' は既存のフォルダ → フォルダなら末尾に / を付ける（{scope}/）")
+        fail(f"--allow-path の '{scope}' は既存のフォルダ → フォルダなら git が記録する綴りに合わせて末尾に / を付ける")
 def allowed(p):
     return any(p == s or (s.endswith('/') and p.startswith(s)) for s in scopes)
 raw = subprocess.check_output(['git', '-C', wt, 'status', '--porcelain=v1', '-z', '--untracked-files=all'])

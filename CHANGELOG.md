@@ -17,21 +17,26 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   leave allowed changes, a commit message, and a non-empty response with `SUCCESS` after a denial still succeed as before.
 - `lanes/run-gemini.sh`: `--allow-path` に作業場所で既にあるフォルダを末尾の `/` 無し（例: `--allow-path src`）で渡すと、完全一致のファイル指定として
   起動し、レーンが最後まで働いた後の保存段階で範囲外（`EXIT:4`）になっていた不具合を直した（Issue #45）。起動前の検査（`--dry-run` を含む）で、末尾 `/` 無しの
-  値が作業場所内の既存のフォルダ（シンボリックリンクを除く実ディレクトリ）を指していたら、`agy` を起動せずに案内（「フォルダなら末尾に `/` を付ける」）を出して
-  `EXIT:2` で止める。まだ無いパスとフォルダへのシンボリックリンク自体は今までどおり完全一致として扱い、値の意味を黙って広げない。
+  値が作業場所内の既存のフォルダ（シンボリックリンクを除く実ディレクトリ）を指していたら、`agy` を起動せずに案内（「フォルダなら git が記録する綴りに合わせて
+  末尾に `/` を付ける」。入力をそのまま正解例として表示しない）を出して `EXIT:2` で止める。保存前・保存時の検査（`check`・`stage`）は変えず、まだ無いパスと
+  フォルダへのシンボリックリンク自体は今までどおり完全一致（`/` 無し）として扱い、利用者向けの説明（`docs/roles.md`・`lanes/README.md`・`skills/lanes/SKILL.md`）にも
+  フォルダへのリンク自体を変えるときは `/` を付けないことを明記した。
   / `lanes/run-gemini.sh`: passing an existing directory to `--allow-path` without a trailing `/` (for example, `--allow-path src`) previously started as
   an exact-file rule and failed with `EXIT:4` only at commit time after the lane finished working (Issue #45). Pre-launch validation (including
-  `--dry-run`) now stops before starting `agy` with `EXIT:2` and a hint to add a trailing `/` when a value without `/` points to an existing non-symlink
-  directory inside the worktree; non-existent paths and directory symlinks continue to be treated as exact matches without silently widening the scope.
+  `--dry-run`) now stops before starting `agy` with `EXIT:2` and a hint to add a trailing `/` matching the path spelling recorded by `git` (without echoing
+  the raw input as a suggested path) when a value without `/` points to an existing non-symlink directory inside the worktree; post-run `check` / `stage`
+  validation is unchanged, non-existent paths and directory symlinks continue to be treated as exact matches (without `/`), and the user-facing docs
+  (`docs/roles.md`, `lanes/README.md`, `skills/lanes/SKILL.md`) now note not to add `/` when updating a directory symlink itself.
 - `lanes/tests/test-gemini-launcher.sh`: `noout` の場面で `export GEMINI_NOOUTPUT_SEC=2` と置いた値が次の `scratch_links` の場面まで残り、並列実行などの負荷で
   無出力停止（`EXIT:8`）になっていた不具合と、`active_test` の場面で子の睡眠時間（4 秒）と idle 猶予（`GEMINI_IDLE_GRACE=5`）の差が 1 秒しかなく負荷で揺れていた
-  不具合を直した（Issue #56）。短い `GEMINI_NOOUTPUT_SEC=2` は `noout`・`noout_links` の呼び出しにだけ付け（`export` しない）、`active_test` は確かめる中身を
-  変えずに子 2 秒・`GEMINI_IDLE_GRACE=10` へ広げ、スタブの `agy` が受け取った時間の見張り値を場面ごとに固定の期待値と照合するようにした。
+  不具合を直した（Issue #56）。短い `GEMINI_NOOUTPUT_SEC=2` は `noout`・`noout_links` の呼び出しにだけ付け（`export` しない）、`active_test` はテスト側の時計操作と
+  同期で子が生きたまま `GEMINI_IDLE_GRACE=10` の猶予超過判定を 1 回通してから完了する形にし、スタブの `agy` が受け取った時間の見張り値を含む起動印を一時ファイル経由で
+  一度に公開して場面ごとに固定の期待値と照合するようにした。
   / `lanes/tests/test-gemini-launcher.sh`: fixed two load-sensitive test flakes (Issue #56): `export GEMINI_NOOUTPUT_SEC=2` in `noout` leaked into the
   following `scratch_links` case and could trigger a false no-output stop (`EXIT:8`) under load, and `active_test` left only a 1-second margin between the
-  child's 4-second sleep and `GEMINI_IDLE_GRACE=5`. Scoped `GEMINI_NOOUTPUT_SEC=2` to the `noout` and `noout_links` invocations without `export`, widened
-  `active_test` to a 2-second child sleep with `GEMINI_IDLE_GRACE=10` without changing what the case verifies, and recorded the timer settings received by
-  the stub `agy` to assert the expected values in every launched case.
+  child's 4-second sleep and `GEMINI_IDLE_GRACE=5`. Scoped `GEMINI_NOOUTPUT_SEC=2` to the `noout` and `noout_links` invocations without `export`, updated
+  `active_test` to advance the test clock once past `GEMINI_IDLE_GRACE=10` while the child is still alive before releasing it, and atomically published the
+  stub `agy` startup marker containing the received timer settings via `os.replace` to assert the expected values without racing against early stops.
 
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 

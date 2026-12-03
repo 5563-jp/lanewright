@@ -27,6 +27,29 @@ cat > "$T/bin/uname" <<'SH'
 if [[ "$GEM_TEST_CASE" == unsupported_platform ]]; then print Linux; else exec /usr/bin/uname "$@"; fi
 SH
 chmod +x "$T/bin/uname"
+cat > "$T/bin/date" <<'SH'
+#!/bin/zsh -f
+set -euo pipefail
+if [[ "${GEM_TEST_CASE:-}" == active_test && $# -eq 1 && "$1" == '+%s' && -n "${GEM_TEST_IDLE_BASE:-}" ]]; then
+  if [[ -f "${GEM_TEST_LOG:-}" ]] && grep -q 'agy が idle' "$GEM_TEST_LOG" 2>/dev/null; then
+    base="$(< "$GEM_TEST_IDLE_BASE")"
+    if [[ ! -e "$GEM_TEST_IDLE_PROBED" ]]; then
+      : > "$GEM_TEST_IDLE_PROBED"
+      print -r -- $(( base + 10 ))
+    else
+      : > "$GEM_TEST_IDLE_RELEASE"
+      print -r -- $(( base + 1 ))
+    fi
+    exit 0
+  fi
+  ts="$(/bin/date +%s)"
+  print -r -- "$ts" > "$GEM_TEST_IDLE_BASE"
+  print -r -- "$ts"
+  exit 0
+fi
+exec /bin/date "$@"
+SH
+chmod +x "$T/bin/date"
 # 偽の npm / pnpm（依存の自動用意の呼ばれ方を記録するだけ。外へは通信しない）
 for pm in npm pnpm; do
   print -r -- '#!/bin/zsh -f'$'\n''print -r -- "'"$pm"' $* @ $PWD" >> "${GEM_TEST_DEPS:-/dev/null}"' > "$T/bin/$pm"
@@ -41,13 +64,14 @@ case = os.environ['GEM_TEST_CASE']
 if '--help' in sys.argv:
     print('--sandbox' if case == 'unsupported' else '--sandbox --settings')
     sys.exit(0)
-Path(os.environ['GEM_TEST_STARTED']).write_text('started')
-if os.environ.get('GEM_TEST_TIMERS'):
-    Path(os.environ['GEM_TEST_TIMERS']).write_text(' '.join(
-        f'{k}={os.environ.get(v, "")}' for k, v in (
-            ('poll', 'GEMINI_POLL_SEC'), ('idle', 'GEMINI_IDLE_GRACE'),
-            ('resume', 'GEMINI_IDLE_RESUME_GRACE'), ('noout', 'GEMINI_NOOUTPUT_SEC'),
-            ('timeout', 'GEMINI_PRINT_TIMEOUT'))))
+started = Path(os.environ['GEM_TEST_STARTED'])
+started_tmp = started.with_name(started.name + '.tmp')
+started_tmp.write_text(' '.join(
+    f'{k}={os.environ.get(v, "")}' for k, v in (
+        ('poll', 'GEMINI_POLL_SEC'), ('idle', 'GEMINI_IDLE_GRACE'),
+        ('resume', 'GEMINI_IDLE_RESUME_GRACE'), ('noout', 'GEMINI_NOOUTPUT_SEC'),
+        ('timeout', 'GEMINI_PRINT_TIMEOUT'))))
+os.replace(started_tmp, started)
 settings = json.loads(sys.argv[sys.argv.index('--settings') + 1])
 assert '--sandbox' in sys.argv
 assert settings['permissions']['deny'] == ['mcp(*)']
@@ -87,7 +111,18 @@ if case == 'empty':
     sys.exit(0)
 event({'event':'init'})
 if case == 'active_test':
-    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])
+    child = subprocess.Popen(
+        [sys.executable, '-I', '-c',
+         'import os, sys, time\nsys.stdout.buffer.write(b"1"); sys.stdout.buffer.flush()\n'
+         'dl = time.monotonic() + 30\n'
+         'while not os.path.exists(os.environ["GEM_TEST_IDLE_RELEASE"]):\n'
+         '    if time.monotonic() >= dl: sys.exit(2)\n'
+         '    time.sleep(0.05)\n'],
+        stdout=subprocess.PIPE)
+    assert child.stdout.read(1) == b'1'
+    child.stdout.close()
+    t = int(time.time()) - 5
+    os.utime(1, (t, t))
     print('root agent idle', file=sys.stderr, flush=True)
     assert child.wait() == 0
     Path(os.environ['GEM_TEST_CHILD']).write_text('completed')
@@ -107,8 +142,8 @@ elif case in ('directory_scope', 'existing_directory_scope'):
     Path('src').mkdir(exist_ok=True); Path('src/new.txt').write_text('変更\n'); message()
 elif case == 'newfile_scope':
     Path('newfile').write_text('新規\n'); message()
-elif case == 'newdir_no_slash':
-    Path('newdir').mkdir(); Path('newdir/new.txt').write_text('範囲外\n'); message()
+elif case in ('newdir_no_slash', 'newdir_created_scope'):
+    Path('newdir').mkdir(); Path('newdir/new.txt').write_text('新規\n'); message()
 elif case == 'dir_symlink_scope':
     Path('dir_link').unlink(); Path('dir_link').symlink_to('src/nested'); message()
 elif case == 'rename':
@@ -222,7 +257,8 @@ setup() {
   mkdir -p "$repo/logs"
   print -r -- '追跡ログ' > "$repo/logs/tracked.txt"
   export GEM_TEST_OUTSIDE="$T/$1-outside.txt" GEM_TEST_STARTED="$T/$1-started" GEM_TEST_CHILD="$T/$1-child"
-  export GEM_TEST_MSG="$T/$1-message" GEM_TEST_PUSH="$T/$1-push" GEM_TEST_TIMERS="$T/$1-timers"
+  export GEM_TEST_MSG="$T/$1-message" GEM_TEST_PUSH="$T/$1-push" GEM_TEST_LOG="$repo/logs/test.log"
+  export GEM_TEST_IDLE_BASE="$T/$1-idle-base" GEM_TEST_IDLE_PROBED="$T/$1-idle-probed" GEM_TEST_IDLE_RELEASE="$T/$1-idle-release"
   print -r -- '外側の内容' > "$GEM_TEST_OUTSIDE"
   print -r -- 'fix: リンク先の古い文面' > "$GEM_TEST_MSG"
   ln -s "$GEM_TEST_OUTSIDE" "$repo/alias.txt"
@@ -240,17 +276,17 @@ run() {
   # 異常終了からの救済は、既定の push 有効状態でもローカル保存だけに留まる。
   case "$GEM_TEST_CASE" in idle_change|error_change|nonzero_success|denied_change_empty) push_args=() ;; esac
   actual=0
-  rm -f -- "$GEM_TEST_TIMERS"
+  rm -f -- "$GEM_TEST_STARTED" "$GEM_TEST_STARTED.tmp"
   zsh "$LANES_DIR/run-gemini.sh" "$repo" "$T/prompt.md" test --verify "$verify_cmd" "${scope[@]}" "${push_args[@]}" "$@" > "$T/$GEM_TEST_CASE.log" 2>&1 || actual=$?
   [[ "$actual" == "$expected" ]] || fail "終了コード expected=$expected actual=$actual"
   [[ ! -e "$GEM_TEST_PUSH" ]] || fail 'push が呼ばれた'
-  if [[ -e "$GEM_TEST_STARTED" ]]; then
+  if [[ -e "$GEM_TEST_STARTED" || ( "$expected" != 2 && "$expected" != 8 ) ]]; then
     local want_timers='poll=1 idle=1 resume=1 noout=20 timeout=20s' actual_timers=''
     case "$GEM_TEST_CASE" in
       active_test)       want_timers='poll=1 idle=10 resume=1 noout=20 timeout=20s' ;;
       noout|noout_links) want_timers='poll=1 idle=1 resume=1 noout=2 timeout=20s' ;;
     esac
-    if [[ -f "$GEM_TEST_TIMERS" ]]; then actual_timers="$(< "$GEM_TEST_TIMERS")"; fi
+    if [[ -f "$GEM_TEST_STARTED" ]]; then actual_timers="$(< "$GEM_TEST_STARTED")"; fi
     [[ "$actual_timers" == "$want_timers" ]] \
       || fail "時間の見張り値が想定と違う: actual=${actual_timers:-（未記録）} expected=$want_timers"
   fi
@@ -268,7 +304,7 @@ setup no_scope; scope=(); run 2; unchanged
 setup blank_verify; verify_cmd='  '; run 2; unchanged
 setup invalid_scope; scope=(--allow-path ../outside); run 2; unchanged
 setup reserved_logs_scope; scope=(--allow-path logs); run 2; unchanged
-grep -q -- '--allow-path が不正' "$T/reserved_logs_scope.log" && ! grep -q 'フォルダなら末尾に /' "$T/reserved_logs_scope.log" \
+grep -q -- '--allow-path が不正' "$T/reserved_logs_scope.log" && ! grep -q '末尾に / を付ける' "$T/reserved_logs_scope.log" \
   || fail 'logs に末尾 / の誤案内を出した'
 # 既存のフォルダを末尾 / 無しで渡したら、agy を起動せず EXIT:2 で案内して止める（通常・--dry-run・ネスト・空フォルダとも）
 for dcase in existing_dir_no_slash existing_dir_dry existing_nested_dir_no_slash existing_empty_dir_no_slash; do
@@ -284,7 +320,8 @@ for dcase in existing_dir_no_slash existing_dir_dry existing_nested_dir_no_slash
   esac
   unchanged
   [[ ! -e "$GEM_TEST_STARTED" ]] || fail "$dcase: 既存のフォルダ（末尾 / 無し）で agy を起動"
-  grep -q 'フォルダなら末尾に / を付ける' "$T/$dcase.log" || fail "$dcase: 末尾 / の案内が無い"
+  grep -q 'git が記録する綴りに合わせて末尾に / を付ける' "$T/$dcase.log" && ! grep -qF "${scope[-1]}/" "$T/$dcase.log" \
+    || fail "$dcase: 末尾 / の案内が想定と違う"
   [[ "$dcase" == existing_dir_dry ]] || grep -q '^EXIT:2$' "$repo/logs/test.done" || fail "$dcase: .done（EXIT:2）が無い"
 done
 setup unsupported; run 2; unchanged
@@ -348,6 +385,8 @@ git -C "$repo" add --all; git -C "$repo" commit -qm 'test: 既存の src'; befor
 scope=(--allow-path src/); run 0; committed
 setup newfile_scope; scope=(--allow-path newfile); run 0; committed
 setup newdir_no_slash; scope=(--allow-path newdir); run 4; unchanged
+setup newdir_created_scope; scope=(--allow-path newdir --allow-path newdir/new.txt); run 0; committed
+[[ "$(git -C "$repo" show --pretty= --name-only HEAD)" == newdir/new.txt ]] || fail '新規フォルダ配下の明示ファイルを保存できていない'
 setup dir_symlink_scope
 mkdir -p "$repo/src/nested"; print -r -- '既存' > "$repo/src/nested/f.txt"; ln -s src "$repo/dir_link"
 git -C "$repo" add --all; git -C "$repo" commit -qm 'test: フォルダへのリンク'; before="$(git -C "$repo" rev-parse HEAD)"
@@ -373,8 +412,9 @@ setup nonzero_success; run 3; committed
 setup message_symlink; run 5; unchanged
 setup retry; run 5; unchanged
 [[ -f "$repo/logs/test.try1.json" && ! -e "$scratch/COMMIT_MSG.txt" ]] || fail '再試行の古いメッセージを再利用'
-# 子の終了から偽 agy の終了までの間に idle と見なされないよう、このケースだけ猶予を 10 秒にする（子は 2 秒。並列の負荷でも余裕を持たせる）
-setup active_test; GEMINI_IDLE_GRACE=10 run 0; unchanged; [[ -e "$GEM_TEST_CHILD" ]] || fail '実行中のテストを idle で停止'
+# 子が生きたまま idle 猶予（10 秒）を超える判定を時計操作で 1 回通し、その後時計を戻して子を完了させる
+setup active_test; GEMINI_IDLE_GRACE=10 run 0; unchanged
+[[ -e "$GEM_TEST_CHILD" && -e "$GEM_TEST_IDLE_PROBED" && -e "$GEM_TEST_IDLE_RELEASE" ]] || fail '実行中のテストを idle で停止、または猶予超過の判定を通っていない'
 # 依存の自動用意: worktree の直下・apps/*/・packages/*/ のロックファイルを見て、node_modules/.bin が無い所だけ入れる
 deps_setup() {
   setup "$1"
