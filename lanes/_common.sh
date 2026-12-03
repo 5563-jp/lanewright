@@ -613,23 +613,39 @@ findings = [0, 0, 0, 0]
 verdicts = []
 blocks = []
 block = None
+sev_pat = r"(\[P[0-3]\]|［P[0-3]］|【P[0-3]】|P[0-3])"
+code_sev_re = re.compile(r"^`" + sev_pat + r"`")
+plain_sev_re = re.compile(r"^" + sev_pat)
+wrap_re = re.compile(r"^[*_]*")
+alnum_re = re.compile(r"^[A-Za-z0-9]")
 # 合格の候補（CLEAN・PASS）は、元の行に空白とタブ以外の空白類（\v・\f・U+2028・U+2029 などの行区切り文字や、
 # 全角空白・ノーブレークスペースなど）があれば採用しない（「VERDICT:」と「CLEAN」の間・行頭・行末・飾りの前後と内側のどれでも、
 # 同じ 1 つの条件で外し、review 経路の空白規則と揃える）。ただし「候補があった」事実は元の行番号とともに残し（None）、
 # 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
 # 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
 for line, at in zip(lines, accepted_at):
-    # 箇条書き・番号・見出し（#〜######）を外した行頭が（行内の飾り *・_・` の後に）[P0]〜[P3]・［P0］〜［P3］・【P0】〜【P3】、
-    # または直後に（先頭の飾りに対応する閉じ飾りを挟んで）コロン :・： か太字の閉じ **・__ が続く P0〜P3 で始まれば指摘として数える
-    # （件数と followups の塊を同じ 1 つの式で決める）。
+    # 箇条書き・番号・見出し（#〜######）を外した行頭から強調の開き（*・_）を 1 回だけ切り出し、続けて ` があれば閉じの ` までを行内コードとして
+    # 文字どおりに扱う（中身がちょうど P0〜P3 または括弧つき重大度のときだけ採用し、`P2*`・`_P1` などの型名や識別子は数えない）。
+    # 括弧つき（[P0]〜[P3]・［P0］〜［P3］・【P0】〜【P3】）はそのまま、角括弧なしの P0〜P3 は閉じ強調（*・_）を 1 回切り出した直後が
+    # コロン :・：（先頭に強調が無いときは閉じ強調も無し）か対応する太字の閉じ **・__（英数字識別子に続かないもの）のときだけ数える
+    # （件数と followups の塊を同じ 1 か所の判定で決める）。
     content = re.sub(r"^(?:[-*+]|[0-9]+[.)]|#{1,6})\s+", "", line)
-    finding = re.match(
-        r"^(?:[*_`]*(\[P[0-3]\]|［P[0-3]］|【P[0-3]】)|P[0-3](?=[:：])|[*_`]+P[0-3](?=[*_`]*[:：])"
-        r"|[*_`]*\*\*[*_`]*P[0-3](?=[*_`]*\*\*)|[*_`]*__[*_`]*P[0-3](?=[*_`]*__(?![_]*[A-Za-z0-9])))",
-        content,
-    )
-    if finding:
-        level = int(finding[0].rstrip("]］】")[-1])
+    lead = wrap_re.match(content)[0]
+    rest = content[len(lead):]
+    tag = (code_sev_re if rest.startswith("`") else plain_sev_re).match(rest)
+    level = None
+    if tag:
+        mark, tail = tag[1], rest[tag.end():]
+        if len(mark) > 2:
+            level = int(mark[2])
+        else:
+            close = wrap_re.match(tail)[0]
+            after = tail[len(close):]
+            if ((after[:1] in (":", "：") and (lead or not close))
+                    or ("**" in lead and "**" in close)
+                    or ("__" in lead and "__" in close and not alnum_re.match(after))):
+                level = int(mark[1])
+    if level is not None:
         findings[level] += 1
         block = [level, [line]]
         blocks.append(block)

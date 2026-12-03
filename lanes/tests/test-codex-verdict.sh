@@ -519,5 +519,33 @@ followup_case 'issue47-P2直後の角括弧なしP1を混ぜない' 0 "- [P2] �
 followup_case 'issue47-角括弧なし見出しP2と後続見出しP1' 0 \
   "### P2: 一覧の並び順が戻る${nl}P2の本文${nl}${nl}### **P3**（ブロックしない）変数名の表記揺れ${nl}軽微な補足" \
   "### P2: 一覧の並び順が戻る${nl}P2の本文${nl}### **P3**（ブロックしない）変数名の表記揺れ${nl}軽微な補足${nl}### P1: 重大な指摘${nl}P1の本文${nl}## まとめ${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
+# 行内コードは中身がちょうど重大度の形のときだけ数え、型名・識別子・未閉鎖・空コードや先頭 __ 識別子は数えない（followups も同じ）
+severity_case '対照-行内コード型名P2ポインタ' CLEAN   '0 0 0 0' "- \`P2*\`: 既存の型${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-行内コード接頭アンダP1'   CLEAN   '0 0 0 0' "- \`_P1\`: 確認済み${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-太字アンダ識別子P2'       CLEAN   '0 0 0 0' "- __P2__internal: 内部変数${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-行内コードと強調の境界'   CLEAN   '0 0 0 0' "- \`[P2]*\`: 配列型${nl}- \`_[P1]\`: 変数${nl}- \`**P1**\`: 表記例${nl}- \`foo\` \`P1\`: 2つ目${nl}- \`P1\` \`foo\`: 散文${nl}- \`P1: 閉じ無し${nl}- \`[P2] 閉じ無し${nl}- \`\`: 空コード${nl}- \`\`P2: 空の直後${nl}- P2*: 開き強調なし${nl}- \`P1\`*: 開き強調なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '行内コード括弧P2単体'          NEEDS_FIX '0 0 1 0' "- \`[P2]\` 再試行の上限なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '行内コード全角括弧P2'          NEEDS_FIX '0 0 1 0' "- \`【P2】\`: 再試行の上限なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '行内コード2連先頭P1コロン'     NEEDS_FIX '0 1 0 0' "- \`P1\`: \`foo\` の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '行内コード2連先頭括弧P2'       NEEDS_FIX '0 0 1 0' "- \`[P2]\` \`foo\` の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+followup_case '対照-行内コード型名P2は保存なし' 1 '' \
+  "- \`P2*\`: 既存の型${nl}VERDICT: NEEDS_FIX"
+followup_case '対照-太字アンダ識別子P2は保存なし' 1 '' \
+  "- __P2__internal: 内部変数${nl}VERDICT: NEEDS_FIX"
+followup_case '対照-行内コード境界は保存なし' 1 '' \
+  "- \`[P2]*\`: 配列型${nl}- \`[P2] 閉じ無し${nl}- \`\`P2: 空の直後${nl}- P2*: 開き強調なし${nl}VERDICT: NEEDS_FIX"
+followup_case '行内コード重大度のP2保存' 0 "- \`P2\`: 指摘A${nl}${nl}- **\`P2\`**（ブロックする）指摘B${nl}${nl}- \`[P2]\` 指摘C" \
+  "- \`P2\`: 指摘A${nl}- **\`P2\`**（ブロックする）指摘B${nl}- \`[P2]\` 指摘C${nl}- \`P1\`: 重大な指摘${nl}VERDICT: NEEDS_FIX"
+# 長い区切り線（* 5000 個など）で行の長さに比例する時間で終わること（旧式の総当たりでは 20 秒以上かかり超過する一方、線形時間なら数ミリ秒で終わる）
+"$LANES_PY" -I -c 'import pathlib, sys
+lines = ["*" * 5000, "_" * 5000] + ["*" * 50000] * 10 + ["- __P2" + "_" * 30000 + "a"] * 5 + ["VERDICT: CLEAN"]
+pathlib.Path(sys.argv[1]).write_text("\n".join(lines) + "\n")' "$T/long-sep.md"
+sep_out="$(typeset -F SECONDS=0; g="$(lanes_parse_review "$T/long-sep.md" P2)"; print -r -- "$g $SECONDS")"
+sep_got="${sep_out%% *}"; sep_sec="${sep_out#* }"
+if [[ "$sep_got" == 0 ]] && (( sep_sec < 10.0 )); then
+  pass=$(( pass + 1 )); print -- "ok   long-separator → P2=$sep_got (${sep_sec}s)"
+else
+  fail=$(( fail + 1 )); print -- "FAIL long-separator → P2=$sep_got (${sep_sec}s, 期待 0 かつ < 10.0s)"
+fi
 print -- "---- $pass passed, $fail failed"
 (( fail == 0 ))
