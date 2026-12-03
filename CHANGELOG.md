@@ -7,6 +7,34 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 ## [Unreleased]
 
 ### 直したこと / Fixed
+- `selftest.sh`: テストの前後でキットのリポを比べていないのに、最後の行が「キットのリポ: 変化なし」と出る場面が 2 つ残っていた（Issue #51）。
+  `.git` がどこにも無いキット（git の管理外）は、今までどおり止めずに回すが、最後の行を「git の管理外（…前後でキットの中身が変わったかは比べていない）」にした。
+  リポ全体は読めても一部（索引 `.git/index`・`packed-refs`・キットの中の読めないファイル・`info` や `hooks` のフォルダなど）を読めないときは、その部分が前後とも同じ失敗の扱いになって比べずに
+  「変化なし」になる（索引・`packed-refs` のときは理由を出さずに落ちる）ことがあったので、テストを始めずに、読めない種類・その答え・直し方を出して exit 2 で止まるようにした
+  （git が警告だけ出して飛ばす読めないフォルダ・読めない枝の ref・stash の記録は見分けない。追跡していたフォルダを同じ名前のファイルに置き換えた作業ツリーは読めない扱いにせず、
+  `python3` が無いときは権限の直し方ではなく前提不足の見出しを出して exit 2 で止まる）。
+  テストの後に読めなくなったときは「読めなくなった」と出して赤にする。あわせて、止めるときの git の答えが 1 行だけだと 8 文字で切れていたのを直した。
+  / `selftest.sh`: two cases remained where the last line said "キットのリポ: 変化なし" (no change in the kit's repository) even though nothing
+  was compared (Issue #51). A kit with no `.git` anywhere (not under Git) still runs without stopping, but the last line now says it is not under Git
+  and that its contents were not compared. When the repository as a whole is readable but part of it is not (the index `.git/index`, `packed-refs`, an unreadable
+  file inside the kit, `info` or `hooks` directories, and so on), the unreadable part used to produce the same failure value before and after and was reported as unchanged (or,
+  for the index or `packed-refs`, the run died without a reason); it now exits with 2 before running any test, naming what it could not read, Git's or Python's answer,
+  and how to fix it (items that Git skips with only a warning—unreadable directories, unreadable branch refs, and stash records—are not distinguished; a tracked directory
+  replaced with a same-named file in the working tree is not treated as unreadable, and a missing `python3` stops with exit 2 under its own prerequisite message rather than
+  permission-fix guidance). Anything that becomes unreadable during the tests is reported as such and turns the run red. A one-line Git answer shown when
+  stopping is no longer cut off after 8 characters.
+- `lanes/tests/test-conf-isolate.sh`: 5 節（作り物の汚染環境・未ログインの偽 `HOME` の下で実テストを直接回す確かめ）で、`selftest.sh` が別に回す重い 4 本
+  （`test-chk-run.sh`・`test-chk-regressions.sh`・`test-review-dedup.sh`・`test-gemini-launcher.sh`）までまるごと通しで回していたため、このテスト 1 本で約 20 分かかっていた（Issue #54）。
+  その 4 本の直接実行時の隔離は 2 節のプローブと 4 節の全テスト冒頭検査（`check_isolate_header`）で確かめられ、テスト本体は `selftest.sh` の実行で回るため、
+  5 節の直接実行は軽い 4 本（`test-stop-guard.sh`・`test-cleanup-pg-failures.sh`・`test-lanes-monitor.sh`・`test-prepare-screen-qa.sh`）だけに絞った
+  （`test-conf-isolate.sh` 単体は約 1 分に短縮）。あわせて、`selftest.sh`・`README.md`・`README.en.md`・`CONTRIBUTING.md`・`lanes/README.md` の `selftest.sh` 所要時間の目安を更新した。
+  / `lanes/tests/test-conf-isolate.sh`: section 5 (running real test scripts directly under a synthetic polluted environment and an unlogged-in fake
+  `HOME`) previously ran four heavy tests (`test-chk-run.sh`, `test-chk-regressions.sh`, `test-review-dedup.sh`, and `test-gemini-launcher.sh`) in full
+  even though `selftest.sh` runs them separately, making this single test take about 20 minutes (Issue #54). Because direct-run isolation for those
+  scripts is already covered by the probes in section 2 and the startup-line check across all tests in section 4 (`check_isolate_header`), and the test
+  bodies themselves run under `selftest.sh`, section 5 now runs only the four lightweight tests (`test-stop-guard.sh`, `test-cleanup-pg-failures.sh`,
+  `test-lanes-monitor.sh`, and `test-prepare-screen-qa.sh`), cutting `test-conf-isolate.sh` alone to about a minute. Updated the `selftest.sh` runtime
+  estimates in `selftest.sh`, `README.md`, `README.en.md`, `CONTRIBUTING.md`, and `lanes/README.md` accordingly.
 - `lanes/run-gemini.sh`: 道具の許可で断られた（`result.denied_actions` が空でない）あと、最初の 1 行（「これから確認します」など）だけ出して終わると、
   応答が空でないため `EXIT:0`（成功・変更なし）になっていた不具合を直した（Issue #53）。道具を断られ、かつ作業ツリーに変更が無いとき（または従来どおり
   応答が空のとき）は、応答の有無に関わらず `EXIT:3`（メモに断られた操作の名前）にする。断られた後に別のやり方で許可範囲の変更とメッセージと応答を残して

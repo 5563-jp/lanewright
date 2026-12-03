@@ -6,7 +6,8 @@
 #   構成によって結果が変わるテスト（先頭のコメントに「# selftest: 構成ごと」の行があるもの）だけを構成ごとに回す。
 #   それ以外のテスト（呼び出し元の LANES_TOOLS を見ない。中で構成を自分で固定・切り替えるものを含む）は最初の構成で 1 回だけ回し、
 #   ほかの構成の列には同じ結果を「＝」付きで流用する。--every-profile を付けると、全部のテストを構成ごとに回す（前の回し方）
-#   所要時間の目安: 1 構成で約 10〜15 分。all（4 構成）で約 15〜20 分（--every-profile なら 40 分以上）
+#   所要時間の目安: all（4 構成・既定）で約 45〜55 分（機械の負荷で変わる。構成ごとに回すテストは 2 本だけなので、1 構成でもほぼ同じ。--every-profile なら 2 時間以上）。
+#   いちばん長いのは lanes/tests/test-review-dedup.sh（約 10〜20 分）
 #   テストの終了コード: 0 = 緑 / 77 = 対象外（その構成では意味が無い。代わりに停止することを確かめ済み）/ それ以外 = 赤
 #   緑のうち、出力に「LANES_PARTIAL: <理由>」の行があるものは「緑(一部)」と出す（その構成では一部を停止の確認だけにした）。理由は表の下に並べる
 #   LANES_PRIVATE_DENYLIST=<禁止語ファイル> を付けて回すと、固有名の検査（tests/test-no-private.sh）にその禁止語も渡す
@@ -16,7 +17,7 @@
 #   （ほかの LANES_* はテストに持ち込まない。この 3 つだけは例外）
 # 本物の CLI・ネットワークには触らない（CLAUDE_BIN / CODEX_BIN / GEMINI_BIN をスタブに向け、PATH に偽の gh を置き、
 # API キーと GitHub の認証関連の環境変数は外す）。
-# 終了コード: 0 = 全部緑か対象外 / 1 = 赤がある / 2 = 使い方の誤りか、回せない環境（キットのリポを git が読めないなど。テストは始めない）
+# 終了コード: 0 = 全部緑か対象外 / 1 = 赤がある / 2 = 使い方の誤りか、回せない環境（キットのリポを git が読めない・リポの一部を読めないなど。テストは始めない）
 # 一時領域は mktemp -d（$TMPDIR の下）に作る。全部緑なら消し、赤があればログを残して場所を出す。
 # テストが本物のリポを書き換えていないことも確かめる: 実行前後でキットの HEAD・いまの枝・ref（リモート追跡・他の worktree の枝も）・
 # stash・worktree・git status（無視対象を含む）・ファイルの中身と索引の指紋・git の設定ファイル・info/ と objects/info/alternates と
@@ -25,7 +26,10 @@
 # テストへ渡す環境では git の通信を file（ローカルのパスどうし）だけにし（GIT_ALLOW_PROTOCOL=file）、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1。各テストも同じ値を置き直す）。
 # selftest.sh 自身の git（前後比較の git status など）も、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1）。
 # キットのリポ（キットか上のフォルダの .git）を git が読めないとき（所有者の違う共有の作業ツリーなど。システム設定の safe.directory の許可は読まない）は、
-# 比べずに「変化なし」と言わないよう、テストを始めずに理由と直し方を出して exit 2 で止める（.git がどこにも無いキットは止めない）。
+# 比べずに「変化なし」と言わないよう、テストを始めずに理由と直し方を出して exit 2 で止める。リポ全体は読めても一部（索引・packed-refs・キットの中の
+# ファイル・info や hooks のフォルダなど）を読めないときも、同じく理由と直し方を出して exit 2 で止める（git が警告だけ出して飛ばすもの（読めない
+# フォルダ・読めない枝の ref・stash の記録）は見分けない）。.git がどこにも無いキット（git の管理外）は止めないが、
+# 前後の中身は比べていないので、最後の行は「変化なし」ではなく「git の管理外（…比べていない）」と出す。
 # 一時領域（TMPDIR）がキットの中にあると、作業フォルダがキットの中にできて前後比較が赤になるので、使い方の誤り（exit 2）として止める。
 set -euo pipefail
 KIT="${0:A:h}"
@@ -99,62 +103,88 @@ export GIT_CONFIG_NOSYSTEM=1
 #   config    共通の .git/config と worktree 用の config.worktree の指紋（鍵入りの URL などを表示しない）
 #   hooks     info/ の下（exclude = 手元だけの無視の設定、attributes = 手元だけの属性 など）・objects/info/alternates（別の場所の
 #             中身を借りる設定）・hooks（git の操作で動くスクリプト。下のフォルダも）の指紋
+#   読み取りに失敗した種類は、決まった文字列を返さずに 0 以外で終わる（前後とも同じ失敗の文字列になって、比べずに「変化なし」と
+#   言わないため。判定は呼び出し側の 1 か所: テストの前なら止め、後なら赤）。失敗の理由は標準エラーへ出す。
+#   失敗は終了コードだけで見る（git が 0 で返しながら警告だけ出して一部を飛ばすもの（読めないフォルダ・読めない枝の ref・stash の記録・壊れた ref）は見分けない。
+#   警告の文で止めると、害の無い警告でも止まるため）。まだ commit の無い枝（HEAD 無し）と切り離した HEAD（枝なし）は、失敗ではなく状態として値にする
+#   （HEAD そのものを読めないリポは、git がリポとして見つけられず、下の「git が読めない」の確かめで止まる）
 kit_kinds=(head symref refs stash worktrees status content index config hooks)
+kit_fp() { shasum -a 256 < "$1" | cut -d' ' -f1; }   # ファイルの指紋。読めなければ 0 以外（pipefail）
 kit_state() {
   git -C "$KIT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { print -r -- "(git 管理外)"; return 0; }
-  local common gd f
+  local common gd f h
   case "$1" in
     head) git -C "$KIT" rev-parse HEAD 2>/dev/null || print -r -- "(HEAD 無し)" ;;
     symref) git -C "$KIT" symbolic-ref -q HEAD 2>/dev/null || print -r -- "(枝なし)" ;;
-    refs) git -C "$KIT" for-each-ref --format='%(refname) %(objectname)' 2>/dev/null || print -r -- "(ref 一覧に失敗)" ;;
-    stash) git -C "$KIT" stash list --format='%H %gs' 2>/dev/null || print -r -- "(stash 失敗)" ;;
-    worktrees) git -C "$KIT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | LC_ALL=C sort ;;
-    status) git -C "$KIT" status --porcelain=v1 --untracked-files=all --ignored 2>/dev/null || print -r -- "(status 失敗)" ;;
+    refs) git -C "$KIT" for-each-ref --format='%(refname) %(objectname)' || return 1 ;;
+    stash) git -C "$KIT" stash list --format='%H %gs' || return 1 ;;
+    worktrees) git -C "$KIT" worktree list --porcelain | sed -n 's/^worktree //p' | LC_ALL=C sort ;;
+    status) git -C "$KIT" status --porcelain=v1 --untracked-files=all --ignored || return 1 ;;
     content)
-      python3 -I - "$KIT" <<'PY_CONTENT' 2>/dev/null || print -r -- "(中身の指紋に失敗)"
+      python3 -I - "$KIT" <<'PY_CONTENT'
 import hashlib, os, subprocess, sys
 kit = sys.argv[1]
 def ls(*args):
-    out = subprocess.run(["git", "-C", kit, "ls-files", "-z", *args], capture_output=True, check=True).stdout
+    # git の標準エラーはそのまま流す（読めないときの理由として呼び出し側に見せる）
+    out = subprocess.run(["git", "-C", kit, "ls-files", "-z", *args], stdout=subprocess.PIPE, check=True).stdout
     return sorted({p for p in out.split(b"\0") if p})
 h = hashlib.sha256()
-for kind, paths in (("tracked", ls()), ("untracked", ls("--others", "--exclude-standard")),
-                    ("ignored", ls("--others", "--ignored", "--exclude-standard"))):
-    for rel in paths:
-        if kind == "ignored" and rel.startswith(b"logs/"):
-            continue
-        full = os.path.join(os.fsencode(kit), rel)
-        h.update(kind.encode() + b"\0" + rel + b"\0")
-        try:
-            st = os.lstat(full)
-        except FileNotFoundError:
-            h.update(b"missing\0"); continue
-        h.update(f"{st.st_mode}\0".encode())
-        if os.path.islink(full):
-            h.update(os.readlink(full) + b"\0")
-        elif os.path.isfile(full):
-            d = hashlib.sha256()
-            with open(full, "rb") as stream:
-                for chunk in iter(lambda: stream.read(1 << 20), b""):
-                    d.update(chunk)
-            h.update(d.digest())
+try:
+    for kind, paths in (("tracked", ls()), ("untracked", ls("--others", "--exclude-standard")),
+                        ("ignored", ls("--others", "--ignored", "--exclude-standard"))):
+        for rel in paths:
+            if kind == "ignored" and rel.startswith(b"logs/"):
+                continue
+            full = os.path.join(os.fsencode(kit), rel)
+            h.update(kind.encode() + b"\0" + rel + b"\0")
+            try:
+                st = os.lstat(full)
+            except (FileNotFoundError, NotADirectoryError):
+                # 消えたファイルや、追跡していたフォルダを同じ名前のファイルに置き換えた作業ツリーは、無い印を足して止めない
+                h.update(b"missing\0"); continue
+            h.update(f"{st.st_mode}\0".encode())
+            if os.path.islink(full):
+                h.update(os.readlink(full) + b"\0")
+            elif os.path.isfile(full):
+                d = hashlib.sha256()
+                try:
+                    stream = open(full, "rb")
+                except (FileNotFoundError, NotADirectoryError):
+                    # 並べた後・開く前に消えたファイル（や親フォルダがファイルに置き換わったもの）は、無い印を足して止めない（読めないファイルとは分ける）
+                    h.update(b"missing\0"); continue
+                with stream:
+                    for chunk in iter(lambda: stream.read(1 << 20), b""):
+                        d.update(chunk)
+                h.update(d.digest())
+except subprocess.CalledProcessError as e:
+    # git ls-files が失敗した（git の答えは上で標準エラーに出ている）: 指紋を作らずに 0 以外で終わる
+    print(f"git ls-files が失敗した（終了コード {e.returncode}）", file=sys.stderr)
+    sys.exit(1)
+except OSError as e:
+    # 読めないファイルがある: 指紋を作らずに 0 以外で終わる（理由は 1 行）
+    print(f"{e.strerror}: {os.fsdecode(e.filename) if e.filename is not None else ''}", file=sys.stderr)
+    sys.exit(1)
 print(h.hexdigest())
 PY_CONTENT
       ;;
     index)
-      { git -C "$KIT" ls-files --stage -z 2>/dev/null; git -C "$KIT" ls-files -v -z 2>/dev/null; } | shasum -a 256 | cut -d' ' -f1 ;;
+      { git -C "$KIT" ls-files --stage -z && git -C "$KIT" ls-files -v -z; } | shasum -a 256 | cut -d' ' -f1 ;;
     config|hooks)
-      common="$(git -C "$KIT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
-      gd="$(git -C "$KIT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || gd=""
+      common="$(git -C "$KIT" rev-parse --path-format=absolute --git-common-dir)" || return 1
+      gd="$(git -C "$KIT" rev-parse --path-format=absolute --git-dir)" || return 1
       if [[ "$1" == config ]]; then
         for f in "$common/config" "$gd/config.worktree"; do
-          if [[ -f "$f" ]]; then print -r -- "${f:t} $(shasum -a 256 < "$f" | cut -d' ' -f1)"; else print -r -- "${f:t} (無し)"; fi
+          if [[ -f "$f" ]]; then h="$(kit_fp "$f")" || return 1; print -r -- "${f:t} $h"; else print -r -- "${f:t} (無し)"; fi
         done
       else
-        for f in "$common/info"/**/*(DN) "$common/objects/info/alternates" "$common/hooks"/**/*(DN) "$gd/info"/**/*(DN); do
+        # info/・hooks/ そのものも並べる（読めないフォルダは中身を並べられないので、失敗にする）
+        for f in "$common/info" "$common/info"/**/*(DN) "$common/objects/info/alternates" "$common/hooks" "$common/hooks"/**/*(DN) \
+                 "$gd/info" "$gd/info"/**/*(DN); do
           if [[ -L "$f" ]]; then print -r -- "${f#$common/} -> $(readlink "$f")"
-          elif [[ -f "$f" ]]; then print -r -- "${f#$common/} $(stat -f '%p' "$f") $(shasum -a 256 < "$f" | cut -d' ' -f1)"
-          elif [[ -d "$f" ]]; then print -r -- "${f#$common/} (フォルダ)"
+          elif [[ -f "$f" ]]; then h="$(kit_fp "$f")" || return 1; print -r -- "${f#$common/} $(stat -f '%p' "$f") $h"
+          elif [[ -d "$f" ]]; then
+            [[ -r "$f" && -x "$f" ]] || { print -u2 -r -- "読めないフォルダ: ${f#$common/}"; return 1; }
+            print -r -- "${f#$common/} (フォルダ)"
           elif [[ -e "$f" ]]; then print -r -- "${f#$common/} (ファイルではない)"
           fi
         done | LC_ALL=C sort -u
@@ -166,6 +196,14 @@ PY_CONTENT
 # 止めないと kit_state は前後とも「(git 管理外)」か外側のリポの状態になり、比べずに「変化なし」と報告してしまう
 # （例: 所有者の違う共有の作業ツリーを git のシステム設定の safe.directory で許している環境。上で GIT_CONFIG_NOSYSTEM=1 にしたので、その許可は読まない）。
 # .git がどこにも無いキット（git の管理外）は、今までどおり止めない。ここではヒアドキュメント・<<< を使わない（TMPPREFIX がまだ呼び出し元のもの）
+# 止めるときの答え（git などの標準エラー）を、先頭 <行数> 行だけ「  <見出し>: <行>」で出す（空の行は飛ばす）。
+# 行を配列に入れてから切り出す（${(@f)…} の結果を直接切り出すと、1 行だけのときは文字の切り出しになり、答えが途中で切れる）
+kit_answer() {   # <見出し> <答え> <行数>
+  local kl
+  local -a lines
+  lines=("${(@f)2}")
+  for kl in "${(@)lines[1,$3]}"; do [[ -z "$kl" ]] || print -u2 -r -- "  $1: $kl"; done
+}
 kit_holder=""
 kd="${KIT:A}"
 while :; do
@@ -179,7 +217,7 @@ if [[ -n "$kit_holder" ]]; then
     kit_why="$(git -C "$KIT" rev-parse --show-toplevel 2>&1 >/dev/null)" || true
     print -u2 -r -- "ERROR: キットのリポを git が読めない（キットのリポ: $kit_holder / git が見ているリポ: ${kit_top:-なし}）。"
     print -u2 -r -- "  テストの前後でキットのリポが変わっていないかを比べられないので、テストを始めずに止める"
-    for kl in "${(@)${(@f)kit_why}[1,8]}"; do [[ -z "$kl" ]] || print -u2 -r -- "  git の答え: $kl"; done
+    kit_answer "git の答え" "$kit_why" 8
     print -u2 -r -- "  直し方: 自分が持ち主の場所へ clone して回すか、キットの .git を今の利用者が読めるようにしてから回す"
     print -u2 -r -- "  （所有者が違うだけなら、git の共通設定で許す: git config --global --add safe.directory <git の答えにある場所>）。"
     print -u2 -r -- "  selftest.sh は git のシステム設定（/etc/gitconfig など）を読まないので、そこにある safe.directory では許されない"
@@ -204,6 +242,10 @@ if [[ -n "$tmp_base" && -d "$tmp_base" ]]; then
     exit 2
   fi
 fi
+command -v python3 >/dev/null 2>&1 || {
+  print -u2 -- "ERROR: python3 が無い（キットの前提）。PATH に python3 を入れてから回す"
+  exit 2
+}
 # macOS の mktemp はひな形を渡さないと $TMPDIR を見ないことがあるので、$TMPDIR があれば明示する
 # パスは短くする（テストの一時 PostgreSQL の Unix ソケットのパスは 103 バイトまで。深いと PG の試験ができず赤になる）
 # 絶対パスにはするが、シンボリックリンクは展開しない（:a。:A だと短いリンク経由の TMPDIR が実体の長いパスになり、ソケットの逃がし先が深くなる）
@@ -214,7 +256,21 @@ TMPPREFIX="$work/zsh"
 red=0
 trap 'if (( red )); then print -r -- "ログ: $work"; else rm -rf -- "$work"; fi' EXIT
 typeset -A kit_before
-for k in "${kit_kinds[@]}"; do kit_before[$k]="$(kit_state $k)"; done
+# テストの前に読めない種類が 1 つでもあれば（索引・packed-refs・キットの中のファイル・info や hooks のフォルダなど、リポの一部だけを読めない）、その部分は前後を比べられない。
+# 比べずに「変化なし」と言わないよう、テストを始めずに理由（その種類の答え）と直し方を出して止める（git が警告だけ出して飛ばすもの（読めないフォルダ・読めない枝の ref・stash の記録）は見分けない）
+typeset -a kit_unread
+kit_unread=()
+for k in "${kit_kinds[@]}"; do
+  kit_before[$k]="$(kit_state $k 2>"$work/kit-$k.err")" || kit_unread+=("$k")
+done
+if (( ${#kit_unread} )); then
+  print -u2 -r -- "ERROR: キットのリポの一部を読めない（${(j:・:)kit_unread}）。"
+  print -u2 -r -- "  テストの前後でその部分が変わっていないかを比べられないので、テストを始めずに止める"
+  for k in "${kit_unread[@]}"; do kit_answer "$k の答え" "$(< "$work/kit-$k.err")" 3; done
+  print -u2 -r -- "  直し方: 読めない所（.git/index・.git/packed-refs・.git/info や .git/hooks・キットの中のファイルなど）の持ち主と権限を直して、今の利用者が読めるようにしてから回すか、"
+  print -u2 -r -- "  自分が持ち主の場所へ clone して回す"
+  exit 2
+fi
 # テストの一時 PostgreSQL のソケットの逃がし先。構成ごとの一時領域（$work/<番号>/t/s.XXXXXX）より浅い $work 直下を既定にする
 # （テストはその下に p.XXXXX を作る。一時領域の中なので後片付けで消える。それでも 103 バイトに収まらなければ、そのテストは対象外と理由を出す）
 if [[ -n "$sock_root_in" ]]; then socket_root="$sock_root_in"; else socket_root="$work"; fi
@@ -267,17 +323,27 @@ for p in "${profiles[@]}"; do
   done
 done
 
-# テストの前後でキットのリポが変わっていないか（変わっていたら、どのテストかを特定するため 1 本ずつ --test で回し直す）
+# テストの前後でキットのリポが変わっていないか（変わっていたら、どのテストかを特定するため 1 本ずつ --test で回し直す）。
+# テストの後に読めなくなった種類も、比べられないので変わったものとして赤にする
 typeset -a kit_changed
+typeset -A kit_lost
 kit_changed=()
 for k in "${kit_kinds[@]}"; do
-  [[ "$(kit_state $k)" == "${kit_before[$k]}" ]] || kit_changed+=("$k")
+  if kit_now="$(kit_state $k 2>/dev/null)"; then
+    [[ "$kit_now" == "${kit_before[$k]}" ]] || kit_changed+=("$k")
+  else
+    kit_changed+=("$k"); kit_lost[$k]=1
+  fi
 done
 if (( ${#kit_changed} )); then
   red=1
   print -r -- ""
   print -r -- "== 赤: テストの前後でキットのリポが変わった（${(j:・:)kit_changed}）。テストが一時リポの外の git を書き換えた疑い"
   for k in "${kit_changed[@]}"; do
+    if (( ${+kit_lost[$k]} )); then
+      print -r -- "  $k: テストの後に読めなくなった（キットの中のファイルか .git の下の持ち主・権限が変わった疑い）"
+      continue
+    fi
     case "$k" in
       head) print -r -- "  HEAD: ${kit_before[head]:0:12} → $(kit_state head | cut -c1-12)（作業枝に commit ができた）" ;;
       symref) print -r -- "  いまの枝が変わった（${kit_before[symref]} → $(kit_state symref)）" ;;
@@ -314,6 +380,13 @@ if (( total_reused )); then
   print -r -- "「＝」: 構成に左右されないテストなので、最初の構成（${profiles[1]}）の結果を流用した（全部回すなら --every-profile）"
 fi
 print -r -- "合計: 緑 $total_ok（うち一部 $total_partial）/ 対象外 $total_skip / 赤 $total_red / 流用 $total_reused（構成 ${#profiles} × テスト ${#tests}）"
-(( ${#kit_changed} )) && print -r -- "キットのリポ: 変わった（${(j:・:)kit_changed}）→ 赤" || print -r -- "キットのリポ: 変化なし"
+if (( ${#kit_changed} )); then
+  print -r -- "キットのリポ: 変わった（${(j:・:)kit_changed}）→ 赤"
+elif [[ -z "$kit_holder" ]]; then
+  # .git がどこにも無いキット: 前後とも「git の管理外」で、中身は比べていない（「変化なし」とは言わない）
+  print -r -- "キットのリポ: git の管理外（.git が無いので、テストの前後でキットの中身が変わったかは比べていない）"
+else
+  print -r -- "キットのリポ: 変化なし"
+fi
 (( red )) && exit 1
 exit 0
