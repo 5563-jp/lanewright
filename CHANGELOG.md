@@ -25,7 +25,7 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   渡された commit（rebase マージでは積み直された最後の commit。GitHub の PR の `mergeCommit`）が統合先の祖先であり、取り込み前の親に作業枝の先頭を取り込んだ木と一致することを
   `git merge-tree --write-tree` で確かめたとき（複数 commit の rebase マージでは各段の木も照合）だけ、退避・scratch・worktree・ローカル枝・リモート枝（先端が同じ条件を満たすとき）を
   片付ける。満たさなければ何も消さずに exit 5 で、止まった理由と片付け方を出す（照合には git 2.38 以上が要り、古い git では別の文言で止まる。作業枝に merge commit がある rebase マージ・
-  作業枝の commit が 101 個以上・差分が打ち消し合って 0 になる枝は照合できないので、手で片付ける形として案内する）。40 桁の 16 進でない値や実在する commit でない値は、
+  作業枝の commit が 101 個以上の枝は照合できないことがあり、差分が打ち消し合って 0 になる枝は必ず照合できないので、止まったときは手で片付ける形として案内する）。40 桁の 16 進でない値や実在する commit でない値は、
   作業枝の先頭が統合先の祖先でも使い方の誤りとして exit 2。作業枝の先頭が統合先の祖先なら（通常のマージ）、実在する commit なら何を渡しても今までどおりマージ済み。`after-develop-merge.sh` は同じ判定（`_common.sh` の `lanes_merged_into`）で確かめてから、その commit で QA を回し、後片付けにも同じ値を渡す
   （`--skip-qa`・`--main-checkout` / `--feature-head` とも使える）（Issue #21）。
   / `cleanup-after-merge.sh` and `after-develop-merge.sh`: added `--merged-commit <40-hex SHA>` so squash-merged and rebase-merged feature branches can be
@@ -33,8 +33,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   remote branch when its tip also matches) only when the given commit (the final rebased commit for rebase merges; the PR's `mergeCommit` on GitHub) is an
   ancestor of the integration branch and merging the branch tip onto its pre-merge parent via `git merge-tree --write-tree` produces the exact same tree
   (verifying each rebased commit in multi-commit rebase merges). Mismatches stop with exit 5 without deleting anything and print why and how to clean up (the check needs Git 2.38 or later and older Git
-  stops with a distinct message; rebase merges whose branch contains merge commits, branches with 101 or more commits, and branches whose changes cancel out
-  cannot be verified and are listed as shapes to clean up by hand). Non-40-hex or non-commit values stop with exit 2 even when the branch tip is an ancestor.
+  stops with a distinct message; rebase merges whose branch contains merge commits and branches with 101 or more commits may not be verifiable, and branches whose changes cancel out
+  never are; when it stops, these are listed as shapes to clean up by hand). Non-40-hex or non-commit values stop with exit 2 even when the branch tip is an ancestor.
   A branch tip that is already an ancestor (a regular merge) counts as merged whatever existing commit is passed. `after-develop-merge.sh` uses the same check
   (`lanes_merged_into` in `_common.sh`), runs QA on that commit, and forwards the value to cleanup (also with `--skip-qa` and `--main-checkout` / `--feature-head`) (Issue #21).
 - `lanes-doctor.sh`: `detach-run.sh` が切り離しに使う `python3` を、`detach-run.sh` と同じ 2 つの決まった場所（`/Library/Developer/CommandLineTools/usr/bin/python3`・`/usr/bin/python3`）を

@@ -51,8 +51,9 @@ lanes_die() { print -ru2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2
 # （Next.js 互換の枠組みが型の生成のたびに書き直す）は、Cloudflare Workers + vinext の構成の確認コマンドが毎回書くもの。
 # 名前に空白を入れない（chk-run.sh へスペース区切りで渡す）。環境変数からは読まず、子にも渡さない（LANES_CONF に書いた値だけを使う）。
 # LANES_GENERATED_EXTRA_DIRS は、ここ（読み込みの時点）では値を取り出すだけにする。確かめて足すのは lanes_generated_load
-# （lanes_generated_def が呼ぶ）。誤りで止まるのは生成物の定義を使う所（chk-run.sh・cleanup-after-merge.sh）だけで、
-# ランチャ・lanes-status.sh などほかの入口はこの設定の誤りでは止まらない（ランチャの「設定の誤りは .done に残す」仕組みを素通りさせない）
+# （lanes_generated_def が呼ぶ）。読み込みの時点では止めない。誤りで止まるのは、生成物の定義を使う所（chk-run.sh・cleanup-after-merge.sh）と、
+# 設定を点検する lanes-doctor.sh（ランチャの起動前点検を含む）。lanes-status.sh などほかの入口は、この設定の誤りでは止まらない
+# （読み込みの時点で止めると、ランチャの「設定の誤りは .done に残す」仕組みを素通りさせてしまう）
 unset _lanes_gen_extra _lanes_gen_err
 typeset -g +x _lanes_gen_extra="" _lanes_gen_err=""
 typeset _lanes_gen_rc=0

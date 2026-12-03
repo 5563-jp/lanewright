@@ -392,11 +392,11 @@ zsh lanes/lanes-watch.sh --check
 
 `--merged-commit` で照合できないとき（`EXIT:5`。何も消さない）:
 - squash / rebase マージの照合（`git merge-tree --write-tree`）には **git 2.38 以上**が要ります。それより古い git では「git 2.38 以上が要る」と出して止まります（`git --version` で確かめ、git を上げてから実行し直す）。通常のマージ・fast-forward（HEAD が祖先）は照合を使わないので、古い git でも今までどおり片付きます。
-- 次の形は、渡した commit が正しくてもこの照合では確かめられず止まります（間違った commit を渡したときと見分けが付かないので、止まったときに形を並べて案内します）:
+- 次の形は、渡した commit が正しくても、この照合で確かめられずに止まることがあります（間違った commit を渡したときと見分けが付かないので、止まったときに形を並べて案内します。止まったら、この形かどうかを見ます）:
   - rebase マージで、作業枝に merge commit が入っている（統合先を作業枝へマージして取り込んだ枝など）
   - rebase マージで、作業枝の commit が 101 個以上
-  - 作業枝の差分が打ち消し合って 0 になる（足して消したなど。マージ結果の commit が中身を変えない）
-- これらは手で片付けます: 1. 作業枝の変更が統合先に入っていることを PR の画面や `git log` / `git diff` で確かめる 2. 残したい記録（`logs/` など）を手で退避する 3. `git worktree remove <worktree>` → `git branch -D <枝>` → `git push origin --delete <枝>` 4. そのレーンの scratch（`$LANES_SCRATCH_ROOT/<repo>/<label>/`）を、レーンが止まっていることを確かめてから消す。
+  - 作業枝の差分が打ち消し合って 0 になる（足して消したなど。マージ結果の commit が中身を変えない）。この形は必ず止まります
+- これらは手で片付けます: 1. 作業枝の変更が統合先に入っていることを PR の画面や `git log` / `git diff` で確かめる 2. 残したい記録（`logs/` など）を手で退避する 3. `git worktree remove <worktree>` → `git branch -D <枝>` → `git push origin --delete <枝>` 4. その作業ツリーの scratch（`$LANES_SCRATCH_ROOT/<repo>/` の下の、`.lane` の `worktree=` がその作業ツリーを指すもの。実装・レビューの回ごとに 1 つずつあり、名前に `-2` などが付くこともある）を、レーンが止まっていることを確かめてから消す。一時 PostgreSQL のデータ領域（`postmaster.pid` があるフォルダ）があれば、消す前に `pg_ctl -D <フォルダ> stop -m fast` で止める。
 
 - 一時 PostgreSQL はデータ領域・開始時刻・UID・実行主体・`cwd` がすべて一致したときだけ `pg_ctl stop` で止めます（直接 `kill` はしない）。
 - 枝の削除は確認した先端 SHA と一致するときだけ（ローカルは `git update-ref -d`、リモートは `git push --force-with-lease` による削除）。
