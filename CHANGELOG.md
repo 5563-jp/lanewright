@@ -23,7 +23,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   届くまで待たせ（待つ側だけに上限 20 秒）、赤のときは 3 つの条件（終了コード・停止の文言・失敗の残り回数）のどれが外れたかを出すようにした。
   `lanes/tests/test-common-process.sh` は、ほかの処理がプロセスを次々に作る負荷の下で、監督役の回収（TERM を無視する孫の停止を含む）に 15〜35 秒
   かかり、テストの待ち（20 秒）が先に切れて赤になっていたので、回収を待つ上限を 90 秒にし、終了コードが期待と違うときは実際の値と `.done` の
-  note を出すようにした。どちらも確かめている中身（期待値）は変えていない（重い負荷の下で、シグナルで止めたランチャの停止の待ち（12 秒）が
+  note を出すようにした。模擬の子・孫の寿命は待ちの上限より長くし（待ちの途中で自然に消えて、止める合図を送れない不具合でも合格になる、を防ぐ）、
+  テストの終わりには緑でも赤でも自分で終わらせて残さない。どちらも確かめている中身（期待値）は変えていない（重い負荷の下で、シグナルで止めたランチャの停止の待ち（12 秒）が
   先に切れて終了コード 3（回収未確認）になる形は残る。監督役の作りの話なので別に扱う）。
   / Tests: the "retry the start time after transient lookup failures, then stop" item in `lanes/tests/test-chk-regressions.sh` fails in the reported
   way when the mock check command finishes before the retries (the supervisor ends first and `chk-run.sh` correctly stops retrying); slowing the fake
@@ -31,7 +32,9 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   mock now waits until the retry reaches the real `ps` (only the waiting side has a 20-second limit), and a failure names which of the three
   conditions (exit code, stop message, remaining failures) broke. In `lanes/tests/test-common-process.sh`, under load from processes being created
   rapidly, the supervisor took 15–35 seconds to reap (including a grandchild that ignores TERM) and the test's 20-second wait expired first; the reap
-  wait is now 90 seconds, and an unexpected exit code is reported with the actual value and the `.done` note. Expected values are unchanged
+  wait is now 90 seconds, and an unexpected exit code is reported with the actual value and the `.done` note. The mock children and grandchildren
+  now live longer than that wait (so one that dies on its own mid-wait cannot hide a bug that never signals it), and they always end themselves when
+  the test finishes, whether it passes or fails. Expected values are unchanged
   (under heavy load, a signalled launcher can still give up its 12-second stop wait and exit 3 (reaping unconfirmed); that is a supervisor design
   matter handled separately).
 
