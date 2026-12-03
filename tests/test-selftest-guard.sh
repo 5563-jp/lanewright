@@ -29,8 +29,8 @@
 #     直し方を出して exit 2 になること。テストの後に読めなくなったら「読めなくなった」と出して赤になること（chmod 000 でも読める root などでは省く）
 #   - 追跡していたフォルダを同じ名前のファイルに置き換えた作業ツリーでは、読めないと誤って止まらず、変わらなければ「変化なし」、そのファイルの中身が変われば赤になること
 #   - python3 が無い PATH では、権限の直し方ではなく「python3 が無い（キットの前提）」と出してテストを始めずに exit 2 になること
-#   - わざと赤にした selftest.sh の作業フォルダ（st.*）や偽テストの一時フォルダが呼び出し元の一時フォルダに残らず、
-#     前後の数比べも差し替えを外した写しでは赤になること
+#   - わざと赤にした selftest.sh の作業フォルダ（st.*）と偽テスト 3 本の一時フォルダが差し替え先（$T/red-tmp）の下に置かれ、
+#     子の zsh の TMPPREFIX も $T の下に届き、呼び出し元の TMPDIR の数は増えないこと（差し替えを外した写しでは数比べで赤）
 # 本物のキットのリポには触らない（コピーにだけ書く）。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
@@ -49,7 +49,7 @@ if [[ "${1:-}" != "--lanes-sg-dedicated-tmp" ]]; then
   trap 'rm -rf -- "$outer_t" 2>/dev/null || true; exit 130' INT
   trap 'rm -rf -- "$outer_t" 2>/dev/null || true; exit 143' TERM HUP
   rc=0
-  /usr/bin/env -u LANES_SCRATCH TMPDIR="$caller_tmp" /bin/zsh -f "${0:A}" --lanes-sg-dedicated-tmp "$@" || rc=$?
+  /usr/bin/env -u LANES_SCRATCH -u TMPPREFIX TMPDIR="$caller_tmp" /bin/zsh -f "${0:A}" --lanes-sg-dedicated-tmp "$@" || rc=$?
   trap - INT TERM HUP
   if (( rc == 0 )); then
     outer_rem=("$caller_tmp"/*(DN))
@@ -64,7 +64,7 @@ fi
 shift
 T="$(mktemp -d "${base%/}/sg.XXXXXX")"; T="${T:A}"
 trap 'st=$?; (( st != 0 )) || rm -rf -- "$T"' EXIT
-TMPPREFIX="$T/zsh"
+export TMPPREFIX="$T/zsh"
 before_caller=("${base:A}"/*(DN))
 red_tmp="$T/red-tmp"
 mkdir -p "$red_tmp"
@@ -114,6 +114,7 @@ git -C "$copy" reset -q --soft "$head_before"
 run_guard 1 test-zz-leak-gitdir.sh
 [[ "$OUT" == *"キットのリポが変わった"*"config"* ]] || fail "GIT_DIR 経由の設定の漏れを赤にしない"
 git -C "$copy" config --get core.worktree >/dev/null || fail "偽テストが設定を書けていない（テストの前提が崩れている）"
+[[ "$(git -C "$copy" config --get core.worktree)" == "$red_tmp"/* ]] || fail "偽テストの一時フォルダが差し替え先の下に無い（core.worktree）"
 [[ "$OUT" != *"$(git -C "$copy" config --get core.worktree)"* ]] || fail "設定の値をそのまま表示した"
 pass "GIT_DIR を付けた git init の漏れで selftest.sh が赤になる（設定の値は表示しない）"
 git -C "$copy" config --unset core.worktree
@@ -166,7 +167,9 @@ git -C "$copy" stash drop -q
 
 expect_red test-zz-worktree.sh worktrees "worktree を足す"
 git -C "$copy" worktree list --porcelain | sed -n 's/^worktree //p' | while read -r w; do
-  [[ "${w:A}" == "${copy:A}" ]] || git -C "$copy" worktree remove --force "$w"
+  [[ "${w:A}" == "${copy:A}" ]] && continue
+  [[ "$w" == "$red_tmp"/* ]] || fail "偽テストの一時フォルダが差し替え先の下に無い（worktree）"
+  git -C "$copy" worktree remove --force "$w"
 done
 
 cp "$copy/.git/info/exclude" "$T/exclude.bak"
@@ -189,6 +192,7 @@ fake test-zz-other-wt.sh 'git -C "'"$T"'/owt" '"$G"' commit --allow-empty -qm "t
 expect_red test-zz-attributes.sh hooks "info/attributes への追記"
 rm -f "$copy/.git/info/attributes"
 expect_red test-zz-alternates.sh hooks "objects/info/alternates への追記"
+[[ "$(< "$copy/.git/objects/info/alternates")" == "$red_tmp"/* ]] || fail "偽テストの一時フォルダが差し替え先の下に無い（alternates）"
 rm -f "$copy/.git/objects/info/alternates"
 expect_red test-zz-hooksub.sh hooks "hooks の下のフォルダにファイルを置く"
 rm -rf "$copy/.git/hooks/sub"
@@ -297,7 +301,8 @@ rc=0; LANES_TEST_SOCKET_ROOT="$copy/sock-in-kit" zsh -f "$copy/selftest.sh" --pr
 rmdir "$copy/sock-in-kit"
 (( rc == 2 )) && grep -q 'LANES_TEST_SOCKET_ROOT がキットの中にある' "$T/kitsock.out" || { cat "$T/kitsock.out" >&2; fail "キットの中の LANES_TEST_SOCKET_ROOT で exit 2 にならない（$rc）"; }
 pass "ソケットの逃がし先は渡せばそのまま・渡さなければ一時領域の浅い場所が届き、無い・キットの中なら exit 2"
-# 固有名の検査そのもの: 禁止語ファイルを渡すと汎用のパターンで拾えない語も拾い、渡さないとその旨を出す
+# 固有名の検査そのもの: 禁止語ファイルを渡すと汎用のパターンで拾えない語も拾い、渡さないとその旨を出す（子の zsh の TMPPREFIX も $T の下）
+[[ "$(zsh -fc 'print -r -- "$TMPPREFIX"')" == "$T/zsh" ]] || fail "子の zsh に TMPPREFIX が届いていない"
 mkdir -p "$T/np"; print -r -- 'このキットは acme-widgets 向け' > "$T/np/a.md"
 print -r -- $'# 注記の行\nacme-widgets' > "$T/deny2.txt"
 rc=0; out="$(zsh -f "$KIT/tests/test-no-private.sh" "$T/np" 2>&1)" || rc=$?
@@ -490,10 +495,12 @@ rsync -a --exclude .git --exclude logs --exclude .lanes --exclude __pycache__ "$
 neg_script="$neg_kit/tests/test-selftest-guard.sh"
 sed \
   -e 's/.*env_arg=(TMPDIR=.*)/  :/' \
+  -e '/core\.worktree.*"\$red_tmp"/d' \
   -e '/^# ---- 見張りの範囲を広げた分/,/^pass "片付けたあとは何もしない偽テストが緑"$/d' \
   -e '/^# ---- 対照: 差し替えを外した写し/,/^# ---- 対照ここまで ----$/d' \
   "${0:A}" > "$neg_script"
-! grep -q 'env_arg=(TMPDIR=' "$neg_script" && grep -q '^after_caller=' "$neg_script" && zsh -fn "$neg_script" \
+! grep -q 'env_arg=(TMPDIR=' "$neg_script" && ! grep -q 'core\.worktree.*"\$red_tmp"' "$neg_script" \
+  && grep -q '^after_caller=' "$neg_script" && zsh -fn "$neg_script" \
   || fail "差し替えを外した写しを正しく作れていない（用意が誤り）"
 rc_neg=0
 /usr/bin/env -u LANES_SCRATCH TMPDIR="$T/neg-caller-tmp" /bin/zsh -f "$neg_script" > "$T/neg.out" 2>&1 || rc_neg=$?
