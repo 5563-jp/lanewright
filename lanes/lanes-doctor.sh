@@ -9,7 +9,8 @@
 #   作業ツリーの外の実行ファイルであることだけ確かめる（作業ツリーの中なら NG）。単独で回したときだけ PATH から選ぶ
 # 見るもの:
 #   - 構成: LANES_TOOLS が正しいか（lanes-roles.sh と同じ判定）
-#   - 必須の道具: python3 / git / zsh。任意: gh（GitHub の CLI。無ければ注意だけ）
+#   - 必須の道具: python3 / git / zsh。任意: gh（GitHub の CLI。無ければ注意だけ）と、detach-run.sh が切り離しに使う python3
+#     （detach-run.sh と同じ 2 つの決まった場所だけを見る。無ければ注意だけ）
 #   - 構成に入っている CLI ごとに「入っているか」「サブスクでログインしているか（API キーでのログインは不可）」
 #       Claude: claude auth status が claude.ai のサブスク
 #       Codex : codex login status が ChatGPT でのログイン
@@ -56,6 +57,17 @@ for t in python3 git zsh; do
   fi
 done
 if command -v gh >/dev/null 2>&1; then ok "gh（任意）"; else note "gh（GitHub の CLI）が無い。PR の作成・確認を手でやるなら無くてよい"; fi
+# detach-run.sh（呼び出し元から切り離して起動する入口。--tmux も）が切り離しに使う python3。detach-run.sh と同じ 2 つの場所を、
+# 同じ順で見る（PATH からは探さない。動かさない）。detach-run.sh を使わない起動には要らないので、無くても注意だけにする
+detach_py=""
+for detach_py_candidate in /Library/Developer/CommandLineTools/usr/bin/python3 /usr/bin/python3; do
+  if [[ -f "$detach_py_candidate" && -x "$detach_py_candidate" ]]; then detach_py="$detach_py_candidate"; break; fi
+done
+if [[ -n "$detach_py" ]]; then
+  ok "detach-run.sh の python3: $detach_py"
+else
+  note "detach-run.sh が切り離しに使う python3 が、決まった場所（/Library/Developer/CommandLineTools/usr/bin/python3・/usr/bin/python3）に無い。detach-run.sh（--tmux も）は exit 2 で起動しない（ランチャを直に起動するなら要らない。Mac は xcode-select --install、Linux は OS の python3 を入れる）"
+fi
 
 # ---- 設定と構成 ----
 # 設定値の誤りがあってもここで止めず、NG の 1 行として並べ、ほかの不足も全部並べてから exit 2 にする。

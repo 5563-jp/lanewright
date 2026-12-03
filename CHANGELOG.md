@@ -6,6 +6,14 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 足したこと / Added
+- `lanes-doctor.sh`: `detach-run.sh` が切り離しに使う `python3` を、`detach-run.sh` と同じ 2 つの決まった場所（`/Library/Developer/CommandLineTools/usr/bin/python3`・`/usr/bin/python3`）を
+  同じ順で見て、ある場所を `ok` の行に出すようにした（動かしはしない）。どちらにも無ければ「`detach-run.sh`（`--tmux` も）は exit 2 で起動しない」と注意だけ出す
+  （ランチャを直に起動するなら要らないので、失敗にはしない。`--quiet` の起動前点検も止めない）（Issue #27）。
+  / `lanes-doctor.sh` now checks the `python3` that `detach-run.sh` uses for detaching, looking at the same two fixed locations in the same order
+  (without running it), and prints the one found as an `ok` line. If neither exists it prints only a note that `detach-run.sh` (including `--tmux`)
+  will exit with 2 (not a failure, since launching a launcher directly does not need it; `--quiet` pre-launch checks are not blocked) (Issue #27).
+
 ### 直したこと / Fixed
 - `lanes/run-codex-review.sh`: `--mode delta` を明示して判定が `delta` になったとき（前回も `--mode delta` で `CLEAN`・条件一致・HEAD が子孫へ進んだとき）、比較の起点を前回レビューした HEAD に切り替えず比較起点（`origin/<LANES_BASE_BRANCH>` や `--base`）のままにしていた不具合と、前回 `CLEAN` と同じ HEAD で `--mode delta --force` を付けたときに `full` に戻らず `delta` のまま動いていた不具合を直した（Issue #40）。モードと起点の決め方を `run-claude-review.sh`・`run-gemini-review.sh` と同じ分岐にそろえ、3 つのレビューランチャすべてで同じ場面のテストを足した。`run-codex-review.sh` がレビュー再利用の条件に入るため、更新後の最初のレビューは前回 `CLEAN` の系列で 1 回 full になる（前回 `NEEDS_FIX` の系列は条件が揃えば delta のまま）。
   / In `lanes/run-codex-review.sh`, fixed two bugs where an explicit `--mode delta` that resolved to `delta` (after a previous `CLEAN` run with `--mode delta` and an advanced descendant HEAD) kept the integration base instead of switching to the previously reviewed HEAD, and where `--mode delta --force` on the same HEAD stayed in `delta` instead of falling back to `full` (Issue #40). Unified the mode and base selection with `run-claude-review.sh` and `run-gemini-review.sh`, and added matching tests across all three review launchers. Because `run-codex-review.sh` is part of the review reuse key, the first review after updating runs in full on a previously `CLEAN` series (a previously `NEEDS_FIX` series stays on delta when eligible).
@@ -13,6 +21,34 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   / Updated `skills/review-loop/SKILL.md` and `skills/lanes/SKILL.md` to reflect read-only Gemini review (`run-gemini-review.sh`, added in v0.1.9) and `run-review.sh` routing rules (`--engine`, series continuation, `LANES_REVIEW_GEMINI_PCT` including `logs/.<series>.review-pick` on 1-99% splits, exclusion of Gemini-implemented changes, and clean-worktree prerequisite), replacing stale "Gemini is not used for review" wording, and aligned the round resolution, delta reuse conditions, round-3+ followup saving vs. `CLEAN` promotion, previous-finding severity detection scope, and round-cap (`LANES_REVIEW_MAX_ROUNDS`) descriptions with the implementation (Issue #41).
 - `lanes/tests/test-review-dedup.sh`: 子が再利用の記録を偽造してから `logs/` を書き込み不可にする場面（`lock-logs`）で、偽造する記録を実際に省略（`skip-same-head`）や `delta` が効く有効な `CLEAN` 記録にし、権限を戻した後に `logs/` の外の「使い回し禁止」の印によって省略も `delta` も阻止されること（および印を消せば実際に省略される有効な記録であること）を確かめるようにした（Issue #3）。
   / In `lanes/tests/test-review-dedup.sh`, updated the `lock-logs` tamper scenario to plant a valid `CLEAN` state record that would otherwise trigger `skip-same-head` or `delta`, verifying that the external `reuse-blocked` marker prevents both same-HEAD skipping and `delta` fallback after directory permissions are restored (and confirming in a control check that removing the marker causes the record to be reused) (Issue #3).
+- `detach-run.sh`: 起動ログの親が、書かれたままの表記ではパスの長さの上限を超える（`./` を重ねた）とき、表記を整えた別の場所（`/dev/./…/null` なら `/dev/null`）を開いて
+  コマンドを起動していた（0.1.11 から）。起動ログのフォルダを作った後で、書かれたままの表記の親をフォルダとして参照できることを確かめ、できなければ
+  「起動ログのフォルダを作れない」で exit 1 にした（0.1.10 までと同じ。台帳にも載せない）（Issue #27）。
+  / `detach-run.sh`: when the parent of the launch log exceeded the path length limit as written (padded with `./`), it opened a different, normalized
+  location (`/dev/null` for `/dev/./…/null`) and started the command (since 0.1.11). After creating the launch-log directory it now checks that the
+  parent is reachable as a directory exactly as written, and otherwise exits with 1 ("cannot create the launch-log directory"), as up to 0.1.10,
+  without touching the ledger (Issue #27).
+- `detach-run.sh --tmux`: 起動ログが端末（位置を持たない文字デバイス）のとき、読み口の位置を進められずに exit 2 で起動しなかった（付けない起動はできた）。
+  位置を進めるのを普通のファイルだけにし、付けないときと同じに起動するようにした（画面には流さず、最初の行で「今は、起動ログの続きをこの画面に流せない」と断る）。
+  画面の中の親は、流さない起動ログ（端末など）の読み口をすぐに、普通のファイルの読み口は流し終えた所（`--linger` の待ちの前）で閉じるので、コマンドが終われば、
+  端末の持ち主（SSH・`script`・疑似端末の親の側）は `--linger` を待たずに終端を受け取れる（付けないときと同じ）（Issue #31）。
+  / `detach-run.sh --tmux`: a terminal (a character device without a file position) as the launch log made it exit with 2 because the read side
+  could not be seeked (it worked without `--tmux`). It now seeks only regular files and starts the command as without `--tmux` (nothing is
+  forwarded to the pane, and the first line says so). The pane closes its read side of the launch log right away when it does not forward it
+  (a terminal, for example), and for a regular file as soon as it has finished forwarding (before waiting for `--linger`), so once the command
+  ends, whoever owns the terminal (SSH, `script`, the master side of a pseudo-terminal) gets end-of-file without waiting for `--linger`, as
+  without `--tmux` (Issue #31).
+- テスト: `lanes/tests/test-detach-run-tmux.sh` で、検査対象を起動して待つ所すべてに上限を置き（返らない退行で止まり続けない）、門を開ける直前の期限の場面に
+  着いた印を必須にし、大量追記の場面では、上限を使い切っても読み口がすでに終端かを待たずに確かめ、赤のときは画面の中の親をプロセスグループごと止めて
+  書き口を持つ子を残さないようにした。一時領域が、置いたファイルを直接実行できない設定（noexec）のときは、赤ではなく tmux の要る項目を省いて `緑(一部)` にする。
+  `lanes/tests/test-detach-run-helper.sh` は、作業ツリーの `logs/` の直下の行き先の無いリンクを断ったときに台帳が変わらないこと・長さの上限を超える親・起動前点検の
+  点検を確かめ、項目 6 の合格の表示を確かめている範囲に合わせた（Issue #27・#31）。
+  / Tests: `lanes/tests/test-detach-run-tmux.sh` now bounds every wait for the script under test (a hanging regression no longer stalls the test),
+  requires a marker that the last-moment gate-deadline scene was actually reached, checks once without waiting whether the pane output already
+  reached its end when the flood scene runs out of time, and kills the pane's whole process group when that scene fails so no child keeps the
+  output open. On a temporary directory that cannot execute files (noexec) it now skips the tmux items with `LANES_PARTIAL` instead of failing.
+  `lanes/tests/test-detach-run-helper.sh` now checks that refusing a launch log under a dangling link directly in a worktree's `logs/` leaves the
+  ledger unchanged, the over-long parent case, and the new `lanes-doctor.sh` check, and its item 6 pass message now matches what it checks (Issues #27, #31).
 - `selftest.sh`: テストの前後でキットのリポを比べていないのに、最後の行が「キットのリポ: 変化なし」と出る場面が 2 つ残っていた（Issue #51）。
   `.git` がどこにも無いキット（git の管理外）は、今までどおり止めずに回すが、最後の行を「git の管理外（…前後でキットの中身が変わったかは比べていない）」にした。
   リポ全体は読めても一部（索引 `.git/index`・`packed-refs`・キットの中の読めないファイル・`info` や `hooks` のフォルダなど）を読めないときは、その部分が前後とも同じ失敗の扱いになって比べずに
@@ -102,6 +138,46 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   the test finishes, whether it passes or fails. Expected values are unchanged
   (under heavy load, a signalled launcher can still give up its 12-second stop wait and exit 3 (reaping unconfirmed); that is a supervisor design
   matter handled separately).
+- `_common.sh` の監督役（`lanes_start_child`。AI の CLI を起動するところ）: 子に、監督役の `python3` から見えた環境変数を渡していた。Mac の `python3` は
+  本物の前に入口（pyenv の shims・Xcode の `/usr/bin/python3` など）を通ることが多く、入口が環境変数を書き換える（pyenv は `PATH` の先頭と `PYENV_DIR`、
+  Xcode は `MANPATH` など）ので、子はランチャのシェルと少し違う環境で動いていた。0.1.3 の `detach-run.sh`（#8）と同じく、ランチャのシェルの環境変数を
+  パイプで監督役へ渡し、子にはそれと合言葉（`LANES_PROCESS_TOKEN`）だけを渡すようにした（値はファイル・引数に書かない）。受け取れないときは子を起動せず、
+  監督役は終了コード 3 で終わる。動きが変わる点: 入口や `python3` 自身が足していた環境変数（ロケール未設定時の `LC_CTYPE` など）は子に渡らず、子のコマンドを
+  名前で探す `PATH` もランチャのシェルのものになる（直に起動したときと同じ）。`chk-run.sh` の確認コマンドは、今までどおり監督役の `python3` から見えた
+  環境変数で動く（Issue #9）。
+  / The supervisor in `_common.sh` (`lanes_start_child`, which starts the AI CLIs) passed children the environment as seen by its `python3`. On a Mac,
+  `python3` often goes through an entry point first (pyenv shims, Xcode's `/usr/bin/python3`, …) that rewrites environment variables (pyenv: the front of
+  `PATH` and `PYENV_DIR`; Xcode: `MANPATH`, …), so children ran in a slightly different environment from the launcher's shell. As with `detach-run.sh` in
+  0.1.3 (#8), the launcher's shell now hands its environment to the supervisor over a pipe, and children get exactly that plus the token
+  (`LANES_PROCESS_TOKEN`); values are not written to files or arguments. If it cannot be received, no child is started and the supervisor exits with 3.
+  Behavior change: variables added by the entry point or by `python3` itself (such as `LC_CTYPE` when no locale is set) no longer reach children, and the
+  `PATH` used to look up the child command by name is the launcher shell's (the same as a direct start). The check command of `chk-run.sh` still runs
+  with the environment as seen by the supervisor's `python3` (Issue #9).
+- `_common.sh` の監督役: 機械が混んでいる（`ps` 1 回が遅い）と、止めたランチャが、回収できているのに終了コード 3（回収未確認）で終わっていた。監督役は、
+  新しく現れたプロセス 1 つごとに `ps` を呼んで所属を確かめ（外側の見張りが起動する `ps` も新しいプロセスとして数える）、外側は 12 秒で待つのをやめていた
+  （偽の `ps` を 1 回 0.3 秒にすると 3 になった）。所属の確認を、見回り 1 回につき `ps` 1 回にまとめ（開始時刻も同じ行で照合する）、送る直前の照合も
+  メンバーごとではなく 1 回取った一覧で行うようにした。外側の待ちの上限は、平常時は今までどおり 12 秒ほどで、`ps` が遅いときは、外側が測った `ps` 1 回の
+  時間に合わせて延ばす（12 秒 + 40 × その最長。`ps` 1 回は 3 秒で打ち切るので最長 132 秒）。外側の見張りの `ps` が一時的に失敗しても、すぐには 3 にしない。
+  回収を本当に確かめられないとき（監督役が再試行を続ける）は、今までどおり上限で 3 と `.done` の理由になる。`lanes/tests/test-common-process.sh` に、
+  `ps` 1 回 1 秒の遅れで TERM を無視する孫 3 本を回収して 143 で終わる場面と、監督役から見た `ps` が失敗し続けると上限で 3 になる場面を足した
+  （既存の「独立直後の孫への個別 `ps` 障害」の偽の `ps` は、まとめた形（番号の並び）に合わせた。確かめている中身は同じ）（Issue #57）。
+  / The supervisor in `_common.sh`: on a busy machine (slow `ps`), a stopped launcher exited with 3 (reaping unconfirmed) even though reaping
+  succeeded. The supervisor ran `ps` once per newly seen process to check membership (counting the `ps` started by the outer watcher as new processes
+  too), and the outer side gave up after 12 seconds (a fake `ps` taking 0.3 seconds per call was enough to get 3). Membership is now checked with one
+  `ps` per patrol (start times are matched on the same line), and the check just before sending a signal uses one listing instead of one per member.
+  The outer wait is still about 12 seconds normally; when `ps` is slow it is extended by the slowest `ps` call the outer side measured
+  (12 seconds + 40 × that, capped at 132 seconds since one `ps` call is cut off at 3 seconds). A transient failure of the outer watcher's `ps` no longer
+  means 3 right away. When reaping truly cannot be confirmed (the supervisor keeps retrying), it still ends with 3 and a reason in `.done` at the cap.
+  `lanes/tests/test-common-process.sh` gains a case that reaps three TERM-ignoring grandchildren and exits with 143 when each `ps` call takes 1 second,
+  and a case that ends with 3 at the cap while the supervisor's `ps` keeps failing (the fake `ps` of the existing "per-process `ps` failure for a
+  just-detached grandchild" case now matches the batched form (a list of process IDs); what it checks is unchanged) (Issue #57).
+
+### 変えたこと / Changed
+- 説明: `lanes/README.md` の 12 章（`detach-run.sh`）の起動例を `zsh -f` にそろえ（スクリプトより先に利用者の `.zshenv` を動かさない）、`parameters` という名前の
+  環境変数があると `detach-run.sh` が exit 2 で止まること（zsh の特別な表と同じ名前。キットのランチャもこの表を読む）と、端末を起動ログにできることを書いた（Issue #27・#31）。
+  / Docs: the launch example in chapter 12 of `lanes/README.md` (`detach-run.sh`) now uses `zsh -f` (so the user's `.zshenv` does not run first),
+  and the chapter now notes that an environment variable named `parameters` makes `detach-run.sh` exit with 2 (it shadows zsh's special table,
+  which the kit's launchers also read) and that a terminal can be used as the launch log (Issues #27, #31).
 
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 

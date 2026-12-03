@@ -913,7 +913,10 @@ except BaseException:
 
 # 専用のプロセス集団を監督する。監督役が最後まで残るので、親コマンド終了後の孫も回収できる。
 # 通常は番号・親番号・集団番号・開始時刻・状態を追跡し、独立した孫は環境の識別子を内部照合する。
-# 環境本文は出力・保存しない。各送信直前にも開始時刻を照合する。
+# 環境本文は出力・保存しない。送る直前に取った一覧でも開始時刻を照合する。
+# 子の環境: supervise（lanes_start_child）は、呼び出し元のシェルの環境変数を fd 3 のパイプで受け取り、子にはそれだけ＋識別子を渡す
+# （python3 の入口が足した・書き換えた環境変数を子へ渡さない。受け取れなければ子を起動しない）。
+# supervise-state（chk-run.sh が直に呼ぶ）は、今までどおりこの python3 から見えた環境変数を渡す。
 LANES_PROCESS_GUARD='
 import json, os, pathlib, re, signal, subprocess, sys, time, uuid
 
@@ -942,24 +945,68 @@ def same(table, pid, start):
     row = table.get(pid)
     return row is not None and row[2] == start and not row[3].startswith("Z")
 
+def caller_environ():
+    # 呼び出し元のシェルの環境変数（lanes_start_child が fd 3 のパイプで渡す「名前=値」の NUL 区切り。最後に空の 1 件を置くので、
+    # 終わりが NUL 2 つなら最後まで読めた）。読めない・途中で切れている・形が違うときは None。値はメモリに置くだけで、出力・保存しない
+    try:
+        with os.fdopen(3, "rb") as stream:
+            data = stream.read()
+    except OSError:
+        return None
+    if data == b"\0":
+        return {}
+    if not data.endswith(b"\0\0"):
+        return None
+    env = {}
+    for record in data[:-2].split(b"\0"):
+        name, sep, value = record.partition(b"=")
+        if not sep or not name:
+            return None
+        env[name] = value
+    return env
+
+def reap_finished():
+    # fd 3 を作ったプロセス置換は、この python3 の子として終わる。子を起動する前に片付ける（監督の間、ゾンビを残さない）。
+    # 子が無ければすぐ戻る。終わりきるのを最大 2 秒待ち、それでも残るものはそのままにする
+    end = time.monotonic() + 2
+    while time.monotonic() < end:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if not pid:
+            time.sleep(0.01)
+
 class Family:
     def __init__(self, root, start, exclude=0, token=None, baseline=None):
         self.root, self.exclude = root, exclude
         self.known = {root: " ".join(start.split())}
         self.token = token
         self.checked = {pid: row[2] for pid, row in (baseline or {}).items()}
-    def belongs(self, pid, start):
-        # 別集団へ移って親を失った子も、継承した識別子で見つける。
+    def members(self, fresh):
+        # 別集団へ移って親を失った子も、継承した識別子で見つける。新しく現れたプロセス（{番号: 開始時刻}）を ps 1 回でまとめて確かめる
+        # （1 つずつ ps を呼ぶと、負荷の下で見回りが遅くなり、外側の待ちが先に切れる。Issue #57）。
+        # 開始時刻も同じ行で照合する。合わない・出てこないものは、元のプロセスが終わったもの（番号の使い回しを取り違えない）。
         # 環境の本文はメモリ内で照合するだけで、出力・保存・例外への転記をしない。
-        p = subprocess.run(["ps", "eww", "-p", str(pid), "-o", "command="],
-                           capture_output=True, text=True, errors="replace", timeout=3)
-        if p.returncode:
-            # 自然終了と取得障害を区別する。生存中の取得失敗は未確認のまま保持する。
-            if same(snapshot(), pid, start):
+        p = subprocess.run(["ps", "eww", "-p", ",".join(str(pid) for pid in fresh), "-o", "pid=,lstart=,command="],
+                           capture_output=True, text=True, errors="replace", timeout=3,
+                           env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
+        mark = re.compile(r"(?:^|\s)LANES_PROCESS_TOKEN=" + re.escape(self.token) + r"(?:\s|$)")
+        seen, found = set(), set()
+        for line in p.stdout.splitlines():
+            fields = line.split(None, 6)
+            if len(fields) < 6 or not fields[0].isdecimal() or fresh.get(int(fields[0])) != " ".join(fields[1:6]):
+                continue
+            seen.add(int(fields[0]))
+            if len(fields) == 7 and mark.search(fields[6]):
+                found.add(int(fields[0]))
+        missing = [pid for pid in fresh if pid not in seen]
+        if missing and p.returncode:
+            # 自然終了と取得障害を区別する（ps は、1 つも見つからないときも失敗を返す）。生存中の取得失敗は未確認のまま保持する。
+            table = snapshot()
+            if any(same(table, pid, fresh[pid]) for pid in missing):
                 raise RuntimeError("子の所属を確認できない")
-            return False
-        return re.search(
-            r"(?:^|\s)LANES_PROCESS_TOKEN=" + re.escape(self.token) + r"(?:\s|$)", p.stdout) is not None
+        return found
     def collect(self):
         table = snapshot()
         live = {pid for pid, start in self.known.items() if same(table, pid, start)}
@@ -979,18 +1026,23 @@ class Family:
                     live.add(pid)
                     changed = True
         if self.token:
-            for pid, row in table.items():
-                if pid in live or self.checked.get(pid) == row[2] or row[3].startswith("Z"):
-                    continue
-                if self.belongs(pid, row[2]):
-                    self.known[pid] = row[2]
+            fresh = {pid: row[2] for pid, row in table.items()
+                     if pid not in live and self.checked.get(pid) != row[2] and not row[3].startswith("Z")}
+            if fresh:
+                for pid in self.members(fresh):
+                    self.known[pid] = fresh[pid]
                     live.add(pid)
-                self.checked[pid] = row[2]
+                self.checked.update(fresh)
         return {pid: self.known[pid] for pid in live if pid > 1 and pid != self.exclude}
     def send(self, sig):
-        for pid, start in self.collect().items():
-            # 一覧取得から送信までに終了・番号再利用されていたら送らない。
-            if same(snapshot(), pid, start):
+        targets = self.collect()
+        if not targets:
+            return
+        # 一覧取得から送信までに終了・番号再利用されていたら送らない。送る直前に 1 回取った一覧で照合する
+        # （メンバーごとに ps を呼ばない。照合の中身は同じ）。
+        table = snapshot()
+        for pid, start in targets.items():
+            if same(table, pid, start):
                 try:
                     os.kill(pid, sig)
                 except ProcessLookupError:
@@ -1040,16 +1092,29 @@ def main():
         return 0
     if sys.argv[1] == "stop-supervisor":
         root, start = int(sys.argv[2]), " ".join(sys.argv[3].split())
-        if same(snapshot(), root, start):
+        # 監督役だけが、既に独立した孫の追跡情報も持っている。外側から KILL せず、開始時刻が合うと確かめてから TERM を 1 回送り、終わるのを待つ。
+        # 待ちの上限は、平常時は 12 秒。監督役の停止 1 回は、TERM の猶予 5 秒・KILL の確認 2 秒と ps 20 回ほどなので、ps が遅い（機械が混んでいる）
+        # ときは、その分だけ延ばす: 12 秒 + 40 × ここで測った ps 1 回の時間の最長（3 秒で頭打ち。どんなに遅くても 132 秒であきらめる。Issue #57）。
+        # ps が一時的に失敗しても、すぐにはあきらめない。上限の時点で、生きている・確かめられないなら 3（回収を確かめられない）
+        began, slowest, signalled = time.monotonic(), 0.0, False
+        while True:
+            asked = time.monotonic()
             try:
-                os.kill(root, signal.SIGTERM)
-            except ProcessLookupError:
+                alive = same(snapshot(), root, start)
+            except Exception:
+                alive = None
+            slowest = max(slowest, min(time.monotonic() - asked, 3.0))
+            if alive is False:
                 return 0
-        # 監督役だけが、既に独立した孫の追跡情報も持っている。外側から先に KILL しない。
-        deadline = time.monotonic() + 12
-        while same(snapshot(), root, start) and time.monotonic() < deadline:
+            if alive and not signalled:
+                signalled = True
+                try:
+                    os.kill(root, signal.SIGTERM)
+                except ProcessLookupError:
+                    return 0
+            if time.monotonic() - began >= 12 + 40 * slowest:
+                return 3
             time.sleep(0.1)
-        return 3 if same(snapshot(), root, start) else 0
     if sys.argv[1] == "stop":
         root, start = int(sys.argv[2]), " ".join(sys.argv[3].split())
         if not same(snapshot(), root, start):
@@ -1063,6 +1128,14 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, stopping)
     root = os.getpid()
+    # supervise: 子を起動する前に、呼び出し元のシェルの環境変数を受け取る。受け取れなければ、この python3 の環境に倒さず起動しない
+    caller_env = None
+    if sys.argv[1] == "supervise":
+        caller_env = caller_environ()
+        reap_finished()
+        if caller_env is None:
+            print("ERROR: 呼び出し元の環境変数を受け取れないので、子を起動しない", file=sys.stderr, flush=True)
+            return 3
     baseline = snapshot()
     token = uuid.uuid4().hex
     family = Family(root, baseline[root][2], exclude=root, token=token, baseline=baseline)
@@ -1082,7 +1155,13 @@ def main():
         if requested:
             return 128 + requested[0]
         record_state("starting")
-        child = subprocess.Popen(command, env={**os.environ, "LANES_PROCESS_TOKEN": token})
+        # 識別子は上書きする（呼び出し元が別の監督役の下にいても、この起動の印を渡す）。受け取った環境は名前が bytes なので、印の名前も
+        # bytes にそろえる（str と混ぜると同じ名前が 2 つ並ぶ）
+        if caller_env is not None:
+            child_env = {**caller_env, b"LANES_PROCESS_TOKEN": token.encode()}
+        else:
+            child_env = {**os.environ, "LANES_PROCESS_TOKEN": token}
+        child = subprocess.Popen(command, env=child_env)
         record_state("running")
         # ps の一時失敗（高負荷時の 3 秒タイムアウト等）で健全な子まで止めない。
         # 取り逃した孫は継承した識別子で後から見つかるので、連続失敗が長く続くときだけ打ち切る。
@@ -1138,9 +1217,20 @@ except Exception:
     sys.exit(3)
 '
 
+# このシェルが export している変数（= ここから直に起動したコマンドへ渡る環境変数。関数に前置きした代入も含む）を
+# 「名前=値」の NUL 区切りで出し、最後に空の 1 件（NUL だけ）を置く（detach-run.sh の detach_env_dump と同じ形）。
+# 名前の付いた変数を使わない（同じ名前の環境変数を local で隠すと一覧から落ち、代入すると値が変わる）
+lanes_env_dump() {
+  set -- "${(@k)parameters[(R)*export*]}"
+  while (( $# )); do print -rn -- "$1=${(P)1}"$'\0'; shift; done
+  print -n -- $'\0'
+}
+
 # 呼び出し元の標準入出力を保って背景起動する。LANES_CHILD を wait すれば孫の回収まで完了する。
+# 子には、このシェルの環境変数をそのまま渡す（監督役の python3 の入口が足した・書き換えた分は渡さない。Issue #9）。
+# 環境の写しは fd 3 のパイプで監督役へ渡す（値をファイル・引数に書かない）。子は fd 3 を受け継がない（監督役が閉じてから起動する）
 lanes_start_child() {
-  "$LANES_PY" -I -c "$LANES_PROCESS_GUARD" supervise "$@" <&0 &
+  "$LANES_PY" -I -c "$LANES_PROCESS_GUARD" supervise "$@" <&0 3< <(lanes_env_dump) &
   typeset -g LANES_CHILD=$!
   typeset -g LANES_MANAGED_CHILD_PID="$LANES_CHILD"
   lanes_record_child "$LANES_CHILD"
