@@ -64,10 +64,11 @@ def result(status='SUCCESS'):
     if case == 'denied_error_text':
         # 応答は空・error に文字がある・断られた操作あり（error で「空でない」と見なさない）
         r['response'] = ''; r['error'] = '道具の許可で断られた'; r['denied_actions'] = [{'action':'read_file'}]
-    if case in ('denied_empty', 'denied_with_response'):
-        # 道具の許可で断られた（ヘッドレスでは承認を聞けない）。denied_empty は応答なしで終わる
+    if case in ('denied_empty', 'denied_with_response', 'denied_with_change', 'denied_change_empty'):
+        # 道具の許可で断られた（ヘッドレスでは承認を聞けない）。変更なし・応答なしは成功にしない
         r['denied_actions'] = [{'action':'read_file', 'display_name':'ReadFile'}]
-        if case == 'denied_empty': r['response'] = ''
+        if case in ('denied_empty', 'denied_change_empty'): r['response'] = ''
+        elif case == 'denied_with_response': r['response'] = '対象ファイルを確認します。'
     event({'event':'result', 'result':r})
 def message():
     (scr/'COMMIT_MSG.txt').write_text('fix: テスト用の変更\n\n担当ファイルを修正\n')
@@ -84,7 +85,7 @@ if case == 'active_test':
     print('root agent idle', file=sys.stderr, flush=True)
     assert child.wait() == 0
     Path(os.environ['GEM_TEST_CHILD']).write_text('completed')
-elif case in ('change', 'verify_fail', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout'):
+elif case in ('change', 'verify_fail', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout', 'denied_with_change', 'denied_change_empty'):
     change()
     if case != 'idle_stale':
         message()
@@ -96,8 +97,14 @@ elif case in ('outside_scope', 'staged_outside'):
     if case == 'staged_outside': subprocess.run(['git','add','other.txt'],check=True)
 elif case == 'literal_paths':
     Path(':literal.txt').write_text('変更\n'); Path('space name.txt').write_text('変更\n'); message()
-elif case == 'directory_scope':
-    Path('src').mkdir(); Path('src/new.txt').write_text('変更\n'); message()
+elif case in ('directory_scope', 'existing_directory_scope'):
+    Path('src').mkdir(exist_ok=True); Path('src/new.txt').write_text('変更\n'); message()
+elif case == 'newfile_scope':
+    Path('newfile').write_text('新規\n'); message()
+elif case == 'newdir_no_slash':
+    Path('newdir').mkdir(); Path('newdir/new.txt').write_text('範囲外\n'); message()
+elif case == 'dir_symlink_scope':
+    Path('dir_link').unlink(); Path('dir_link').symlink_to('src/nested'); message()
 elif case == 'rename':
     Path('owned.txt').rename('renamed.txt'); message()
 elif case == 'gitlink':
@@ -225,7 +232,7 @@ run() {
   local -a push_args
   push_args=(--no-push)
   # 異常終了からの救済は、既定の push 有効状態でもローカル保存だけに留まる。
-  case "$GEM_TEST_CASE" in idle_change|error_change|nonzero_success) push_args=() ;; esac
+  case "$GEM_TEST_CASE" in idle_change|error_change|nonzero_success|denied_change_empty) push_args=() ;; esac
   actual=0
   zsh "$LANES_DIR/run-gemini.sh" "$repo" "$T/prompt.md" test --verify "$verify_cmd" "${scope[@]}" "${push_args[@]}" "$@" > "$T/$GEM_TEST_CASE.log" 2>&1 || actual=$?
   [[ "$actual" == "$expected" ]] || fail "終了コード expected=$expected actual=$actual"
@@ -243,6 +250,26 @@ count=$((count + 1)); print -r -- "ok $count no_verify EXIT:$actual"
 setup no_scope; scope=(); run 2; unchanged
 setup blank_verify; verify_cmd='  '; run 2; unchanged
 setup invalid_scope; scope=(--allow-path ../outside); run 2; unchanged
+setup reserved_logs_scope; scope=(--allow-path logs); run 2; unchanged
+grep -q -- '--allow-path が不正' "$T/reserved_logs_scope.log" && ! grep -q 'フォルダなら末尾に /' "$T/reserved_logs_scope.log" \
+  || fail 'logs に末尾 / の誤案内を出した'
+# 既存のフォルダを末尾 / 無しで渡したら、agy を起動せず EXIT:2 で案内して止める（通常・--dry-run・ネスト・空フォルダとも）
+for dcase in existing_dir_no_slash existing_dir_dry existing_nested_dir_no_slash existing_empty_dir_no_slash; do
+  setup "$dcase"
+  mkdir -p "$repo/src/nested" "$repo/empty_dir"
+  print -r -- '既存' > "$repo/src/nested/f.txt"
+  git -C "$repo" add --all; git -C "$repo" commit -qm 'test: 既存のフォルダ'; before="$(git -C "$repo" rev-parse HEAD)"
+  case "$dcase" in
+    existing_dir_no_slash)        scope=(--allow-path src); run 2 ;;
+    existing_dir_dry)             scope=(--allow-path src); run 2 --dry-run ;;
+    existing_nested_dir_no_slash) scope=(--allow-path src/nested); run 2 ;;
+    existing_empty_dir_no_slash)  scope=(--allow-path empty_dir); run 2 ;;
+  esac
+  unchanged
+  [[ ! -e "$GEM_TEST_STARTED" ]] || fail "$dcase: 既存のフォルダ（末尾 / 無し）で agy を起動"
+  grep -q 'フォルダなら末尾に / を付ける' "$T/$dcase.log" || fail "$dcase: 末尾 / の案内が無い"
+  [[ "$dcase" == existing_dir_dry ]] || grep -q '^EXIT:2$' "$repo/logs/test.done" || fail "$dcase: .done（EXIT:2）が無い"
+done
 setup unsupported; run 2; unchanged
 setup unsupported_platform; run 2; unchanged
 for kind in dirty_tracked dirty_staged dirty_untracked dirty_logs; do
@@ -264,10 +291,17 @@ setup gitlink; run 4
 [[ "$(git -C "$base" rev-parse fix/test)" == "$before" ]] || fail 'commit された'
 [[ ! -e "$scratch/verified" ]] && grep -q 'agy の実行中に変わった' "$T/gitlink.log" || fail '.git の書き換え後に検証・git へ進んだ'
 setup nochange; run 0; unchanged; [[ -f "$scratch/verified" ]] || fail '差分なしで検証を省略'
-# 道具の許可で断られて応答なしで終わったら、成功にしない（EXIT:3・検証も保存もしない）。応答があれば今までどおり
+# 道具の許可で断られて変更なし（宣言の 1 行などの応答ありを含む）、または応答なしで終わったら成功にしない（EXIT:3）。
+# 断られた後に別のやり方で変更とメッセージと応答を残して SUCCESS なら今までどおり成功
 setup denied_empty; run 3; unchanged; [[ ! -e "$scratch/verified" ]] || fail '断られて空で終わったのに検証へ進んだ'
-grep -q '道具の許可で断られて（read_file）' "$repo/logs/test.done" "$T/denied_empty.log" 2>/dev/null || fail '断られた理由が記録に無い'
-setup denied_with_response; run 0; unchanged
+grep -q '道具の許可で断られて（read_file）、応答なしで終わった' "$repo/logs/test.done" \
+  && grep -q '道具の許可で断られて（read_file）、応答なしで終わった' "$T/denied_empty.log" || fail '断られた理由（応答なし）が記録に無い'
+setup denied_with_response; run 3; unchanged; [[ ! -e "$scratch/verified" ]] || fail '断られて変更なしで終わったのに検証へ進んだ'
+grep -q '道具の許可で断られて（read_file）、変更なしで終わった' "$repo/logs/test.done" \
+  && grep -q '道具の許可で断られて（read_file）、変更なしで終わった' "$T/denied_with_response.log" || fail '断られた理由（変更なし）が記録に無い'
+setup denied_with_change; run 0; committed; [[ -f "$scratch/verified" ]] || fail '断られた後に変更を残したのに検証していない'
+setup denied_change_empty; run 3; committed; [[ -f "$scratch/verified" ]] || fail '断られて応答なしの変更ありで救済検証していない'
+grep -q '道具の許可で断られて（read_file）、応答なしで終わった.*救済 commit' "$repo/logs/test.done" || fail '断られて応答なしの救済記録が無い'
 setup denied_error_text; run 3; unchanged; [[ ! -e "$scratch/verified" ]] || fail 'error の文字で、応答なしを見逃した'
 setup denied_bad_shape; run 4; unchanged; [[ ! -e "$scratch/verified" ]] || fail '形のおかしい断られた操作の記録を見逃した'
 # ランチャを通して、スキルのフォルダの読むだけの許可が実際に agy へ渡る（作り物のホーム。空の配列では通らない）
@@ -291,6 +325,16 @@ setup tracked_log; run 4; unchanged
 setup symlink_change; run 4; unchanged
 setup literal_paths; scope=(--allow-path :literal.txt --allow-path 'space name.txt'); run 0; committed
 setup directory_scope; scope=(--allow-path src/); run 0; committed
+setup existing_directory_scope
+mkdir -p "$repo/src"; print -r -- '既存' > "$repo/src/old.txt"
+git -C "$repo" add --all; git -C "$repo" commit -qm 'test: 既存の src'; before="$(git -C "$repo" rev-parse HEAD)"
+scope=(--allow-path src/); run 0; committed
+setup newfile_scope; scope=(--allow-path newfile); run 0; committed
+setup newdir_no_slash; scope=(--allow-path newdir); run 4; unchanged
+setup dir_symlink_scope
+mkdir -p "$repo/src/nested"; print -r -- '既存' > "$repo/src/nested/f.txt"; ln -s src "$repo/dir_link"
+git -C "$repo" add --all; git -C "$repo" commit -qm 'test: フォルダへのリンク'; before="$(git -C "$repo" rev-parse HEAD)"
+scope=(--allow-path dir_link); run 0; committed
 setup rename; scope=(--allow-path owned.txt --allow-path renamed.txt); run 0; committed
 setup plain_path; run 0; committed
 for kind in bad_json bad_json_change blank empty missing_log invalid_utf8 scalar malformed_result missing_result bad_tool missing_tool_name audit_injection alias outside_missing move_source; do

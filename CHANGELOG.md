@@ -6,6 +6,24 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 直したこと / Fixed
+- `lanes/run-gemini.sh`: 道具の許可で断られた（`result.denied_actions` が空でない）あと、最初の 1 行（「これから確認します」など）だけ出して終わると、
+  応答が空でないため `EXIT:0`（成功・変更なし）になっていた不具合を直した（Issue #53）。道具を断られ、かつ作業ツリーに変更が無いとき（または従来どおり
+  応答が空のとき）は、応答の有無に関わらず `EXIT:3`（メモに断られた操作の名前）にする。断られた後に別のやり方で許可範囲の変更とメッセージと応答を残して
+  `SUCCESS` になったときは、今までどおり成功になる。
+  / `lanes/run-gemini.sh`: when a tool call was denied (`result.denied_actions` non-empty) after printing only a short opening line, the non-empty
+  response previously caused the run to finish with `EXIT:0` ("no changes") as a false success (Issue #53). Runs with denied actions and no working-tree
+  changes (or an empty response, as before) now exit with 3 and record the denied action names regardless of whether response text is present; runs that
+  leave allowed changes, a commit message, and a non-empty response with `SUCCESS` after a denial still succeed as before.
+- `lanes/run-gemini.sh`: `--allow-path` に作業場所で既にあるフォルダを末尾の `/` 無し（例: `--allow-path src`）で渡すと、完全一致のファイル指定として
+  起動し、レーンが最後まで働いた後の保存段階で範囲外（`EXIT:4`）になっていた不具合を直した（Issue #45）。起動前の検査（`--dry-run` を含む）で、末尾 `/` 無しの
+  値が作業場所内の既存のフォルダ（シンボリックリンクを除く実ディレクトリ）を指していたら、`agy` を起動せずに案内（「フォルダなら末尾に `/` を付ける」）を出して
+  `EXIT:2` で止める。まだ無いパスとフォルダへのシンボリックリンク自体は今までどおり完全一致として扱い、値の意味を黙って広げない。
+  / `lanes/run-gemini.sh`: passing an existing directory to `--allow-path` without a trailing `/` (for example, `--allow-path src`) previously started as
+  an exact-file rule and failed with `EXIT:4` only at commit time after the lane finished working (Issue #45). Pre-launch validation (including
+  `--dry-run`) now stops before starting `agy` with `EXIT:2` and a hint to add a trailing `/` when a value without `/` points to an existing non-symlink
+  directory inside the worktree; non-existent paths and directory symlinks continue to be treated as exact matches without silently widening the scope.
+
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 
 ### 直したこと / Fixed
