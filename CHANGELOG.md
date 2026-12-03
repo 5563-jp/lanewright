@@ -6,6 +6,20 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 直したこと / Fixed
+- `selftest.sh`: テストの前後でキットのリポを比べていないのに、最後の行が「キットのリポ: 変化なし」と出る場面が 2 つ残っていた（Issue #51）。
+  `.git` がどこにも無いキット（git の管理外）は、今までどおり止めずに回すが、最後の行を「git の管理外（…前後でキットの中身が変わったかは比べていない）」にした。
+  リポ全体は読めても一部（索引 `.git/index`・キットの中の読めないファイルなど）を読めないときは、その部分が前後とも同じ失敗の扱いになって比べずに
+  「変化なし」になる（索引のときは理由を出さずに落ちる）ことがあったので、テストを始めずに、読めない種類・その答え・直し方を出して exit 2 で止まるようにした。
+  テストの後に読めなくなったときは「読めなくなった」と出して赤にする。あわせて、止めるときの git の答えが 1 行だけだと 8 文字で切れていたのを直した。
+  / `selftest.sh`: two cases remained where the last line said "キットのリポ: 変化なし" (no change in the kit's repository) even though nothing
+  was compared (Issue #51). A kit with no `.git` anywhere (not under Git) still runs without stopping, but the last line now says it is not under Git
+  and that its contents were not compared. When the repository as a whole is readable but part of it is not (the index `.git/index`, an unreadable
+  file inside the kit, and so on), the unreadable part used to produce the same failure value before and after and was reported as unchanged (or,
+  for the index, the run died without a reason); it now exits with 2 before running any test, naming what it could not read, Git's or Python's answer,
+  and how to fix it. Anything that becomes unreadable during the tests is reported as such and turns the run red. A one-line Git answer shown when
+  stopping is no longer cut off after 8 characters.
+
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 
 ### 直したこと / Fixed

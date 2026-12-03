@@ -144,7 +144,12 @@ try:
                 h.update(os.readlink(full) + b"\0")
             elif os.path.isfile(full):
                 d = hashlib.sha256()
-                with open(full, "rb") as stream:
+                try:
+                    stream = open(full, "rb")
+                except FileNotFoundError:
+                    # 並べた後・開く前に消えたファイルは、上の lstat で無かったときと同じ扱い（読めないファイルとは分ける）
+                    h.update(b"missing\0"); continue
+                with stream:
                     for chunk in iter(lambda: stream.read(1 << 20), b""):
                         d.update(chunk)
                 h.update(d.digest())
