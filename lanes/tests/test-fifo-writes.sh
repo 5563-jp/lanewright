@@ -261,7 +261,22 @@ race_chk fetch.log 'remote get-url origin' 1 'fetch=FAIL'
 race_chk merge.log 'fetch -q origin' 1 'merge=FAIL'
 race_chk check-state.json 'rev-parse --verify HEAD^{tree}' 1 'head='
 race_chk check.log 'rev-parse --verify HEAD^{tree}' 1 'check=2（LANES_CHECK_CMD）'
-pass "chk-run.sh: 確かめた後に出力が FIFO へ差し替わっても止まらず、書かずに失敗で終わる（fetch=FAIL・merge=FAIL・check=2 など）"
+# 失敗したときのログの末尾も待たずに読む: fetch が失敗した後、末尾を出す直前（tail を呼ぶ時）に fetch.log を FIFO へ差し替える
+C2="$T/chk2"; git clone -q "$C" "$C2"; lanes_test_assert_repo "$C2"; git -C "$C2" remote set-url origin "$T/no-such-origin.git"
+REAL_TAIL="$(command -v tail)"; mkdir -p "$T/tailshim"
+cat > "$T/tailshim/tail" <<EOF
+#!/bin/sh
+if [ ! -e "\$SWAP_MARK" ]; then : > "\$SWAP_MARK"; rm -f -- "\$SWAP_TARGET"; mkfifo -- "\$SWAP_TARGET"; fi
+exec "$REAL_TAIL" "\$@"
+EOF
+chmod +x "$T/tailshim/tail"
+o="$T/out-tail"; mkdir -p "$o"; rm -f -- "$T/tail.mark"
+within 90 env LANES_CHECK_CMD=true PATH="$T/tailshim:$PATH" SWAP_TARGET="$o/fetch.log" SWAP_MARK="$T/tail.mark" \
+  bash "$LANES_DIR/chk-run.sh" "$C2" "$port" "$o" --force
+[[ -e "$T/tail.mark" ]] || { cat "$T/w.err" >&2; fail "失敗ログの末尾: 差し替えの仕掛けが効いていない"; }
+expect_rc 1 "chk-run.sh（失敗ログの末尾を出す直前に FIFO）"; out_has 'fetch=FAIL' "chk-run.sh（失敗ログの末尾を出す直前に FIFO）"
+still_fifo "$o/fetch.log" "失敗ログの末尾"
+pass "chk-run.sh: 確かめた後に出力が FIFO へ差し替わっても止まらず、書かずに失敗で終わる（fetch=FAIL・merge=FAIL・check=2 など）。失敗ログの末尾を出す所も止まらない"
 
 # ---- 4. prepare-screen-qa.sh と dry-run ----
 base="$T/base"; wt="$T/wt"

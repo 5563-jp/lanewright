@@ -169,8 +169,9 @@ if [ "$query" = 0 ]; then
   [ -n "$regular_io" ] || { echo "出力先へ書く部品（_common.sh の LANES_REGULAR_IO）を読めない" >&2; exit 2; }
 fi
 write_out() { "$py" -I -c "$regular_io" write "$@"; }
-# 失敗したときのログの末尾。書くのを断った（普通のファイルでない）ときは読まない（FIFO を開いて止まらない）
-log_tail() { if [ -f "$1" ] && [ ! -L "$1" ]; then tail -5 "$1" 2>/dev/null; fi; return 0; }
+# 失敗したときのログの末尾。読むところも待たずに開いて普通のファイルか確かめる（書くのを断った・確かめた後に FIFO へ
+# 差し替えられたときは何も出さない。tail で名前を開くと FIFO で止まる）。symlink は読まない
+log_tail() { [ -L "$1" ] || "$py" -I -c "$regular_io" read "$1" 2>/dev/null | tail -5; return 0; }
 if [ "$query" = 0 ] && git remote get-url origin >/dev/null 2>&1; then
   write_out "$o/fetch.log" git fetch -q origin || { echo "fetch=FAIL"; log_tail "$o/fetch.log"; exit 1; }
 fi
