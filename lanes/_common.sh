@@ -613,8 +613,11 @@ findings = [0, 0, 0, 0]
 verdicts = []
 blocks = []
 block = None
-sev_pat = r"(\[P[0-3]\]|［P[0-3]］|【P[0-3]】|P[0-3])"
-code_sev_re = re.compile(r"^`" + sev_pat + r"`")
+sev_pat = r"(?P<mark>\[P[0-3]\]|［P[0-3]］|【P[0-3]】|P[0-3])"
+# 行内コードは CommonMark と同じく、開きのバッククォートの並びと同じ長さの並び（直後に ` が続かないもの）だけを閉じとし、
+# 中身の前後に空白が 1 つずつあるときだけそれを外す。重大度の形は ` を含まないので、重大度の直後の並びの長さが開きと違えば、
+# 中身に ` が混ざるか閉じが無いかのどちらかで、どちらも数えない（後ろを探し回らない）
+code_sev_re = re.compile(r"^(?P<tick>`+)(?P<pad> ?)" + sev_pat + r"(?P=pad)(?P=tick)(?!`)")
 plain_sev_re = re.compile(r"^" + sev_pat)
 wrap_re = re.compile(r"^[*_]*")
 alnum_re = re.compile(r"^[A-Za-z0-9]")
@@ -624,10 +627,12 @@ alnum_re = re.compile(r"^[A-Za-z0-9]")
 # 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
 # 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
 for line, at in zip(lines, accepted_at):
-    # 箇条書き・番号・見出し（#〜######）を外した行頭から強調の開き（*・_）を 1 回だけ切り出し、続けて ` があれば閉じの ` までを行内コードとして
-    # 文字どおりに扱う（中身がちょうど P0〜P3 または括弧つき重大度のときだけ採用し、`P2*`・`_P1` などの型名や識別子は数えない）。
+    # 箇条書き・番号・見出し（#〜######）を外した行頭から強調の開き（*・_）を 1 回だけ切り出し、続けて ` があれば、開きと同じ長さの
+    # バッククォートの並びで閉じるまでを行内コードとして文字どおりに扱う（中身がちょうど P0〜P3 または括弧つき重大度のときだけ採用し、
+    # `P2*`・`_P1`・`[P2]``field` などの型名や識別子は数えない）。
     # 括弧つき（[P0]〜[P3]・［P0］〜［P3］・【P0】〜【P3】）はそのまま、角括弧なしの P0〜P3 は閉じ強調（*・_）を 1 回切り出した直後が
-    # コロン :・：（先頭に強調が無いときは閉じ強調も無し）か対応する太字の閉じ **・__（英数字識別子に続かないもの）のときだけ数える
+    # コロン :・：（先頭に強調が無いときは閉じ強調も無し）か対応する太字の閉じ **・__ のときだけ数える。ただし閉じ強調が __ で終わり、
+    # その直後に英数字が続くもの（__P2__internal など）は識別子の続きとして数えない（__ と英数字の間に * があれば数える）
     # （件数と followups の塊を同じ 1 か所の判定で決める）。
     content = re.sub(r"^(?:[-*+]|[0-9]+[.)]|#{1,6})\s+", "", line)
     lead = wrap_re.match(content)[0]
@@ -635,7 +640,7 @@ for line, at in zip(lines, accepted_at):
     tag = (code_sev_re if rest.startswith("`") else plain_sev_re).match(rest)
     level = None
     if tag:
-        mark, tail = tag[1], rest[tag.end():]
+        mark, tail = tag["mark"], rest[tag.end():]
         if len(mark) > 2:
             level = int(mark[2])
         else:
@@ -643,7 +648,7 @@ for line, at in zip(lines, accepted_at):
             after = tail[len(close):]
             if ((after[:1] in (":", "：") and (lead or not close))
                     or ("**" in lead and "**" in close)
-                    or ("__" in lead and "__" in close and not alnum_re.match(after))):
+                    or ("__" in lead and "__" in close and not (close.endswith("__") and alnum_re.match(after)))):
                 level = int(mark[1])
     if level is not None:
         findings[level] += 1

@@ -536,6 +536,27 @@ followup_case '対照-行内コード境界は保存なし' 1 '' \
   "- \`[P2]*\`: 配列型${nl}- \`[P2] 閉じ無し${nl}- \`\`P2: 空の直後${nl}- P2*: 開き強調なし${nl}VERDICT: NEEDS_FIX"
 followup_case '行内コード重大度のP2保存' 0 "- \`P2\`: 指摘A${nl}${nl}- **\`P2\`**（ブロックする）指摘B${nl}${nl}- \`[P2]\` 指摘C" \
   "- \`P2\`: 指摘A${nl}- **\`P2\`**（ブロックする）指摘B${nl}- \`[P2]\` 指摘C${nl}- \`P1\`: 重大な指摘${nl}VERDICT: NEEDS_FIX"
+# 行内コードは開きと同じ長さのバッククォートの並びで閉じたときだけ（中身の前後の空白 1 つずつは外す）。長さが違う・中身に ` が混ざるものは数えない
+severity_case '行内コード二重括弧P1'         NEEDS_FIX '0 1 0 0' "- \`\`[P1]\`\` Handle errors${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '行内コード二重P1コロン'       NEEDS_FIX '0 1 0 0' "- \`\`P1\`\`: Handle errors${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '行内コード三重と前後空白P1'   NEEDS_FIX '0 2 0 0' "- \`\`\`P1\`\`\`: 三重の区切り${nl}- \`\` P1 \`\`: 前後に空白1つ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-行内コード途中の二重区切り' CLEAN '0 0 0 0' "- \`[P2]\`\`field\`: 説明${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-行内コード区切りの長さ違い' CLEAN '0 0 0 0' "- \`P1\`\`: 閉じが長い${nl}- \`\`P1\`: 閉じが短い${nl}- \`  P1  \`: 前後に空白2つ${nl}- \` P1\`: 片側だけ空白${nl}- \`\` \`P2\` \`\`: 例示${nl}${skip_line}${nl}VERDICT: CLEAN"
+followup_case '対照-行内コード途中の二重区切りは保存なし' 1 '' \
+  "- \`[P2]\`\`field\`: 説明${nl}VERDICT: NEEDS_FIX"
+followup_case '行内コード二重区切りのP2保存とP1で終了' 0 "- \`\`[P2]\`\` 指摘A" \
+  "- \`\`[P2]\`\` 指摘A${nl}- \`\`P1\`\`: Handle errors${nl}VERDICT: NEEDS_FIX"
+# __ の識別子として外すのは、閉じ強調が __ で終わり直後に英数字が続くときだけ（__ と英数字の間に * があれば数える）
+severity_case '太字アンダ+斜体閉じP1'        NEEDS_FIX '0 1 0 0' "- *__P1__*Handle errors${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '太字アンダ閉じ直後斜体P1'     NEEDS_FIX '0 1 0 0' "- __P1__*Handle errors*${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'P2の後の太字アンダ+斜体閉じP1' NEEDS_FIX '0 1 1 0' "- [P2] 先の指摘${nl}- *__P1__*Handle errors${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'P2の後の太字アンダ閉じ直後斜体P1' NEEDS_FIX '0 1 1 0' "- [P2] 先の指摘${nl}- __P1__*Handle errors*${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '太字斜体アンダの境界P1'       NEEDS_FIX '0 2 0 0' "- ___P1___ 太字斜体${nl}- __P1__${nl}次行に本文${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-太字アンダ識別子の続き' CLEAN   '0 0 0 0' "- ___P1___internal${nl}- __*P1*__internal${nl}${skip_line}${nl}VERDICT: CLEAN"
+followup_case 'P2直後の太字アンダ+斜体閉じP1を混ぜない' 0 "- [P2] 先の指摘" \
+  "- [P2] 先の指摘${nl}- *__P1__*Handle errors${nl}VERDICT: NEEDS_FIX"
+followup_case 'P2直後の太字アンダ閉じ直後斜体P1を混ぜない' 0 "- [P2] 先の指摘" \
+  "- [P2] 先の指摘${nl}- __P1__*Handle errors*${nl}VERDICT: NEEDS_FIX"
 # 長い区切り線（* 5000 個など）で行の長さに比例する時間で終わること（旧式の総当たりでは 20 秒以上かかり超過する一方、線形時間なら数ミリ秒で終わる）
 "$LANES_PY" -I -c 'import pathlib, sys
 lines = ["*" * 5000, "_" * 5000] + ["*" * 50000] * 10 + ["- __P2" + "_" * 30000 + "a"] * 5 + ["VERDICT: CLEAN"]
