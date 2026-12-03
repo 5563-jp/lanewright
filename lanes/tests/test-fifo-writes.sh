@@ -109,7 +109,11 @@ expect_rc 2 "読み手の無い FIFO へ書く"; err_has 'ERROR: 書き込み先
 hold_reader "$U/fifo" "$U/done1" "$U/got1"
 cz 30 'print -r -- 中身 | lanes_write_file "$1"' "$U/fifo"
 expect_rc 2 "読み手のいる FIFO へ書く"; reader_got_nothing "$U/done1" "$U/got1" "読み手のいる FIFO へ書く"
-pass "部品: 書く先が FIFO なら、読み手がいてもいなくても待たずに 2 で断り、FIFO へ書かない"
+# 断るときは入力を読み捨ててから終わる（パイプの容量より大きい中身でも、左の Python が壊れたパイプの例外を出さない）
+cz 30 'python3 -I -c "import sys; sys.stdout.buffer.write(b\"x\" * 300000)" | lanes_write_file "$1"' "$U/fifo"
+expect_rc 2 "大きい中身を FIFO へ書く"
+if grep -q 'BrokenPipe\|Broken pipe' "$T/w.err"; then cat "$T/w.err" >&2; fail "断った後、パイプの左が壊れたパイプの例外を出した（入力を読み捨てていない）"; fi
+pass "部品: 書く先が FIFO なら、読み手がいてもいなくても待たずに 2 で断り、FIFO へ書かない（左のコマンドに壊れたパイプを返さない）"
 print -r -- '守る中身' > "$U/victim"
 ln -s "$U/victim" "$U/link"; ln -s "$U/nowhere" "$U/dangling"; ln "$U/victim" "$U/hard"; mkdir "$U/dir"; ln -s "$U/real" "$U/dirlink"
 for target in link dangling hard dir dirlink/new; do
@@ -350,6 +354,7 @@ for spec in "${launchers[@]}"; do
     zsh -f "$LANES_DIR/$name" "$wt" "$T/prompt.md" "$label" "${(@)args[3,-1]}" --dry-run
   [[ -e "$T/gitshim.mark" ]] || { cat "$T/w.err" >&2; fail "$name: 差し替えの仕掛けが効いていない"; }
   expect_rc 2 "$name --dry-run（書く直前に FIFO）"; err_has 'ERROR: 書き込み先が普通のファイルではない' "$name --dry-run（書く直前に FIFO）"
+  if grep -q 'BrokenPipe\|Broken pipe\|Traceback' "$T/w.err"; then cat "$T/w.err" >&2; fail "$name: 断った後に、結合が壊れたパイプの例外を出した"; fi
   still_fifo "$L/$label.dry-run.prompt.md" "$name --dry-run"
   pass "$name --dry-run: 検査の後・書く直前に FIFO へ差し替わっても止まらず、書かずに exit 2"
 done

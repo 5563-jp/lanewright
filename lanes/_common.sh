@@ -787,7 +787,8 @@ lanes_codex_verdict() { lanes_parse_review "$1" codex "${2:-}"; }
 #                            pid と開始時刻も同じなので、bash の $! や監督役の照合はそのまま使える）
 #   read <path>            … <path> の中身を標準出力へ出す
 # 書くとき: 親のフォルダも書く先の名前も symlink を辿らない。書く先が普通のファイルでない（FIFO・フォルダなど）か、ハードリンク（リンク数 2 以上）なら、
-#   開けたときも中身に触らず、理由を出して 2 で終わる（安全な側）。切り詰めは確かめた後（O_TRUNC で開くとハードリンクの先を先に消してしまう）。
+#   開けたときも中身に触らず、理由を出して 2 で終わる（安全な側。標準入力から書く形では、入力を読み捨ててから終わる）。
+#   切り詰めは確かめた後（O_TRUNC で開くとハードリンクの先を先に消してしまう）。
 #   exec の前に SIGPIPE・SIGXFZ・SIGXFSZ を既定に戻す（Python は起動時にこれらを無視にし、無視は exec の後も残るため。subprocess と同じ 3 つ）。
 # 読むとき: symlink は今までの [[ -f ]] と同じく辿る。普通のファイルでなければ何も出さず 1 で終わる（呼び出し元の「無い・読めない」と同じ扱い）。
 # bash の chk-run.sh も、この文字列を受け取って使う（LANES_PROCESS_GUARD と同じ渡し方）
@@ -828,6 +829,13 @@ try:
         raise
 except OSError:
     print("ERROR: 書き込み先が普通のファイルではない（FIFO・symlink・ハードリンク・フォルダなど。親のフォルダが symlink のときも）か、開けないので書かない: " + path, file=sys.stderr)
+    if not cmd:
+        # 書かない中身も読み捨ててから終わる（パイプの左（Python の結合など）が閉じたパイプへ書いて、壊れたパイプの例外を重ねて出さないように）
+        try:
+            while os.read(0, 1 << 16):
+                pass
+        except OSError:
+            pass
     sys.exit(2)
 if not cmd:
     with os.fdopen(fd, "wb") as f:
