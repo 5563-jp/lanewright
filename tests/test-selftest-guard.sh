@@ -25,7 +25,7 @@
 #     キットの .git が無い場所を指すファイルでも止まり、git の 1 行だけの答えを途中で切らずに出すこと
 #   - .git がどこにも無いキット（git の管理外）は止めずに回すが、最後の行は「変化なし」ではなく、前後を比べていないと出すこと
 #     （上のフォルダに .git がある端末ではその場面を作れないので LANES_PARTIAL で省く）
-#   - リポ全体は読めても一部（キットの中のファイル・索引）を読めないときは、比べずに「変化なし」と言わず、テストを始めずに読めない種類と理由と
+#   - リポ全体は読めても一部（キットの中のファイル・索引・hooks のフォルダ・packed-refs）を読めないときは、比べずに「変化なし」と言わず、テストを始めずに読めない種類と理由と
 #     直し方を出して exit 2 になること。テストの後に読めなくなったら「読めなくなった」と出して赤になること（chmod 000 でも読める root などでは省く）
 # 本物のキットのリポには触らない（コピーにだけ書く）。
 set -euo pipefail
@@ -385,6 +385,25 @@ else
   [[ "$OUT" == *"キットのリポが変わった"*"index: テストの後に読めなくなった"* ]] \
     || { print -r -- "$OUT" >&2; fail "テストの後に索引を読めなくなったのを、読めなくなったと赤にしない"; }
   pass "テストの後にリポの一部を読めなくなったら、読めなくなったと出して赤"
+  # 読めない hooks/ のフォルダ: git はどこも失敗しない（中身を並べられないだけ）ので、hooks の種類だけが見つける
+  mkdir -p "$copy/.git/hooks"
+  hooks_mode="$(stat -f '%Lp' "$copy/.git/hooks")"
+  chmod 000 "$copy/.git/hooks"
+  st_home "$T/fh" "$copy/selftest.sh" tests/test-zz-ran.sh
+  chmod "$hooks_mode" "$copy/.git/hooks"
+  (( ST_RC == 2 )) && [[ "$OUT" == *"キットのリポの一部を読めない（hooks）"*"hooks の答え: 読めないフォルダ: hooks"*"直し方:"* \
+    && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "hooks のフォルダを読めないのに、中身を比べずに進んだ（rc=$ST_RC）"; }
+  pass "hooks のフォルダを読めないと、中身を比べられないので、テストを始めずに理由を出して exit 2"
+  # 読めない packed-refs（ref をまとめたファイル）: ref の一覧が失敗する（ref の値は変えない）
+  git -C "$copy" pack-refs --all
+  chmod 000 "$copy/.git/packed-refs"
+  st_home "$T/fh" "$copy/selftest.sh" tests/test-zz-ran.sh
+  chmod 644 "$copy/.git/packed-refs"
+  (( ST_RC == 2 )) && [[ "$OUT" == *"キットのリポの一部を読めない（refs"*"refs の答え: fatal: "*"直し方:"* \
+    && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "packed-refs を読めないのに、理由を出して exit 2 で止まらない（rc=$ST_RC）"; }
+  pass "ref をまとめたファイル（packed-refs）を読めないと、テストを始めずに読めない種類と理由を出して exit 2"
 fi
 rm -f -- "$unread"
 
