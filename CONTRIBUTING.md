@@ -19,7 +19,7 @@ lanewright への Issue・Pull Request（PR）を歓迎します。個人の OSS
 zsh -f tests/test-lint.sh                          # 構文と lint（LANES_LINT_STRICT=1 で、道具が無いときも赤にする）
 zsh -f lanes/tests/test-roles.sh                   # 1 本だけ回す
 zsh -f selftest.sh --test lanes/tests/test-roles.sh # 1 本を selftest の一時 HOME で回す
-zsh -f selftest.sh                                 # 全部（4 構成。約 35〜45 分）
+zsh -f selftest.sh                                 # 全部（4 構成で約 45〜55 分。機械の負荷で変わる）
 ```
 - PR の前に `selftest.sh` を一度全部通してください。キットのリポを書き換えていないかの前後比較も入っています（回している間はキットのファイルを編集しない）。
   キットのリポを git が読めない場所（所有者の違う共有の作業ツリーなど）では、比べられないのでテストを始めずに exit 2 で止まります。自分が持ち主の clone で回すか、git の共通設定の `safe.directory` で許してから回してください（システム設定の `safe.directory` は `selftest.sh` が読まないので効きません）。
@@ -65,7 +65,7 @@ Issues and pull requests are welcome. This is a personal open-source project, so
 zsh -f tests/test-lint.sh                          # syntax and lint (LANES_LINT_STRICT=1 fails when a tool is missing)
 zsh -f lanes/tests/test-roles.sh                   # run a single test
 zsh -f selftest.sh --test lanes/tests/test-roles.sh # run one test inside the self-test's temporary HOME
-zsh -f selftest.sh                                 # everything (4 tool profiles, about 35–45 minutes)
+zsh -f selftest.sh                                 # everything (4 tool profiles, about 45–55 minutes; varies with machine load)
 ```
 - Run the full `selftest.sh` once before opening a PR. It also verifies that the tests did not modify the kit's own repository (do not edit kit files while it runs).
   If Git cannot read the kit's repository (for example, a shared working tree owned by another user), it cannot compare anything, so it exits with 2 before running any test. Run it from a clone you own, or allow the working tree through `safe.directory` in your global Git configuration (`selftest.sh` ignores system Git configuration, so a system-level `safe.directory` does not apply).

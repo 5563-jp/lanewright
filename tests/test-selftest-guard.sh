@@ -27,6 +27,8 @@
 #     （上のフォルダに .git がある端末ではその場面を作れないので LANES_PARTIAL で省く）
 #   - リポ全体は読めても一部（キットの中のファイル・索引・hooks のフォルダ・packed-refs）を読めないときは、比べずに「変化なし」と言わず、テストを始めずに読めない種類と理由と
 #     直し方を出して exit 2 になること。テストの後に読めなくなったら「読めなくなった」と出して赤になること（chmod 000 でも読める root などでは省く）
+#   - 追跡していたフォルダを同じ名前のファイルに置き換えた作業ツリーでは、読めないと誤って止まらず、変わらなければ「変化なし」、そのファイルの中身が変われば赤になること
+#   - python3 が無い PATH では、権限の直し方ではなく「python3 が無い（キットの前提）」と出してテストを始めずに exit 2 になること
 # 本物のキットのリポには触らない（コピーにだけ書く）。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
@@ -406,6 +408,36 @@ else
   pass "ref をまとめたファイル（packed-refs）を読めないと、テストを始めずに読めない種類と理由を出して exit 2"
 fi
 rm -f -- "$unread"
+
+# 追跡していたフォルダを同じ名前のファイルに置き換えた作業ツリー: git から見ればふつうの未保存の変更なので、
+# NotADirectoryError で「一部を読めない」と止めず、変わらなければ「変化なし」、そのファイルの中身が変われば content で赤
+head_dirfile="$(git -C "$copy" rev-parse HEAD)"
+fake test-zz-overwrite-dirfile.sh 'print -r -- after > "$KIT/zz-dir"'
+mkdir -p "$copy/zz-dir"; print -r -- tracked > "$copy/zz-dir/a.txt"
+git -C "$copy" add zz-dir/a.txt
+git -C "$copy" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm "test: 追跡フォルダ zz-dir"
+rm -rf -- "$copy/zz-dir"; print -r -- before > "$copy/zz-dir"
+run_guard 0 test-zz-clean.sh
+[[ "$OUT" == *"キットのリポ: 変化なし"* && "$OUT" != *"一部を読めない"* ]] \
+  || { print -r -- "$OUT" >&2; fail "フォルダを同じ名前のファイルに置き換えた作業ツリーで「変化なし」にならない"; }
+expect_red test-zz-overwrite-dirfile.sh content "フォルダを置き換えたファイルの中身の上書き"
+rm -f -- "$copy/zz-dir"
+git -C "$copy" reset -q --hard "$head_dirfile"
+pass "追跡フォルダを同じ名前のファイルに置き換えた作業ツリーでは誤って止まらず、変化なし・中身の変更を正しく判定する"
+
+# python3 が無い PATH: 「一部を読めない」や権限の直し方ではなく、「python3 が無い（キットの前提）」と出してテストを始めずに exit 2
+mkdir -p "$T/nopy-bin"
+for cmd_name in zsh sh git mktemp shasum cut sed sort stat readlink rm head tail grep tr wc ls chmod mkdir rmdir cp env; do
+  cmd_path="$(command -v "$cmd_name" || true)"
+  [[ -n "$cmd_path" ]] && ln -s "$cmd_path" "$T/nopy-bin/$cmd_name"
+done
+! ( PATH="$T/nopy-bin"; command -v python3 ) >/dev/null 2>&1 || fail "テスト用の PATH に python3 が残っている"
+st_home "$T/fh" "$copy/selftest.sh" tests/test-zz-ran.sh PATH="$T/nopy-bin"
+(( ST_RC == 2 )) && [[ "$OUT" == *"python3 が無い（キットの前提）"* \
+  && "$OUT" != *"一部を読めない"* && "$OUT" != *"持ち主と権限"* && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+  || { print -r -- "$OUT" >&2; fail "python3 が無い PATH で、前提不足の見出しで exit 2 にならない（rc=$ST_RC）"; }
+rm -rf -- "$T/nopy-bin"
+pass "python3 が無い PATH では、権限の直し方ではなく「python3 が無い（キットの前提）」と出してテストを始めずに exit 2"
 
 # 片付けたあとは、何もしない偽テストがまた緑（見張りが前の状態を引きずらない）
 run_guard 0 test-zz-clean.sh
