@@ -6,6 +6,31 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 直したこと / Fixed
+- `chk-run.sh`（と問い合わせ `--query`）の入力の指紋づくりが、普通のファイルかを確かめた直後に FIFO（名前付きパイプ）へ差し替えられたファイルや、
+  確認コマンドが名前で呼ぶ `PATH` の中の実行できる FIFO を開くところで、書き手が現れるまで止まりえた（Issue #7）。指紋のために中身を読む所
+  （入力のファイル・追跡ファイル・リンクの行き先・生成物・確認コマンドの実行ファイルとその `#!`・`.lanes/check.sh`）は、1 つの関数で、待たずに開いて
+  （`O_NONBLOCK`）、開いた後の記述子で普通のファイルかを確かめるようにした。普通のファイルでなければ中身を証明できないので記録しない
+  （`record=no reason=unresolvable（…読めないファイル: <パス>）`。問い合わせは `reuse=no reason=unresolvable`）。普通のファイルの指紋は変わらない。
+  / Fingerprinting in `chk-run.sh` (and `--query`) could block until a writer appeared when a file was swapped for a FIFO (named pipe) right after
+  being checked as a regular file, or when the check command named an executable FIFO on `PATH` (Issue #7). Every place that reads file contents for
+  the fingerprint (inputs, tracked files, link targets, build outputs, the check command's executables and their `#!` line, `.lanes/check.sh`) now
+  goes through one helper that opens without blocking (`O_NONBLOCK`) and checks the type on the opened descriptor. Anything that is not a regular file
+  is not recorded (`record=no reason=unresolvable（…読めないファイル: <path>）`; `--query` answers `reuse=no reason=unresolvable`). Fingerprints of
+  regular files are unchanged.
+- テスト: `lanes/tests/test-chk-regressions.sh` の「開始時刻の一時取得失敗を取り直して停止する」が、模擬の確認コマンドが取り直しより先に終わると
+  （監督役も先に終わり、`chk-run.sh` は正しく取り直しを打ち切る）たまに赤になっていた（Issue #30）。模擬の確認コマンドを、取り直しが本物の `ps` に
+  届くまで待たせ（待つ側だけに上限 20 秒）、赤のときは 3 つの条件（終了コード・停止の文言・失敗の残り回数）のどれが外れたかを出すようにした。
+  `lanes/tests/test-common-process.sh` は、ほかの処理がプロセスを次々に作る負荷の下で、監督役の回収（TERM を無視する孫の停止を含む）に 15〜25 秒
+  かかり、テストの待ち（20 秒）が先に切れて赤になっていたので、回収を待つ上限を 90 秒にし、終了コードが期待と違うときは実際の値と `.done` の
+  note を出すようにした。どちらも確かめている中身（期待値）は変えていない。
+  / Tests: the "retry the start time after transient lookup failures, then stop" item in `lanes/tests/test-chk-regressions.sh` occasionally failed
+  when the mock check command finished before the retries (the supervisor ended first and `chk-run.sh` correctly stopped retrying) (Issue #30). The
+  mock now waits until the retry reaches the real `ps` (only the waiting side has a 20-second limit), and a failure names which of the three
+  conditions (exit code, stop message, remaining failures) broke. In `lanes/tests/test-common-process.sh`, under load from processes being created
+  rapidly, the supervisor took 15–25 seconds to reap (including a grandchild that ignores TERM) and the test's 20-second wait expired first; the reap
+  wait is now 90 seconds, and an unexpected exit code is reported with the actual value and the `.done` note. Expected values are unchanged.
+
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 
 ### 直したこと / Fixed

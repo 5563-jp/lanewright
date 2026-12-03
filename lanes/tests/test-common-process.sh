@@ -32,6 +32,19 @@ def alive(pid):
     p = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
     return p.returncode == 0 and p.stdout.strip() and not p.stdout.strip().startswith("Z")
 
+# 孫の回収を待つ場面の待ちの上限（秒）。TERM を無視する孫は、監督役が TERM の猶予（5 秒）の後に KILL して回収する。
+# ほかの処理がプロセスを次々に作る負荷の下では、監督役の見回り 1 回が重くなり、回収に 15〜25 秒かかることがある（Issue #30 の追記）。
+# 本体が正しく回収し終えるのを待つ（20 秒で切って、正しく終わる回まで赤にしない）。本当に止まったときは、この上限で赤になる
+REAP_WAIT = 90
+
+def done_note(label):
+    # 終了コードが期待と違うときに、.done の EXIT と note を項目名に付けて出す（次に赤になったとき原因が分かるように）
+    try:
+        lines = (repo / ("logs/" + label + ".done")).read_text().splitlines()
+    except OSError:
+        return ".done なし"
+    return " / ".join(l for l in lines if l.startswith(("EXIT:", "note=")))
+
 with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
     root = pathlib.Path(tmp)
     repo = root / "repo"
@@ -134,9 +147,10 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
                                        env=env, capture_output=True, text=True, timeout=5)
                 check(state.returncode == 10 and state.stdout.startswith("RUNNING"), label + " 稼働状態を確認")
                 p.send_signal(signum)
-            out, err = p.communicate(timeout=20)
+            out, err = p.communicate(timeout=REAP_WAIT)
             expected = 0 if signum is None else 128 + int(signum)
-            check(p.returncode == expected, label + " 終了コードを維持")
+            check(p.returncode == expected, label + " 終了コードを維持" +
+                  ("" if p.returncode == expected else f"（期待 {expected}・実際 {p.returncode}・{done_note(label)}）"))
             check(not alive(grand_pid), label + " TERM を無視する孫も回収")
             check("EXIT:" + str(expected) in (repo / ("logs/" + label + ".done")).read_text(),
                   label + " 回収後に終了記録を作る")
@@ -174,8 +188,10 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
             grand_pid = int(marker.read_text())
             if scenario == "known":
                 p.terminate()
-            p.communicate(timeout=20)
-            check(p.returncode == (143 if scenario == "known" else 0), scenario + " 独立孫回収の終了コード")
+            p.communicate(timeout=REAP_WAIT)
+            expected = 143 if scenario == "known" else 0
+            check(p.returncode == expected, scenario + " 独立孫回収の終了コード" +
+                  ("" if p.returncode == expected else f"（期待 {expected}・実際 {p.returncode}・{done_note(scenario)}）"))
             check(not alive(grand_pid), scenario + " 親消滅後の独立孫も回収")
             check(other.poll() is None, scenario + " 別レーン相当の処理を巻き込まない")
             other.terminate()
@@ -209,7 +225,7 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
             time.sleep(0.7)
             check(p.poll() is None and alive(int(marker.read_text())), 'ps 復旧後も健全な実子を止めない')
             os.kill(int(marker.read_text()), signal.SIGTERM)
-            p.communicate(timeout=20)
+            p.communicate(timeout=REAP_WAIT)
             check(p.returncode == 143 and not alive(int(marker.read_text())), 'ps 復旧後は実子の終了コードをそのまま記録')
         finally:
             fault.unlink(missing_ok=True)
@@ -239,7 +255,7 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
                   'lanes_mark_done "$rc" "VERDICT: NONE"; exit "$rc"')
         try:
             check(wait_for(marker.exists), '個別 ps 障害用の独立孫を起動')
-            p.communicate(timeout=20)
+            p.communicate(timeout=REAP_WAIT)
             check(fault.exists(), '独立孫への個別 ps 障害を再現')
             # 障害が監督ループ中なら再試行で 0、停止処理中なら回収を確認したうえで 3（失敗を記録）になる。
             check(p.returncode in (0, 3) and not alive(int(marker.read_text())), '所属未確認の孫を再確認して回収')
