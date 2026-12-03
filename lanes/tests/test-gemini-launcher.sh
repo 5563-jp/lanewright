@@ -30,21 +30,19 @@ chmod +x "$T/bin/uname"
 cat > "$T/bin/date" <<'SH'
 #!/bin/zsh -f
 set -euo pipefail
-if [[ "${GEM_TEST_CASE:-}" == active_test && $# -eq 1 && "$1" == '+%s' && -n "${GEM_TEST_IDLE_BASE:-}" ]]; then
+if [[ "${GEM_TEST_CASE:-}" == active_test && $# -eq 1 && "$1" == '+%s' && "${GEM_TEST_IDLE_EPOCH:-}" == <-> ]]; then
+  base="$GEM_TEST_IDLE_EPOCH"
   if [[ -f "${GEM_TEST_LOG:-}" ]] && grep -q 'agy が idle' "$GEM_TEST_LOG" 2>/dev/null; then
-    base="$(< "$GEM_TEST_IDLE_BASE")"
-    if [[ ! -e "$GEM_TEST_IDLE_PROBED" ]]; then
-      : > "$GEM_TEST_IDLE_PROBED"
+    if [[ ! -e "$GEM_TEST_IDLE_STEP" ]]; then
+      : > "$GEM_TEST_IDLE_STEP"
       print -r -- $(( base + 10 ))
     else
       : > "$GEM_TEST_IDLE_RELEASE"
       print -r -- $(( base + 1 ))
     fi
-    exit 0
+  else
+    print -r -- "$base"
   fi
-  ts="$(/bin/date +%s)"
-  print -r -- "$ts" > "$GEM_TEST_IDLE_BASE"
-  print -r -- "$ts"
   exit 0
 fi
 exec /bin/date "$@"
@@ -111,19 +109,20 @@ if case == 'empty':
     sys.exit(0)
 event({'event':'init'})
 if case == 'active_test':
+    t = int(os.environ['GEM_TEST_IDLE_EPOCH'])
     child = subprocess.Popen(
         [sys.executable, '-I', '-c',
          'import os, sys, time\nsys.stdout.buffer.write(b"1"); sys.stdout.buffer.flush()\n'
-         'dl = time.monotonic() + 30\n'
+         'dl = time.monotonic() + 60\n'
          'while not os.path.exists(os.environ["GEM_TEST_IDLE_RELEASE"]):\n'
          '    if time.monotonic() >= dl: sys.exit(2)\n'
          '    time.sleep(0.05)\n'],
         stdout=subprocess.PIPE)
     assert child.stdout.read(1) == b'1'
     child.stdout.close()
-    t = int(time.time()) - 5
     os.utime(1, (t, t))
     print('root agent idle', file=sys.stderr, flush=True)
+    os.utime(2, (t, t))
     assert child.wait() == 0
     Path(os.environ['GEM_TEST_CHILD']).write_text('completed')
 elif case in ('change', 'verify_fail', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout', 'denied_with_change', 'denied_change_empty'):
@@ -206,6 +205,7 @@ elif case == 'retry':
 if case in ('noout', 'noout_links'):
     time.sleep(15); sys.exit(0)
 result('ERROR' if case in ('idle_nochange', 'idle_change', 'idle_stale', 'error_change', 'log_link_idle') else 'SUCCESS')
+if case == 'active_test': os.utime(1, (t, t))
 if case in ('idle_nochange', 'idle_change', 'idle_stale', 'log_link_idle'):
     print('root agent idle', file=sys.stderr, flush=True); time.sleep(8)
 if case in ('bad_json','bad_json_change'): print('{broken',flush=True)
@@ -258,7 +258,7 @@ setup() {
   print -r -- '追跡ログ' > "$repo/logs/tracked.txt"
   export GEM_TEST_OUTSIDE="$T/$1-outside.txt" GEM_TEST_STARTED="$T/$1-started" GEM_TEST_CHILD="$T/$1-child"
   export GEM_TEST_MSG="$T/$1-message" GEM_TEST_PUSH="$T/$1-push" GEM_TEST_LOG="$repo/logs/test.log"
-  export GEM_TEST_IDLE_BASE="$T/$1-idle-base" GEM_TEST_IDLE_PROBED="$T/$1-idle-probed" GEM_TEST_IDLE_RELEASE="$T/$1-idle-release"
+  export GEM_TEST_IDLE_EPOCH=4102444800 GEM_TEST_IDLE_STEP="$T/$1-idle-step" GEM_TEST_IDLE_RELEASE="$T/$1-idle-release"
   print -r -- '外側の内容' > "$GEM_TEST_OUTSIDE"
   print -r -- 'fix: リンク先の古い文面' > "$GEM_TEST_MSG"
   ln -s "$GEM_TEST_OUTSIDE" "$repo/alias.txt"
@@ -412,9 +412,10 @@ setup nonzero_success; run 3; committed
 setup message_symlink; run 5; unchanged
 setup retry; run 5; unchanged
 [[ -f "$repo/logs/test.try1.json" && ! -e "$scratch/COMMIT_MSG.txt" ]] || fail '再試行の古いメッセージを再利用'
-# 子が生きたまま idle 猶予（10 秒）を超える判定を時計操作で 1 回通し、その後時計を戻して子を完了させる
+# 時計と両ログの更新時刻を同じ固定基準にそろえ、子が生きたまま idle 猶予（10 秒）超過の停止判定を 1 回通してから解放する
 setup active_test; GEMINI_IDLE_GRACE=10 run 0; unchanged
-[[ -e "$GEM_TEST_CHILD" && -e "$GEM_TEST_IDLE_PROBED" && -e "$GEM_TEST_IDLE_RELEASE" ]] || fail '実行中のテストを idle で停止、または猶予超過の判定を通っていない'
+[[ -f "$GEM_TEST_CHILD" ]] && grep -q 'agy が idle' "$GEM_TEST_LOG" && ! grep -q 'idle のまま' "$GEM_TEST_LOG" \
+  || fail '実行中のテストを idle で停止、または idle 監視を通っていない'
 # 依存の自動用意: worktree の直下・apps/*/・packages/*/ のロックファイルを見て、node_modules/.bin が無い所だけ入れる
 deps_setup() {
   setup "$1"
