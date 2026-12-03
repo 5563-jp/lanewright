@@ -995,7 +995,7 @@ class Family:
         seen, found = set(), set()
         for line in p.stdout.splitlines():
             fields = line.split(None, 6)
-            if len(fields) < 6 or not fields[0].isdigit() or fresh.get(int(fields[0])) != " ".join(fields[1:6]):
+            if len(fields) < 6 or not fields[0].isdecimal() or fresh.get(int(fields[0])) != " ".join(fields[1:6]):
                 continue
             seen.add(int(fields[0]))
             if len(fields) == 7 and mark.search(fields[6]):
