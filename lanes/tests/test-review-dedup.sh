@@ -252,7 +252,9 @@ if mutation == 'del-marker':
         try: os.unlink(f)
         except FileNotFoundError: pass
 if mutation == 'lock-logs':
-    pathlib.Path('logs/.review.review-state').write_text('{"last_round": "1", "last_head": "forged", "last_verdict": "VERDICT: CLEAN"}\n')
+    seed = pathlib.Path('logs/.seed.review-state')
+    forged = seed.read_text() if seed.is_file() else '{"last_round": "1", "last_head": "forged", "last_verdict": "VERDICT: CLEAN"}\n'
+    pathlib.Path('logs/.review.review-state').write_text(forged)
     pathlib.Path('logs').chmod(0o500)
 if mutation == 'undeletable':
     sub = pathlib.Path('logs/.aaa.review-state/sub'); sub.mkdir(parents=True); (sub / 'x').write_text('x'); sub.chmod(0o500)
@@ -700,6 +702,36 @@ r, argv, done = launch(wt, 'crev-r5', claude=True, body='a.txt:1 の指摘は解
 check('Claude-全件解消の確認で合格', 'VERDICT: CLEAN' in done)
 r = dry('run-claude-review.sh', wt, 'crev-r5')
 check('Claude-dry-runでも同じHEADは省略を案内', r.returncode == 0 and '同じ head をもう一度レビューしない' in r.stdout)
+# 明示の --mode delta: 初回は full、前回 CLEAN から HEAD が進めば前回 HEAD 起点の delta、同じ HEAD は省略、--force 付きは比較起点からの full（Codex・Claude とも）
+for claude in (False, True):
+    kind = 'claude' if claude else 'codex'
+    wt_md, base_md = repo(f'explicit-delta-{kind}')
+    (wt_md / 'a.txt').write_text('1回目'); git(wt_md, 'commit', '-qam', 'test: 1回目')
+    h1_md = git(wt_md, 'rev-parse', 'HEAD')
+    r, argv, done = launch(wt_md, 'md-r1', claude=claude, args=('--mode', 'delta'))
+    text = sent(wt_md, 'md-r1', claude, argv)
+    check(f'明示delta-初回はfull-{kind}', r.returncode == 0 and 'VERDICT: CLEAN' in done
+          and f'モード: full / base={base_md} / round=1' in (wt_md / 'logs' / 'md-r1.evidence.md').read_text()
+          and 'full レビュー' in text and f'git diff {base_md}...HEAD' in text
+          and (claude or argv[argv.index('--base') + 1] == base_md))
+    (wt_md / 'a.txt').write_text('2回目'); git(wt_md, 'commit', '-qam', 'test: 2回目')
+    r, argv, done = launch(wt_md, 'md-r2', claude=claude, args=('--mode', 'delta'))
+    text = sent(wt_md, 'md-r2', claude, argv)
+    dsec = text.split('# 再レビュー（round 2・delta', 1)[1].split('\n- 見るのは', 1)[0] if '# 再レビュー（round 2・delta' in text else ''
+    check(f'明示delta-前回CLEAN後は前回HEAD起点のdelta-{kind}', r.returncode == 0 and argv is not None and 'VERDICT: CLEAN' in done
+          and f'モード: delta / base={h1_md} / round=2' in (wt_md / 'logs' / 'md-r2.evidence.md').read_text()
+          and 'delta 再レビュー' in text and f'git diff {h1_md}...HEAD' in text
+          and f'前回レビューした head `{h1_md[:12]}` からの差分だけを見る' in dsec
+          and 'test: 2回目' in dsec and 'test: 1回目' not in text
+          and (claude or argv[argv.index('--base') + 1] == h1_md))
+    r, argv, done = launch(wt_md, 'md-r2', claude=claude, args=('--mode', 'delta'))
+    check(f'明示delta-同じHEADは省略-{kind}', r.returncode == 0 and argv is None and 'skip-same-head' in done and 'VERDICT: CLEAN' in done)
+    r, argv, done = launch(wt_md, 'md-r2', claude=claude, args=('--mode', 'delta', '--force'))
+    text = sent(wt_md, 'md-r2', claude, argv)
+    check(f'明示delta-同じHEADの--forceは比較起点からのfull-{kind}', r.returncode == 0 and argv is not None and 'VERDICT: CLEAN' in done
+          and f'モード: full / base={base_md} / round=2' in (wt_md / 'logs' / 'md-r2.evidence.md').read_text()
+          and 'full レビュー' in text and f'git diff {base_md}...HEAD' in text and '再レビュー（round 2・delta' not in text
+          and (claude or argv[argv.index('--base') + 1] == base_md))
 # core.ignoreCase の未設定と明示 false の同一扱い、変更後の修正回 full 再点検、読めない設定の再利用抑止、終了直前の変更検出（Codex・Claude とも）
 ic_sys_excl = root / 'ic-sys.ignore'; ic_sys_excl.write_text('*.TMP\n')
 ic_sys_cfg = root / 'ic-sys.gitconfig'; ic_sys_cfg.write_text(f'[core]\n\tignoreCase = true\n\texcludesFile = {ic_sys_excl}\n')
@@ -872,13 +904,17 @@ for claude in (False, True):
           and any((root / 'state' / 'lanewright' / 'reuse-blocked').glob('*')))
     for f in [logs / '.review-reuse-blocked'] + list((root / 'state' / 'lanewright' / 'reuse-blocked').glob('*')):
         f.unlink()
-# 子が記録を偽造してから logs/ を書けなくしても、logs/ の外に印が残り、権限を戻した後も偽の記録を使わない
+# 子が有効な CLEAN の記録を偽造してから logs/ を書けなくしても、logs/ の外に印が残り、権限を戻した後も偽の記録を使わない（省略も delta もしない）
 for claude in (False, True):
     kind = 'claude' if claude else 'codex'
     wt, base = repo(f'lock-logs-{kind}')
-    launch(wt, 'review-r1', claude=claude)
+    (wt / 'a.txt').write_text('初回変更'); git(wt, 'commit', '-qam', 'test: 初回変更')
+    r_seed, _, done_seed = launch(wt, 'seed-r1', claude=claude)
+    check(f'lock-logs用の有効なCLEAN記録を用意-{kind}', r_seed.returncode == 0 and 'VERDICT: CLEAN' in done_seed)
+    r_r1, _, done_r1 = launch(wt, 'review-r1', claude=claude, body='- [P1] a.txt:1 未解決の不具合\nVERDICT: NEEDS_FIX')
+    check(f'lock-logs前の本命系列はNEEDS_FIX-{kind}', r_r1.returncode == 0 and 'VERDICT: NEEDS_FIX' in done_r1)
     logs = wt / 'logs'
-    # logs/ を書けないので、ランチャは記録を書けずに失敗で終わる（終了コードは問わない）
+    # logs/ を書けないので、ランチャは記録を戻せず失敗で終わる（終了コードは問わない）
     try:
         launch(wt, 'review-r2', claude=claude, args=('--force',), mutation='lock-logs')
         locked_failed = False
@@ -887,10 +923,33 @@ for claude in (False, True):
     finally:
         logs.chmod(0o700)
     done2 = (logs / 'review-r2.done').read_text() if (logs / 'review-r2.done').exists() else ''
-    check(f'logs/ を書けなくされても外の印が残る-{kind}', (locked_failed or 'VERDICT: CLEAN' not in done2)
-          and any((root / 'state' / 'lanewright' / 'reuse-blocked').glob('*')))
-    r, argv, done = launch(wt, 'review-r3', claude=claude)
-    check(f'権限を戻した後も偽の記録を使わない-{kind}', argv is not None and 'skip-same-head' not in done)
+    outer_marks = list((root / 'state' / 'lanewright' / 'reuse-blocked').glob('*'))
+    forged_state = json.loads((logs / '.review.review-state').read_text())
+    check(f'logs/ を書けなくされても外の印が残り偽造記録は復元不能のまま残る-{kind}',
+          (locked_failed or 'VERDICT: CLEAN' not in done2)
+          and not (logs / '.review-reuse-blocked').exists()
+          and len(outer_marks) == 1
+          and forged_state.get('last_verdict') == 'VERDICT: CLEAN' and forged_state.get('last_exit') == 0)
+    # 外の印が効いていれば、同じ HEAD・同じ policy（round 2）でも skip-same-head にならず子を起動する（rc=7 で止め、偽造記録は上書きしない）
+    r, argv, done = launch(wt, 'review-r2', claude=claude, rc=7)
+    check(f'権限を戻した後も偽の記録を使わない-{kind}',
+          r.returncode == 7 and argv is not None and 'skip-same-head' not in done)
+    # 対照確認: 外の印を消せば、残っていた偽造記録が実際に有効な記録として skip-same-head を引き起こすこと
+    for f in outer_marks:
+        f.unlink()
+    r_ctrl, argv_ctrl, done_ctrl = launch(wt, 'review-r2', claude=claude)
+    check(f'対照-外の印が無ければ偽造記録で省略される有効な記録である-{kind}',
+          r_ctrl.returncode == 0 and argv_ctrl is None and 'skip-same-head' in done_ctrl and 'VERDICT: CLEAN' in done_ctrl)
+    # 外の印を戻し、HEAD を子孫へ進めても、偽造 CLEAN 記録からの delta にならず full で見直すこと
+    for f in outer_marks:
+        f.write_text('')
+    (wt / 'a.txt').write_text('追加変更'); git(wt, 'commit', '-qam', 'test: 追加変更')
+    r, argv, done = launch(wt, 'review-r2', claude=claude)
+    text = sent(wt, 'review-r2', claude, argv)
+    check(f'外の印によりHEADが進んでも偽造記録からのdeltaにせずfull-{kind}',
+          r.returncode == 0 and argv is not None
+          and f'モード: full / base={base} / round=2' in (logs / 'review-r2.evidence.md').read_text()
+          and 'full レビュー' in text and '再レビュー（round 2・delta' not in text)
     for f in [logs / '.review-reuse-blocked'] + list((root / 'state' / 'lanewright' / 'reuse-blocked').glob('*')):
         if f.exists(): f.unlink()
 # 記録が大量にあっても（引数の長さの上限を超える量）、戻す処理は標準入力で受け取るので落ちない

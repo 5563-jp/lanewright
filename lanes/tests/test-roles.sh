@@ -477,6 +477,77 @@ XDG_STATE_HOME="$split" LANES_REVIEW_GEMINI_PCT=50 rentry 0 "claude codex gemini
 gem_dry && [[ "$OUT" != *"前に割り当てた役を引き継ぐ"* ]] || fail "作り直した作業ツリーに、前の作業ツリーの割り当て（codex）を持ち越した"
 rm -rf -- "$wtr/logs"; mv "$T/logs-route.save" "$wtr/logs"
 pass "同じパスに作り直した作業ツリーには、前の割り当てを持ち越さず、割合の数え方どおりに決める"
+# 3 つのレビューランチャ（Codex・Claude・Gemini）で、明示の --mode delta と同じ HEAD の扱いが揃っていること:
+#   r1（--mode delta）は初回なので比較起点からの full → HEAD を進めた r2（--mode delta）は r1 の HEAD からの delta →
+#   同じ HEAD の r2（--mode delta）は skip-same-head → 同じ HEAD の r2（--mode delta --force）は比較起点からの full
+for rev_kind rev_script in codex run-codex-review.sh claude run-claude-review.sh gemini run-gemini-review.sh; do
+  wtd="$T/wt-delta-$rev_kind"
+  git -C "$base" worktree add -q -b "feat/delta-$rev_kind" "$wtd"
+  git -C "$wtd" config user.name "Test User"
+  git -C "$wtd" config user.email you@example.com
+  git -C "$wtd" config commit.gpgSign false
+  d_base="$(git -C "$wtd" rev-parse HEAD)"
+  git -C "$wtd" update-ref refs/remotes/origin/develop "$d_base"
+  print -r -- '1' > "$wtd/d.txt"; git -C "$wtd" add d.txt; git -C "$wtd" commit -qm 'feat: 1 回目の変更'
+  d_h1="$(git -C "$wtd" rev-parse HEAD)"
+  d_run() {
+    local want="$1" lbl="$2" rc=0; shift 2
+    : > "$STUB_LOG"
+    LANES_TOOLS="claude codex gemini" zsh -f "$LANES_DIR/$rev_script" "$wtd" "$T/prompt.md" "$lbl" "$@" > "$T/d-$rev_kind.out" 2>&1 || rc=$?
+    (( rc == want )) || { cat "$T/d-$rev_kind.out" >&2; fail "[$rev_kind] $rev_script $lbl $* expected=$want got=$rc"; }
+  }
+  d_run 0 md-r1 --mode delta
+  grep -q "^- モード: full / base=$d_base / round=1$" "$wtd/logs/md-r1.evidence.md" \
+    || { cat "$wtd/logs/md-r1.evidence.md" >&2; fail "[$rev_kind] 初回の明示 --mode delta が比較起点からの full にならない"; }
+  print -r -- '2' > "$wtd/d.txt"; git -C "$wtd" add d.txt; git -C "$wtd" commit -qm 'feat: 2 回目の変更'
+  d_run 0 md-r2 --mode delta
+  grep -q "^- モード: delta / base=$d_h1 / round=2$" "$wtd/logs/md-r2.evidence.md" \
+    || { cat "$wtd/logs/md-r2.evidence.md" >&2; fail "[$rev_kind] 2 回目の明示 --mode delta が前回の HEAD からの delta にならない"; }
+  grep -q "git diff $d_h1...HEAD" "$wtd/logs/md-r2.prompt.md" \
+    || { cat "$wtd/logs/md-r2.prompt.md" >&2; fail "[$rev_kind] 明示 --mode delta の指示書が前回の HEAD 起点になっていない"; }
+  if [[ "$rev_kind" == codex ]]; then
+    python3 -I - "$STUB_LOG" "$d_h1" <<'PY' || fail "[codex] 明示 --mode delta で CLI の --base と developer_instructions が前回の HEAD 起点（1 回目非含有）にならない"
+import json, sys
+calls = [json.loads(l)["args"] for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+run = [a for a in calls if "review" in a][-1]
+dev = json.loads(next(a.split("=", 1)[1] for a in run if a.startswith("developer_instructions=")))
+h1 = sys.argv[2]
+dsec = dev.split("# 再レビュー（round 2・delta", 1)[1].split("\n- 見るのは", 1)[0] if "# 再レビュー（round 2・delta" in dev else ""
+assert (run[run.index("--base") + 1] == h1
+        and f"前回レビューした head `{h1[:12]}` からの差分だけを見る" in dsec
+        and "feat: 2 回目の変更" in dsec
+        and "feat: 1 回目の変更" not in dev), run
+PY
+  else
+    python3 -I - "$wtd/logs/md-r2.prompt.md" "$d_h1" <<'PY' || fail "[$rev_kind] 明示 --mode delta の指示書の delta 追記が前回の HEAD 起点（1 回目非含有）になっていない"
+import pathlib, sys
+text, h1 = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"), sys.argv[2]
+dsec = text.split("# 再レビュー（round 2・delta", 1)[1].split("\n- 見るのは", 1)[0] if "# 再レビュー（round 2・delta" in text else ""
+assert (f"前回レビューした head `{h1[:12]}` からの差分だけを見る" in dsec
+        and "feat: 2 回目の変更" in dsec
+        and "feat: 1 回目の変更" not in text)
+PY
+  fi
+  d_run 0 md-r2 --mode delta
+  grep -q 'skip-same-head' "$wtd/logs/md-r2.done" && [[ ! -s "$STUB_LOG" ]] \
+    || fail "[$rev_kind] 明示 --mode delta で同じ HEAD を省略（skip-same-head）しない"
+  d_run 0 md-r2 --mode delta --force
+  grep -q "^- モード: full / base=$d_base / round=2$" "$wtd/logs/md-r2.evidence.md" \
+    || { cat "$wtd/logs/md-r2.evidence.md" >&2; fail "[$rev_kind] 同じ HEAD の --mode delta --force が比較起点からの full にならない"; }
+  grep -q 'full レビュー' "$wtd/logs/md-r2.prompt.md" && grep -q "git diff $d_base...HEAD" "$wtd/logs/md-r2.prompt.md" \
+    || fail "[$rev_kind] 同じ HEAD の --mode delta --force の指示書が比較起点からの full にならない"
+  if [[ "$rev_kind" == codex ]]; then
+    python3 -I - "$STUB_LOG" "$d_base" <<'PY' || fail "[codex] 同じ HEAD の --mode delta --force で CLI の --base が比較起点にならない"
+import json, sys
+calls = [json.loads(l)["args"] for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+run = [a for a in calls if "review" in a][-1]
+dev = json.loads(next(a.split("=", 1)[1] for a in run if a.startswith("developer_instructions=")))
+assert run[run.index("--base") + 1] == sys.argv[2] and "# 再レビュー（round 2・delta" not in dev, run
+PY
+  fi
+  unfunction d_run
+  pass "[$rev_kind] 明示 --mode delta は r1 full → r2 で前回 HEAD 起点の delta → 同一 HEAD は省略 → --force は比較起点からの full"
+done
 unset STUB_AGY_RESPONSE GEMINI_POLL_SEC
 # lanes-roles.sh --print の補足と、割合の値の確かめ
 out="$(LANES_TOOLS="claude codex gemini" LANES_REVIEW_GEMINI_PCT=50 roles --print)"
