@@ -210,6 +210,70 @@ FAKE_BASE_A="" run_after --label ff-reflog || fail 'fast-forward（PR 基点な�
 check_ff_files '更新記録'
 ok 'fast-forward は PR 基点が無くても手元の更新記録から取り込み全体を出す'
 
+# squash / rebase マージ（作業枝の先頭が統合先の祖先にならない）。--merged-commit で渡したときだけ、cleanup-after-merge.sh と同じ判定で
+# 確かめて QA と後片付けまで進む。渡さなければ今までどおり exit 5（QA の作業場所も作らない）
+new_evidence_case() {   # <名前> <squash|rebase> → repo / wt / FAKE_HEAD_A / FAKE_MERGE_A（2 commit の feature-a を統合先へ取り込む）
+  case_root="$T/$1"; repo="$case_root/repo"; wt="$case_root/feature"
+  init_repo "$repo"
+  git -C "$repo" rm -q logs/tracked.txt; print 'logs/' > "$repo/.gitignore"
+  git -C "$repo" add .gitignore; git -C "$repo" commit -qm 'test: ログ除外'
+  git init -q --bare "$case_root/origin.git"; git -C "$repo" remote add origin "$case_root/origin.git"
+  git -C "$repo" checkout -qb feature-a
+  print 1 > "$repo/ev-1.txt"; git -C "$repo" add ev-1.txt; git -C "$repo" commit -qm 'test: EV 1'
+  print 2 > "$repo/ev-2.txt"; git -C "$repo" add ev-2.txt; git -C "$repo" commit -qm 'test: EV 2'
+  export FAKE_HEAD_A="$(git -C "$repo" rev-parse HEAD)" FAKE_BASE_A="" FAKE_MERGE_B="$(printf '0%.0s' {1..40})"
+  git -C "$repo" checkout -q develop
+  print other > "$repo/other.txt"; git -C "$repo" add other.txt; git -C "$repo" commit -qm 'test: 統合先の先行'
+  if [[ "$2" == squash ]]; then
+    git -C "$repo" merge -q --squash feature-a; git -C "$repo" commit -qm 'test: feature-a の squash 取り込み'
+  else
+    git -C "$repo" cherry-pick "$FAKE_HEAD_A~1" "$FAKE_HEAD_A" > /dev/null
+  fi
+  export FAKE_MERGE_A="$(git -C "$repo" rev-parse HEAD)"
+  git -C "$repo" push -q origin develop feature-a
+  git -C "$repo" worktree add -q "$wt" feature-a
+  cd "$T"
+}
+new_evidence_case ev_rebase rebase
+rm -f "$TEST_RECEIPT"
+rc=0; run_after --label ev-none || rc=$?
+[[ "$rc" == 5 && -d "$wt" && ! -e "$LANES_SCRATCH_ROOT/repo/ev-none-checkout" && ! -f "$TEST_RECEIPT" ]] || fail "--merged-commit 無しの rebase マージで進んだ（rc=$rc）"
+grep -q -- '--merged-commit <40桁SHA> で渡す' "$T/out" || fail '未マージのときに --merged-commit の案内を出さない'
+ok '--merged-commit 無しの rebase マージは今までどおり exit 5 で、QA も後片付けもしない'
+rc=0; run_after --label ev-mid --merged-commit "$(git -C "$repo" rev-parse develop~1)" || rc=$?
+[[ "$rc" == 5 && -d "$wt" && ! -e "$LANES_SCRATCH_ROOT/repo/ev-mid-checkout" && ! -f "$TEST_RECEIPT" ]] || fail "積み直し途中の commit で進んだ（rc=$rc）"
+rc=0; run_after --label ev-bad --merged-commit "${FAKE_MERGE_A[1,39]}" || rc=$?
+[[ "$rc" == 2 && -d "$wt" ]] || fail "40 桁でない --merged-commit で exit 2 にならない（rc=$rc）"
+ok '取り込みを確かめられない --merged-commit は exit 5、形の誤りは exit 2 で、どちらも何もしない'
+run_after --label ev-rebase --merged-commit "$FAKE_MERGE_A" || fail '--merged-commit 付きの rebase マージで QA へ進めない'
+[[ ! -d "$wt" ]] || fail 'rebase マージの feature を後片付けしない'
+! git -C "$repo" show-ref -q --verify refs/heads/feature-a || fail 'rebase マージの feature のローカル枝が残った'
+! git --git-dir="$case_root/origin.git" show-ref -q --verify refs/heads/feature-a || fail 'rebase マージの feature のリモート枝が残った'
+python3 - "$TEST_RECEIPT" "$FAKE_MERGE_A" <<'PY_EV' || fail 'rebase マージの QA の対象か変更ファイルが違う'
+import json,sys
+r=json.load(open(sys.argv[1])); assert r['head']==sys.argv[2], r['head']
+assert '#11' in r['prompt'], r['prompt']
+assert '`ev-1.txt`' in r['prompt'] and '`ev-2.txt`' in r['prompt'] and '`other.txt`' not in r['prompt'], r['prompt']
+PY_EV
+ok '--merged-commit 付きの rebase マージは同じ判定で確かめ、その commit で QA・feature の変更全体を一覧・後片付けにも渡す'
+
+new_evidence_case ev_squash squash
+rm -f "$TEST_RECEIPT"
+rc=0; run_after --skip-qa --merged-commit "$(git -C "$repo" rev-parse develop~1)" || rc=$?
+[[ "$rc" == 5 && -d "$wt" ]] || fail "--skip-qa で取り込みを確かめられない commit を通した（rc=$rc）"
+run_after --skip-qa --merged-commit "$FAKE_MERGE_A" || fail '--skip-qa で squash マージの feature を後片付けしない'
+[[ ! -d "$wt" && ! -f "$TEST_RECEIPT" ]] || fail '--skip-qa で QA を回した／feature を後片付けしない'
+ok '--skip-qa でも同じ判定で確かめ、squash マージの feature を後片付けだけする'
+# worktree が消えた後（--main-checkout / --feature-head）も、渡さなければ exit 5、渡せば同じ判定で確かめて QA へ進む
+rc=0; run_after --label ev-gone-none --main-checkout "$repo" --feature-head "$FAKE_HEAD_A" || rc=$?
+[[ "$rc" == 5 && ! -f "$TEST_RECEIPT" ]] || fail "削除済みの squash の feature を --merged-commit 無しで進めた（rc=$rc）"
+run_after --label ev-gone --main-checkout "$repo" --feature-head "$FAKE_HEAD_A" --merged-commit "$FAKE_MERGE_A" || fail '削除済みの squash の feature で QA へ進めない'
+python3 - "$TEST_RECEIPT" "$FAKE_MERGE_A" <<'PY_EV2' || fail '削除済みの squash の feature の QA の対象が違う'
+import json,sys
+assert json.load(open(sys.argv[1]))['head']==sys.argv[2]
+PY_EV2
+ok '削除済みの feature も --main-checkout / --feature-head と --merged-commit で同じ判定をかけて QA へ進む'
+
 new_merge_case retry
 sleep 600 & sleeper=$!
 started="$(LC_ALL=C TZ=UTC ps -o lstart= -p "$sleeper" | sed 's/^ *//; s/ *$//')"

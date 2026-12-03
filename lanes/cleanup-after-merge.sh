@@ -1,15 +1,18 @@
 #!/bin/zsh -f
 # マージ後の 3 ステップ後片付け + 残骸退避。使い方:
-#   cleanup-after-merge.sh <worktree> [--apply]
+#   cleanup-after-merge.sh <worktree> [--apply] [--merged-commit <40桁SHA>]
 # 既定は dry-run（何をするか表示だけ）。--apply で実行。
 # やること:
-#   1. HEAD が origin/<統合先>（設定キー LANES_BASE_BRANCH。既定 develop）に含まれている（＝マージ済み）ことを確認。未マージなら何もしない（squash / rebase マージは祖先にならないので「未マージ」扱い＝安全側）
+#   1. HEAD が origin/<統合先>（設定キー LANES_BASE_BRANCH。既定 develop）に含まれている（＝マージ済み）ことを確認。未マージなら何もしない。
+#      squash / rebase マージでは祖先にならないため既定は「未マージ」扱い（安全側）だが、--merged-commit <40桁SHA> でマージ結果の commit
+#      （rebase マージなら積み直された最後の commit）を渡したときは、その commit が origin/<統合先> の祖先であり、取り込み前の親に
+#      作業枝の先頭を取り込んだ木と一致する（git merge-tree --write-tree）ことを確かめて進む
 #   2. tracked の未 commit 変更（staged 含む）があれば patch を退避先に保存して停止。残骸パターン外の未追跡（git add 忘れ）があっても停止。勝手に捨てない
 #   3. 残骸（run-*.sh / prompts/ / logs/ / *.log / review 出力 等。ignore 済みも含む）を $LANES_ARCHIVE_ROOT/<repo>/<日付>-<枝>/ へ退避
-#      ignore 済みの生成物（確認コマンドのビルドが残した dist/ .cloudflare/ next-env.d.ts など。定義は _common.sh の LANES_GENERATED_DIRS /
-#      LANES_GENERATED_SUFFIXES / LANES_GENERATED_FILES で chk-run.sh と同じ）も、残骸と同じく退避して続ける。
+#      ignore 済みの生成物（確認コマンドのビルドが残した dist/ .cloudflare/ next-env.d.ts や、LANES_CONF の LANES_GENERATED_EXTRA_DIRS で
+#      足したパッケージ配下の出力など。定義は _common.sh で chk-run.sh と同じ）も、残骸と同じく退避して続ける。
 #      依存とキャッシュ（node_modules/ .next/ .vinext/ など）は退避せず worktree ごと消す
-#   4. worktree 削除 → ローカル枝削除 → リモート枝はリモート先端も origin/<統合先> 済みのときだけ削除
+#   4. worktree 削除 → ローカル枝削除 → リモート枝はリモート先端も origin/<統合先> 済み（--merged-commit 指定時は同じ条件）のときだけ削除
 #   5. main / master / 統合先は永久枝。ローカルもリモートも絶対に消さない
 #   .env* は退避しない。linked worktree の .env* は本体 checkout と同一でなければ停止（worktree 削除で消えるため）
 #   本体 checkout（.git ディレクトリを直接持つ方）を渡した場合は 3 の退避 + 残骸削除だけ行い、worktree / 枝は消さない
@@ -28,10 +31,27 @@ git check-ref-format --branch "$base" >/dev/null 2>&1 || lanes_die "LANES_BASE_B
 # 永久枝（ローカルもリモートも消さない）
 is_permanent() { [[ "$1" == main || "$1" == master || "$1" == "$base" ]]; }
 
-wt="${1:-}"; apply=0
-[[ -n "$wt" ]] || lanes_die "使い方: cleanup-after-merge.sh <worktree> [--apply]"
-[[ -z "${2:-}" || "${2:-}" == "--apply" ]] || lanes_die "第2引数は --apply のみ（渡されたのは: ${2}）"
-[[ "${2:-}" == "--apply" ]] && apply=1
+usage="使い方: cleanup-after-merge.sh <worktree> [--apply] [--merged-commit <40桁SHA>]"
+wt=""; apply=0; merged_commit=""
+while (( $# > 0 )); do
+  case "$1" in
+    --apply) apply=1; shift ;;
+    --merged-commit)
+      (( $# >= 2 )) && [[ -n "$2" ]] || lanes_die "--merged-commit に値が無い / $usage"
+      [[ -z "$merged_commit" ]] || lanes_die "--merged-commit が 2 回指定された"
+      lanes_merged_commit_arg "$2"; merged_commit="$REPLY"
+      shift 2
+      ;;
+    -*) lanes_die "不明なオプション: $1 / $usage" ;;
+    *)
+      [[ -z "$wt" ]] || lanes_die "worktree が 2 回指定された（余分な引数: $1）/ $usage"
+      wt="$1"; shift
+      ;;
+  esac
+done
+[[ -n "$wt" ]] || lanes_die "$usage"
+# 生成物の定義に設定ファイルの LANES_GENERATED_EXTRA_DIRS を足す。誤りなら何も触らずに止める（exit 2）
+lanes_generated_load || exit 2
 # worktree がもう無い（gh pr merge --delete-branch が worktree ごと消した等）: 枝・退避は何もせず、
 # 対応する scratch が残っていれば現世代の停止を証明できないため消さずに保全し、終了コード 8 で知らせる。
 # 無ければ Downloads の見張り（LANES_DOWNLOADS_SCAN=1 のとき）だけ行う。
@@ -258,7 +278,11 @@ if (( apply )); then
 else
   git -C "$main_repo" fetch -q origin "$base" 2>/dev/null || print -u2 -- "warn: origin/$base の fetch に失敗（ローカルの origin/$base で判定する）"
 fi
-merged=0; git -C "$main_repo" merge-base --is-ancestor "$head" "origin/$base" 2>/dev/null && merged=1
+[[ -z "$merged_commit" ]] || lanes_require_merged_commit "$main_repo" "$merged_commit"
+# <対象 commit> が origin/<統合先> に取り込まれているか。--merged-commit が無ければ祖先かどうかだけ（今までどおり）。
+# 有れば squash・rebase の取り込みも、その commit を証拠に確かめる（_common.sh の lanes_merged_into。after-develop-merge.sh と同じ判定）
+is_merged_into_base() { lanes_merged_into "$main_repo" "origin/$base" "$1" "$merged_commit"; }
+merged=0; is_merged_into_base "$head" && merged=1
 
 print -- "worktree : $wt"
 print -- "repo     : $repo_name（本体 $main_repo）"
@@ -267,7 +291,11 @@ print -- "archive  : $dest"
 
 # linked worktree で未マージなら、退避もせずここで終わり（_runs にコピーを積まない）
 if (( ! is_main && ! merged )); then
-  print -- "→ origin/$base に未マージ（squash / rebase マージなら祖先にならない）。worktree も枝も消さない。退避もしない"
+  if [[ -n "$merged_commit" ]]; then
+    print -- "→ --merged-commit ${merged_commit[1,12]} で origin/$base への取り込みを確認できない（統合先に無いか、取り込んだ木が一致しない）。worktree も枝も消さない。退避もしない"
+  else
+    print -- "→ origin/$base に未マージ（squash / rebase マージなら --merged-commit <40桁SHA> を渡す）。worktree も枝も消さない。退避もしない"
+  fi
   exit 5
 fi
 (( ! is_main )) && is_permanent "$branch" && lanes_die "永久枝（main / master / $base）の worktree は消さない（退避もしない）"
@@ -303,8 +331,22 @@ disposable_re='^(node_modules/|\.next/|\.vinext/|\.turbo/|\.cache/|coverage/|tes
 # 出力）なので、ほかのビルドの出力と同じく消す側に倒さない。next-env.d.ts（作業ツリー直下の 1 件）も退避する（1 件だけで小さく、
 # 退避しても退避先はほとんど増えない）。本体 checkout ではどれも触らない（退避も削除もしない）
 is_generated() {   # <作業ツリーからの相対パス>
-  local f="$1" d sfx
-  for d in "${LANES_GENERATED_DIRS[@]}"; do [[ "$f" == "$d"/* ]] && return 0; done
+  local f="$1" d sfx i
+  local -a f_parts d_parts
+  [[ "$f" == logs/* || "$f" == .git/* ]] && return 1
+  f_parts=("${(@s:/:)f}")
+  for d in "${LANES_GENERATED_DIRS[@]}"; do
+    if [[ "$d" != *"*"* ]]; then
+      [[ "$f" == "$d"/* ]] && return 0
+      continue
+    fi
+    d_parts=("${(@s:/:)d}")
+    (( ${#f_parts} > ${#d_parts} )) || continue
+    for (( i = 1; i <= ${#d_parts}; i++ )); do
+      [[ -n "${f_parts[$i]}" && ( "${d_parts[$i]}" == "*" || "${d_parts[$i]}" == "${f_parts[$i]}" ) ]] || continue 2
+    done
+    return 0
+  done
   for sfx in "${LANES_GENERATED_SUFFIXES[@]}"; do [[ "$f" == *"$sfx" ]] && return 0; done
   (( ${LANES_GENERATED_FILES[(Ie)$f]} )) && return 0
   return 1
@@ -423,7 +465,7 @@ elif [[ "$branch" != "detached" ]]; then
     print -- "→ リモート照会に失敗（exit $remote_rc、オフライン?）。リモート枝は触らない"
   elif [[ -n "$remote_sha" ]]; then
     git -C "$main_repo" fetch -q origin "refs/heads/$branch" 2>/dev/null || true
-    if git -C "$main_repo" merge-base --is-ancestor "$remote_sha" "origin/$base" 2>/dev/null; then
+    if is_merged_into_base "$remote_sha"; then
       say "確認済みのリモート先端 ${remote_sha[1,12]} と一致する場合だけ枝 $branch を削除"
       # 空の更新先 + expected old OID は削除専用の比較条件。新しい履歴を上書きしない。
       if (( apply )); then

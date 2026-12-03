@@ -5,7 +5,7 @@
 - 場所: 環境変数 `LANES_CONF` があればそこ。無ければ `${XDG_CONFIG_HOME:-$HOME/.config}/lanewright/lanes.conf`
   （普通は `~/.config/lanewright/lanes.conf`）。`install.sh` が `lanes.conf.example` をここへコピーします。
 - 形: zsh で読み込める `KEY="value"` の並び。設定ファイルは zsh のコードとしてそのまま読み込まれる（`source` される）ため、書いた行はすべて実行されます。他人が書き込める場所に置かないでください。また、`LANES_CONF` で他人のファイルや信頼できない場所を指さないでください。
-- 勝つ順番: **環境変数 > 設定ファイル > 既定値**。その場だけ変えたいときは、コマンドの前に `CLAUDE_EFFORT=low zsh run-impl.sh ...` のように付けます。
+- 勝つ順番: **環境変数 > 設定ファイル > 既定値**（例外は `LANES_GENERATED_EXTRA_DIRS`。設定ファイルからしか読まない）。その場だけ変えたいときは、コマンドの前に `CLAUDE_EFFORT=low zsh run-impl.sh ...` のように付けます。
   そのため設定ファイルでは、環境変数が空のときだけ値を入れる書き方にします:
   ```sh
   LANES_TOOLS="${LANES_TOOLS:-claude codex}"
@@ -143,13 +143,22 @@ grep -E '^(lane|model|effort)=' <worktree>/logs/*.pid   # ファイル名（labe
 | `LANES_CHECK_CMD` | 空 | `chk-run.sh`（取り込み前の最終確認）が回すコマンド。例 `pnpm lint && pnpm typecheck && pnpm build`。対象リポジトリに `.lanes/check.sh` があればそちらを優先。前に通った結果を再利用するのは、呼ぶ実行ファイルを確実に決められる単純な書き方のときだけ（`PATH` の付け替え・`cd`・パイプ・サブシェルなどがあれば毎回回す。`lanes/README.md` の chk-run の節） |
 | `LANES_SCREEN_QA_MAP` | 空 | 画面 QA の対応表。1 行 1 件で `origin の URL に含まれる文字列\|Preview の URL\|観点ファイルのパス`。画面 QA の準備（`prepare-screen-qa.sh`）がリポジトリから Preview の URL と観点を引くのに使う。空なら対応付けしない（URL は `--url` で渡す） |
 | `LANES_VERCEL_PROJECT` `LANES_VERCEL_SCOPE` | 空 | Vercel（ホスティングサービス）の自動再デプロイ機能を使うときのプロジェクト名とチーム名。空なら無効 |
+| `LANES_GENERATED_EXTRA_DIRS` | 空 | モノレポ（1 つのリポジトリに複数のパッケージがある構成）で、パッケージ配下のビルド出力や道具のキャッシュも生成物として扱うときに足すフォルダ。作業ツリー直下からの相対パスをスペースか改行で区切って並べる（例 `packages/*/dist apps/*/node_modules/.vite`）。`*` は空でない 1 段の名前だけに使える。`chk-run.sh`（確認の記録）と `cleanup-after-merge.sh`（マージ後の後片付け）に効き、対象は git が無視しているファイルだけ。空なら今までどおり作業ツリー直下の `dist/` などだけ。**このキーだけは設定ファイルからしか読まない**（下の注意） |
 
 例（`LANES_SCREEN_QA_MAP` は複数行の文字列）:
 
 ```sh
 LANES_CHECK_CMD="${LANES_CHECK_CMD:-pnpm lint && pnpm typecheck && pnpm test}"
 LANES_SCREEN_QA_MAP="${LANES_SCREEN_QA_MAP:-owner/my-app|https://preview.example.com|/Users/you/dev/my-app/qa/screens.md}"
+LANES_GENERATED_EXTRA_DIRS="packages/*/dist apps/*/dist packages/*/node_modules/.vite"
 ```
+
+`LANES_GENERATED_EXTRA_DIRS` の注意:
+
+- 生成物は確認の記録の照合から外れるので、レーンの中から広げられないよう、ほかのキーと違って**環境変数は勝ちません**。設定ファイルに書いた値だけを使い（`${LANES_GENERATED_EXTRA_DIRS:-…}` と書いても、環境変数の値は使わない）、子のプロセスにも渡しません。作業ツリーの中のファイルからも読みません。
+- 足した値は `chk-run.sh` の入力の指紋に入ります。設定を変えたら、前の記録は使い回さずに確認を回し直します。
+- 書けないもの: `**`、`pkg-*` のような部分一致（`?`・`[…]`・`\` も）、絶対パス、空の段・`.`・`..`、`*` だけの指定（`*`・`*/*`）、先頭が `.git` か `logs` のもの、配列の書き方。どれかがあると、`chk-run.sh`（`--query` も）と `cleanup-after-merge.sh` は何もせずに exit 2 で止まります。生成物の定義を使わないほかの入口（ランチャ・`lanes-status.sh` など）は止まりません。
+- 名前に空白を含むフォルダは指定できません。git が追跡しているファイル・git が無視していない未追跡のファイル・サブモジュールの中は、当てはまっても入力のままです。
 
 ## 監視・通知・その他
 

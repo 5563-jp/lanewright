@@ -67,7 +67,8 @@ while [ $# -gt 0 ]; do
 done
 # レビューの入口・ランチャだけが持つ制御の値は、確認コマンドに渡さない（渡すと結果を変えられるのに、指紋の比較から外しているため）。
 # 回すときも問い合わせ（--query）のときも同じに消すので、指紋の比較から外しても確認の結果とずれない
-unset LANES_ENTRY_PREFLIGHT LANES_REVIEW_REUSE_CHECKS LANES_REVIEW_REQUIRE_CHECKS
+unset LANES_ENTRY_PREFLIGHT LANES_REVIEW_REUSE_CHECKS LANES_REVIEW_REQUIRE_CHECKS \
+  LANES_GENERATED_DIRS LANES_GENERATED_SUFFIXES LANES_GENERATED_FILES LANES_GENERATED_EXTRA_DIRS
 # 呼び出し元（レビューのランチャの問い合わせ）が固定した python3（LANES_PY_FIXED）は、補助処理の Python を決めるときにだけ渡し、
 # 環境からは外す（確認コマンドに渡さず、環境の指紋にも入れない。親が chk-run.sh を回したときと同じ指紋になる）
 py_fixed=${LANES_PY_FIXED:-}
@@ -90,6 +91,17 @@ if [ -e "$wt/.git" ]; then
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 fi
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "git 作業ツリーではない: $wt" >&2; exit 2; }
+# 生成物の定義は _common.sh に 1 か所だけある（cleanup-after-merge.sh と同じものを使う）。渡し方も _common.sh の lanes_generated_def:
+# 1 行目 = 作業ツリー直下から見たフォルダ（* は 1 段の名前）、2 行目 = ファイルの語尾、3 行目 = 作業ツリー直下のファイル名そのもの。
+# 設定ファイルの LANES_GENERATED_EXTRA_DIRS の誤り（lanes_generated_def が 2）は、理由を出したまま exit 2（問い合わせも同じ）。
+# _common.sh 自体を読めないとき（3）は今までどおり（問い合わせは state-error）
+gen_rc=0
+generated_def=$(LANES_DIR="$lanes_dir" zsh -fc 'source "$LANES_DIR/_common.sh" 2>/dev/null || exit 3; lanes_generated_def') || gen_rc=$?
+[ "$gen_rc" != 2 ] || exit 2
+if [ "$gen_rc" != 0 ] || [ -z "$generated_def" ]; then
+  if [ "$query" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
+  echo "生成物の定義（_common.sh の LANES_GENERATED_DIRS）を読めない" >&2; exit 2
+fi
 # 補助処理（出力先の確かめ・状態の指紋・確認コマンドの監督役）に使う Python は、作業ツリーの外のものに固定する
 # （_common.sh の lanes_python_pin。作業ツリーの中の仮想環境の python3 を選んで、その起動時の処理を読まない。ランチャと同じ決め方）。
 # 呼び出し元が固定した python3 を渡したときは選び直さず、作業ツリーの外の実行ファイルであることだけ確かめる。
@@ -164,14 +176,6 @@ fi
 head=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "HEAD の取得に失敗" >&2; exit 1; }
 tree=$(git rev-parse --verify 'HEAD^{tree}' 2>/dev/null) || { echo "tree の取得に失敗" >&2; exit 1; }
 [ "$query" = 1 ] || echo "head=${head:0:7}"
-
-# 生成物の定義は _common.sh に 1 か所だけある（cleanup-after-merge.sh と同じものを使う）。渡し方も _common.sh の lanes_generated_def:
-# 1 行目 = 作業ツリー直下から見たフォルダ、2 行目 = ファイルの語尾、3 行目 = 作業ツリー直下のファイル名そのもの（どれもスペース区切り）
-generated_def=$(LANES_DIR="$lanes_dir" zsh -fc 'source "$LANES_DIR/_common.sh"; lanes_generated_def' 2>/dev/null) || generated_def=""
-if [ -z "$generated_def" ]; then
-  if [ "$query" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
-  echo "生成物の定義（_common.sh の LANES_GENERATED_DIRS）を読めない" >&2; exit 2
-fi
 
 # 未追跡ファイルを含む作業ツリー状態と、実行環境・導入済み依存の同一性フィンガープリントを計算する
 read_state() {
@@ -489,19 +493,31 @@ for bin_name in ("node", "npm", "npx", "pnpm", "yarn", "bun", "bash"):
     else:
         h.update(f"bin:{bin_name}:missing\0".encode("utf-8"))
 
-# 生成物の定義（_common.sh の lanes_generated_def の出力を呼び出し側が渡す）。どれも作業ツリー直下から見たもの:
-#   generated_dirs     … フォルダ（末尾に / を付けて前方一致。node_modules/.vite のように / を含むものも作業ツリー直下からのパス）
-#   generated_suffixes … ファイルの語尾（どの深さでも）
-#   generated_names    … 作業ツリー直下のファイル名そのもの（完全一致。下の階層の同じ名前は入力のまま）
+# 生成物の定義（_common.sh の lanes_generated_def の出力を呼び出し側が渡す）。設定ファイル（LANES_CONF）の追加分もここに含まれるので指紋へ入れる。
+# どれも作業ツリー直下から見たもの:
+#   generated_dir_parts … フォルダ（/ で段に分け、* は空でない 1 段だけに一致。** は _common.sh が受け付けない）
+#   generated_suffixes  … ファイルの語尾（どの深さでも）
+#   generated_names     … 作業ツリー直下のファイル名そのもの（完全一致。下の階層の同じ名前は入力のまま）
+h.update(b"generated_def:" + os.fsencode(sys.argv[6]) + b"\0")
 _generated_def = sys.argv[6].split("\n")
-generated_dirs = tuple(name + "/" for name in _generated_def[0].split())
+generated_dir_parts = tuple(tuple(name.split("/")) for name in _generated_def[0].split())
 generated_suffixes = tuple(_generated_def[1].split()) if len(_generated_def) > 1 else ()
 generated_names = frozenset(_generated_def[2].split()) if len(_generated_def) > 2 else frozenset()
-if not generated_dirs:
+if not generated_dir_parts:
     sys.exit(2)
 
+def is_generated_dir(rel):
+    if rel.startswith(("logs/", ".git/")):
+        return False
+    rel_parts = rel.split("/")
+    return any(
+        len(rel_parts) > len(parts)
+        and all(r and (p == "*" or p == r) for p, r in zip(parts, rel_parts))
+        for parts in generated_dir_parts
+    )
+
 def is_generated(rel):
-    return rel.startswith(generated_dirs) or rel.endswith(generated_suffixes) or rel in generated_names
+    return is_generated_dir(rel) or rel.endswith(generated_suffixes) or rel in generated_names
 other_files = []
 generated_files = []
 
