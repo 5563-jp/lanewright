@@ -1121,7 +1121,9 @@ def main():
         # 待ちの上限は、平常時は 12 秒。監督役の停止 1 回は、TERM の猶予 5 秒・KILL の確認 2 秒と ps 20 回ほどなので、ps が遅い（機械が混んでいる）
         # ときは、その分だけ延ばす: 12 秒 + 40 × ここで測った ps 1 回の時間の最長（3 秒で頭打ち。どんなに遅くても 132 秒であきらめる。Issue #57）。
         # ps が一時的に失敗しても、すぐにはあきらめない。上限の時点で、生きている・確かめられないなら 3（回収を確かめられない）。
-        # 聞くのは監督役 1 つだけ（全プロセスの一覧を 0.1 秒ごとに取らない。番号が空けば ps も呼ばない。Issue #64）
+        # 0.1 秒ごとに聞くのは監督役 1 つだけ（全プロセスの一覧を取らない。番号が空けば ps も呼ばない。Issue #64）。
+        # ただし 1 つの pid の ps は、監督役が使う全プロセスの一覧の ps よりずっと軽く、それだけでは監督役の遅さを測れない。
+        # 上限に着いても終わらないときだけ、一覧を 1 回取って重さを測り（結果は使わない）、上限を延ばせるなら待ち続ける（着くたびに測り直す）
         began, slowest, signalled = time.monotonic(), 0.0, False
         while True:
             asked = time.monotonic()
@@ -1139,7 +1141,14 @@ def main():
                 except ProcessLookupError:
                     return 0
             if time.monotonic() - began >= 12 + 40 * slowest:
-                return 3
+                asked = time.monotonic()
+                try:
+                    snapshot()
+                except Exception:
+                    pass
+                slowest = max(slowest, min(time.monotonic() - asked, 3.0))
+                if time.monotonic() - began >= 12 + 40 * slowest:
+                    return 3
             time.sleep(0.1)
     if sys.argv[1] == "stop":
         root, start = int(sys.argv[2]), " ".join(sys.argv[3].split())

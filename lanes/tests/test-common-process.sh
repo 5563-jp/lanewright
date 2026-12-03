@@ -349,16 +349,17 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
         p.communicate(timeout=REAP_WAIT)
 
         # 停止を待つ外側の見張りは、監督役 1 つだけを聞く（0.1 秒ごとに全プロセスの一覧を取らない。Issue #64）。
-        # 偽の ps は、印 outer-rec がある間の呼び出しを、呼んだプロセスの集団の番号と引数で記録する。監督役の集団（監督役は自分の集団の先頭）の
-        # 外からの呼び出し（＝外側の見張り）が、全部「-p で監督役の番号 1 つに絞った問い合わせ」で、全部を並べる旗（-A・-e・-ax など）が無いこと
+        # 偽の ps は、印 outer-rec がある間の呼び出しを、時刻・呼んだプロセスの集団の番号・引数で記録する。監督役の集団（監督役は自分の集団の先頭）の
+        # 外からの呼び出し（＝外側の見張り）が、止め始めてから平常の上限（12 秒）までは、全部「-p で監督役の番号 1 つに絞った問い合わせ」で、
+        # 全部を並べる旗（-A・-e・-ax など）が無いこと（12 秒を過ぎても終わらないときに一覧で ps の重さを測り直すのは正しい動き）
         recbin = root / 'rec-bin'; recbin.mkdir()
         (recbin / 'ps').write_text('#!' + sys.executable + '\n'
-                                   'import os,sys\n'
+                                   'import os,sys,time\n'
                                    'root=os.environ["TEST_ROOT"]\n'
                                    'if os.path.exists(os.path.join(root,"outer-rec")):\n'
                                    ' try: g=os.getpgid(os.getppid())\n'
                                    ' except OSError: g=-1\n'
-                                   ' with open(os.path.join(root,"outer-rec.log"),"a") as f: f.write("\\t".join([str(g),*sys.argv[1:]])+"\\n")\n'
+                                   ' with open(os.path.join(root,"outer-rec.log"),"a") as f: f.write("\\t".join([str(time.time()),str(g),*sys.argv[1:]])+"\\n")\n'
                                    'os.execv("/bin/ps",["ps",*sys.argv[1:]])\n')
         (recbin / 'ps').chmod(0o755)
         marker, supfile = root / 'outer.grand', root / 'outer.sup'
@@ -371,6 +372,7 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
         check(wait_for(lambda: written(marker) and written(supfile), REAP_WAIT), '外側の見張りを記録する場面の孫を起動')
         sup, grand_pid = int(supfile.read_text()), int(marker.read_text())
         (root / 'outer-rec').touch()
+        stopped_at = time.time()
         try:
             p.terminate()
             rc = p.wait(timeout=STOP_WAIT)
@@ -384,10 +386,34 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
             return (i >= 0 and args[i + 1:i + 2] == [str(sup)] and
                     not any(a[:1] == '-' and a[1:].isalpha() and set(a[1:]) & set('AaEeXx') for a in args))
         calls = [line.split('\t') for line in (root / 'outer-rec.log').read_text().splitlines()]
-        outer = [c[1:] for c in calls if c[0] != str(sup)]
-        wide = [' '.join(c) for c in outer if not narrowed(c)]
-        check(outer and not wide, '停止を待つ外側の見張りは、全プロセスの一覧を取らず、監督役 1 つだけを聞く' +
-              ("" if outer and not wide else f"（外側の呼び出し {len(outer)} 回・一覧を取った呼び方: {sorted(set(wide))[:3]}）"))
+        outer = [(float(c[0]) - stopped_at, c[2:]) for c in calls if c[1] != str(sup)]
+        wide = [' '.join(c) for at, c in outer if at < 12 and not narrowed(c)]
+        ok = any(narrowed(c) for _, c in outer) and not wide
+        check(ok, '停止を待つ外側の見張りは、平常の待ちの間は全プロセスの一覧を取らず、監督役 1 つだけを聞く' +
+              ("" if ok else f"（外側の呼び出し {len(outer)} 回・一覧を取った呼び方: {sorted(set(wide))[:3]}）"))
+        p.communicate(timeout=REAP_WAIT)
+
+        # 全プロセスの一覧だけが遅い（1 つの pid の問い合わせは速い）機械でも、止めたランチャは監督役の回収を確かめて終わる（Issue #64）。
+        # 監督役の停止は一覧を何度も取るので遅くなるが、外側が 1 つの pid の ps の時間だけで上限を決めると、12 秒ほどで切れて 3 になる
+        # （#57 の症状が戻る）。外側は上限に着いたときに一覧の重さを測り直して待ちを延ばす。偽の ps は、-p の無い呼び出しだけに 2 秒の遅れを入れる
+        listbin = root / 'list-slow-bin'; listbin.mkdir()
+        (listbin / 'ps').write_text('#!/bin/sh\ncase " $* " in *" -p "*) ;; *) sleep 2 ;; esac\nexec /bin/ps "$@"\n')
+        (listbin / 'ps').chmod(0o755)
+        markers = [root / f'listslow.grand{i}' for i in range(3)]
+        p = start('PATH="$TEST_ROOT/list-slow-bin:$PATH"; '
+                  'lanes_mark_start "$TEST_REPO/logs" listslow test "$TEST_REPO"; '
+                  'lanes_start_child python3 "$TEST_ROOT/many.py" "$TEST_ROOT/grand.py" "$TEST_ROOT/listslow.grand"; '
+                  'rc=0; wait "$LANES_CHILD" || rc=$?; LANES_CHILD=""; '
+                  'lanes_mark_done "$rc" "VERDICT: CLEAN"; exit "$rc"')
+        check(wait_for(lambda: all(written(m) for m in markers), REAP_WAIT), '一覧だけが遅いときの孫 3 本を起動')
+        grand_pids = [int(m.read_text()) for m in markers]
+        stopped_at = time.monotonic()
+        p.terminate()
+        rc = p.wait(timeout=STOP_WAIT)
+        took = time.monotonic() - stopped_at
+        check(rc == 143 and not any(alive(pid) for pid in grand_pids),
+              '全プロセスの一覧だけが 1 回 2 秒かかっても、止めたランチャは孫 3 本の回収を確かめて 143 で終わる' +
+              ("" if rc == 143 else f"（期待 143・実際 {rc}・{took:.1f} 秒・{done_note('listslow')}）"))
         p.communicate(timeout=REAP_WAIT)
 
         # 外側の見張りの ps が失敗し続ける（監督役は生きている）ときは、監督役が終わったと取り違えず、待ちの上限で 3 と理由を残して終わる（Issue #64）。
