@@ -460,7 +460,7 @@ ok '不正な LANES_GENERATED_EXTRA_DIRS（** など）は後片付けを始め�
 # 誤った値の \ を特殊文字として読まず、そのまま表示する（a\b/dist の \b が後退の文字に崩れない）
 print -r -- "LANES_GENERATED_EXTRA_DIRS='a\\b/dist'" > "$bad_conf"
 rc=0; LANES_CONF="$bad_conf" cleanup || rc=$?
-[[ "$rc" == 2 && -d "$wt" ]] && grep -qF "'a\\b/dist'" "$T/out" || fail "誤った値の \\ を崩して表示した（rc=$rc）"
+[[ "$rc" == 2 && -d "$wt" ]] && grep -qF "'a\\b/dist'" "$T/out" || fail "誤った値のバックスラッシュを崩して表示した（rc=$rc）"
 ok '誤った LANES_GENERATED_EXTRA_DIRS の値（\ を含む）を崩さずに表示して exit 2'
 # 環境変数を export したまま readonly の行がある設定を読むと、環境変数の値を捨てるための読み直しが失敗して止まる（exit 2）。
 # 環境変数を外せば直ると案内し、外せば同じ設定で止まらない
