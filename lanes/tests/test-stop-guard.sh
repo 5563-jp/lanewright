@@ -61,7 +61,36 @@ cmd_jsonl "$T/cmd-subst.jsonl" 'pid=$(zsh -f lanes/lanes-watch.sh --until-wake &
 # Issue #2: 前置きのコマンドとそのオプション・シェルのオプション・未知オプション（安全側）
 cmd_jsonl "$T/env-i.jsonl" 'env -i PATH=/usr/bin:/bin zsh -f lanes/lanes-watch.sh --until-wake'
 cmd_jsonl "$T/env-opts.jsonl" '/usr/bin/env -u VAR -C "/kit/a;b" --unset=OTHER zsh -f lanes/lanes-watch.sh --until-wake'
-cmd_jsonl "$T/env-split.jsonl" 'env -S "-i FOO=1 zsh -f" lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/env-split.jsonl" 'env -S "zsh -f lanes/lanes-watch.sh --until-wake"'
+cmd_jsonl "$T/eval-watch.jsonl" 'eval "zsh -f lanes/lanes-watch.sh --until-wake"'
+cmd_jsonl "$T/nocorrect.jsonl" 'nocorrect zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/abbrev-until.jsonl" 'zsh -f lanes/lanes-watch.sh --until'
+cmd_jsonl "$T/param-semi.jsonl" 'FOO=${Y//;/_} zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/param-dq-quote.jsonl" 'MSG="${FOO:-don'\''t;bar}" BAR=${Y//{/_} zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/func-then-run.jsonl" 'w() { echo noop; }; zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/subst-heredoc-then-run.jsonl" $'git commit -m "$(cat <<\'EOF\'\nfix (#1): don\'t drop watch\nEOF\n)" && zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/subst-heredoc-tab-run.jsonl" $'msg="$(cat <<-\'EOF\'\n\tfix (#1): don\'t drop\n\tEOF\n)" && zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/herestring-then-run.jsonl" $'cat <<< "(#1) don\'t"\nzsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/subst-two-heredocs-run.jsonl" $'msg="$(cat <<\'E1\'; cat <<\'E2\'\n(#1)\nE1\ndon\'t\nE2\n)" && zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/subst-nested-heredoc-run.jsonl" $'msg="$(echo "$(cat <<\'E1\'\n(#1) don\'t\nE1\n)" && cat <<\'E2\'\n(#2) can\'t\nE2\n)" && zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/backtick-heredoc-run.jsonl" $'msg=`cat <<\'EOF\'\n(#1) don\'t\nEOF\n` && zsh -f lanes/lanes-watch.sh --until-wake'
+cmd_jsonl "$T/commit-heredoc-only.jsonl" $'git commit -m "$(cat <<\'EOF\'\ndocs: `lanes-watch.sh --until-wake` の説明を追加\nEOF\n)"'
+cmd_jsonl "$T/pr-heredoc-only.jsonl" $'gh pr create --title "fix" --body "$(cat <<\'EOF\'\n- `zsh -f lanes/lanes-watch.sh --until-wake` を確認\nEOF\n)"'
+python3 -I - "$T/empty-arg-then-run.jsonl" "$T/bad-input-then-run.jsonl" <<'PY'
+import json, sys
+empty_tr, bad_tr = sys.argv[1], sys.argv[2]
+def bash_row(cmd):
+    return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": cmd}}]}}
+with open(empty_tr, "w", encoding="utf-8") as f:
+    for c in ["bash -c ''", 'zsh -f "" lanes/lanes-watch.sh --until-wake', "sh -c '' ''", "zsh -f lanes/lanes-watch.sh --until-wake"]:
+        f.write(json.dumps(bash_row(c), ensure_ascii=False) + "\n")
+with open(bad_tr, "w", encoding="utf-8") as f:
+    f.write(json.dumps({"type": "assistant", "message": "not-a-dict"}) + "\n")
+    f.write(json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": "not-a-dict"},
+        {"type": "tool_use", "name": "Bash", "input": {"command": "zsh -f lanes/lanes-watch.sh --until-wake"}},
+    ]}}, ensure_ascii=False) + "\n")
+PY
 cmd_jsonl "$T/wrappers.jsonl" 'command -p exec -a watch nice -n 10 time -p zsh -f lanes/lanes-watch.sh --until-wake >/dev/null 2>&1 &'
 cmd_jsonl "$T/sh-opt-o.jsonl" 'zsh -f -o pipefail lanes/lanes-watch.sh --until-wake'
 cmd_jsonl "$T/sh-opt-c.jsonl" 'zsh -fc "cd /kit && ./lanes/lanes-watch.sh --until-wake"'
@@ -81,9 +110,28 @@ cmds = [
     'command -pv lanes-watch.sh --until-wake',
     'zsh -fn lanes/lanes-watch.sh --until-wake',
     'zsh -o noexec lanes/lanes-watch.sh --until-wake',
-    'zsh -s -- --until-wake',
+    'zsh -o no_exec lanes/lanes-watch.sh --until-wake',
+    'zsh -o NOEXEC lanes/lanes-watch.sh --until-wake',
+    'zsh -ono_exec lanes/lanes-watch.sh --until-wake',
+    'zsh -s lanes/lanes-watch.sh --until-wake',
     '# zsh -f lanes/lanes-watch.sh --until-wake',
+    'echo ok # ; zsh -f lanes/lanes-watch.sh --until-wake',
     "cat <<'EOF' > /dev/null\nzsh -f lanes/lanes-watch.sh --until-wake\nEOF",
+    "msg=\"$(cat <<-'EOF'\n\t`zsh -f lanes/lanes-watch.sh --until-wake`\n\tEOF\n)\"",
+    "msg=\"$(echo \"$(cat <<'EOF'\n`zsh -f lanes/lanes-watch.sh --until-wake`\nEOF\n)\")\"",
+    'cat <<< "zsh -f lanes/lanes-watch.sh --until-wake"',
+    "msg=`cat <<'EOF'\n\\`zsh -f lanes/lanes-watch.sh --until-wake\\`\nEOF\n`",
+    'env -S "grep --" lanes/lanes-watch.sh --until-wake',
+    'eval "echo lanes-watch.sh --until-wake"',
+    'w() { zsh -f lanes/lanes-watch.sh --until-wake; }',
+    'function w { zsh -f lanes/lanes-watch.sh --until-wake; }',
+    'function w() { pid=$(zsh -f lanes/lanes-watch.sh --until-wake); }',
+    'echo ${Y:-; zsh -f lanes/lanes-watch.sh --until-wake ;}',
+    'zsh -f lanes/lanes-watch.sh -u',
+    'zsh -f lanes/lanes-watch.sh --until=1',
+    "bash -c ''",
+    'zsh -f "" lanes/lanes-watch.sh --until-wake',
+    "sh -c '' ''",
     'zsh -fc "grep -- --until-wake lanes/lanes-watch.sh"',
     'echo $(zsh -f lanes/lanes-watch.sh --until-wake',
     'zsh -f "lanes/lanes-watch.sh --until-wake',
@@ -134,6 +182,22 @@ case_run block "シェルの値を取るオプション（-o pipefail）つき�
 case_run block "シェルの -fc によるコマンド文字列の起動も見る（#1・#2）" "$T/sh-opt-c.jsonl" false "$dead_running"
 case_run block "シェルの -c の後に -f が続く起動も見る（#1・#2）" "$T/sh-c-then-f.jsonl" false "$dead_running"
 case_run block "前置きに未知のオプションがある迷う書き方は安全側で止める（#2）" "$T/wrap-unknown.jsonl" false "$dead_running"
+case_run block "eval によるコマンド文字列の起動も見る" "$T/eval-watch.jsonl" false "$dead_running"
+case_run block "zsh の nocorrect 前置き付きの起動も見る" "$T/nocorrect.jsonl" false "$dead_running"
+case_run block "argparse が受け付ける省略形 --until での起動も見る" "$T/abbrev-until.jsonl" false "$dead_running"
+case_run block '${...} の中の ; で区切らず後続の起動を見る' "$T/param-semi.jsonl" false "$dead_running"
+case_run block '二重引用内の ${...} の単一引用や裸の { で壊れず後続の起動を見る' "$T/param-dq-quote.jsonl" false "$dead_running"
+case_run block "関数の定義の後に実際に起動していれば止める" "$T/func-then-run.jsonl" false "$dead_running"
+case_run block 'コマンド置換内のヒアドキュメント本文に (#1) や単一引用があっても後続の起動を見る' "$T/subst-heredoc-then-run.jsonl" false "$dead_running"
+case_run block 'コマンド置換内の <<- ヒアドキュメントの後続の起動も見る' "$T/subst-heredoc-tab-run.jsonl" false "$dead_running"
+case_run block '<<< ヒアストリングをヒアドキュメントと混同せず後続行の起動を見る' "$T/herestring-then-run.jsonl" false "$dead_running"
+case_run block 'コマンド置換内の同一行 2 つのヒアドキュメントの後続の起動も見る' "$T/subst-two-heredocs-run.jsonl" false "$dead_running"
+case_run block '入れ子のコマンド置換内のヒアドキュメントの後続の起動も見る' "$T/subst-nested-heredoc-run.jsonl" false "$dead_running"
+case_run block 'バッククォート置換内のヒアドキュメントの後続の起動も見る' "$T/backtick-heredoc-run.jsonl" false "$dead_running"
+case_run block "bash -c '' などの空の語の後に本物の起動があれば止める" "$T/empty-arg-then-run.jsonl" false "$dead_running"
+case_run block "input や message が辞書でない要素の後に本物の起動があれば止める" "$T/bad-input-then-run.jsonl" false "$dead_running"
+case_run none "git commit のヒアドキュメント本文内のバッククォート記述は止めない" "$T/commit-heredoc-only.jsonl" false "$dead_running"
+case_run none "gh pr create のヒアドキュメント本文内のバッククォート記述は止めない" "$T/pr-heredoc-only.jsonl" false "$dead_running"
 case_run none "括弧や env -i 付きの grep・構文検査・場所確認・コメント・ヒアドキュメントは止めない" "$T/non-watch.jsonl" false "$dead_running"
 case_run none "見張りが生きていれば止めない" "$commander" false "$ok_running"
 case_run none "動いているレーンも次工程待ちも無ければ止めない" "$commander" false "$dead_idle"
