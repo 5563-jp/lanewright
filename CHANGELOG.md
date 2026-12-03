@@ -132,6 +132,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   the test finishes, whether it passes or fails. Expected values are unchanged
   (under heavy load, a signalled launcher can still give up its 12-second stop wait and exit 3 (reaping unconfirmed); that is a supervisor design
   matter handled separately).
+- テスト: `tests/test-selftest-guard.sh` を直接回したとき、わざと赤にした `selftest.sh` の作業フォルダ（`st.*`）と偽テストの引数なし `mktemp -d` のフォルダが呼び出し元の一時フォルダに残っていたのを、このテスト自身の一時フォルダの下に置いて終わりに消えるようにし、前後で呼び出し元の一時フォルダの数が増えない確かめ（と差し替えを外した写しで赤になる対照）を足した（Issue #58）。
+  / Tests: running `tests/test-selftest-guard.sh` directly no longer leaves intentionally failed `selftest.sh` working directories (`st.*`) or no-argument `mktemp -d` directories from fake tests behind in the caller's temporary directory; they now stay under the test's own temporary directory and are removed on exit, and the test now checks at the end that the caller's temporary directory gains no entries (with a negative check on an unpatched copy) (Issue #58).
 
 ### 変えたこと / Changed
 - 説明: `lanes/README.md` の 12 章（`detach-run.sh`）の起動例を `zsh -f` にそろえ（スクリプトより先に利用者の `.zshenv` を動かさない）、`parameters` という名前の

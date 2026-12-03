@@ -29,6 +29,8 @@
 #     直し方を出して exit 2 になること。テストの後に読めなくなったら「読めなくなった」と出して赤になること（chmod 000 でも読める root などでは省く）
 #   - 追跡していたフォルダを同じ名前のファイルに置き換えた作業ツリーでは、読めないと誤って止まらず、変わらなければ「変化なし」、そのファイルの中身が変われば赤になること
 #   - python3 が無い PATH では、権限の直し方ではなく「python3 が無い（キットの前提）」と出してテストを始めずに exit 2 になること
+#   - わざと赤にした selftest.sh の作業フォルダ（st.*）や偽テストの一時フォルダが呼び出し元の一時フォルダに残らず、
+#     前後の数比べも差し替えを外した写しでは赤になること
 # 本物のキットのリポには触らない（コピーにだけ書く）。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
@@ -38,9 +40,37 @@ unset LANES_PRIVATE_DENYLIST LANES_TEST_SOCKET_ROOT
 KIT="${0:A:h:h}"
 base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "$base" && -d "$base" ]] || { print -u2 -- 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }
+# 共有の一時フォルダで並行して動く他の処理の作成・削除で最後の数比べが揺れないよう、
+# このテストの間だけ使う専用の空の一時フォルダを呼び出し元の TMPDIR として渡して回す
+if [[ "${1:-}" != "--lanes-sg-dedicated-tmp" ]]; then
+  outer_t="$(mktemp -d "${base%/}/sg.XXXXXX")"; outer_t="${outer_t:A}"
+  caller_tmp="$outer_t/caller-tmp"
+  mkdir -p "$caller_tmp"
+  trap 'rm -rf -- "$outer_t" 2>/dev/null || true; exit 130' INT
+  trap 'rm -rf -- "$outer_t" 2>/dev/null || true; exit 143' TERM HUP
+  rc=0
+  /usr/bin/env -u LANES_SCRATCH TMPDIR="$caller_tmp" /bin/zsh -f "${0:A}" --lanes-sg-dedicated-tmp "$@" || rc=$?
+  trap - INT TERM HUP
+  if (( rc == 0 )); then
+    outer_rem=("$caller_tmp"/*(DN))
+    if (( ${#outer_rem} != 0 )); then
+      print -u2 -- "FAIL: 終了後に呼び出し元の一時フォルダへ作業フォルダが残った（${#outer_rem} 個: ${(@)outer_rem[1,5]:t}）（$outer_t）"
+      exit 1
+    fi
+    rm -rf -- "$outer_t"
+  fi
+  exit "$rc"
+fi
+shift
 T="$(mktemp -d "${base%/}/sg.XXXXXX")"; T="${T:A}"
 trap 'st=$?; (( st != 0 )) || rm -rf -- "$T"' EXIT
+TMPPREFIX="$T/zsh"
+before_caller=("${base:A}"/*(DN))
+red_tmp="$T/red-tmp"
+mkdir -p "$red_tmp"
 count=0
+typeset -a partial_reasons
+partial_reasons=()
 pass() { count=$(( count + 1 )); print -r -- "ok $count $*"; }
 fail() { print -u2 -- "FAIL: $*（$T）"; exit 1; }
 command -v rsync >/dev/null 2>&1 || fail "rsync が無い"
@@ -59,12 +89,14 @@ fake() {   # <名前> <中身>: コピーの tests/ に偽テストを置いて 
 }
 fake test-zz-clean.sh 'exit 0'
 fake test-zz-leak-commit.sh 'git -C "$KIT" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit --allow-empty -qm "test: 初期化"'
-fake test-zz-leak-gitdir.sh 'd="$(mktemp -d)"; GIT_DIR="$KIT/.git" GIT_WORK_TREE="$d" git init -q "$d" >/dev/null 2>&1 || true'
+fake test-zz-leak-gitdir.sh 'd="$(mktemp -d "${TMPDIR%/}/gd.XXXXXX")"; GIT_DIR="$KIT/.git" GIT_WORK_TREE="$d" git init -q "$d" >/dev/null 2>&1 || true'
 fake test-zz-leak-dirty.sh 'print -r -- leak > "$KIT/leak.txt"'
 
-run_guard() {   # <期待 rc> <偽テスト>
+run_guard() {   # <期待 rc> <偽テスト>。わざと赤にする場面だけ selftest.sh の一時領域を $T の下へ差し替える
   local want="$1" name="$2" rc=0
-  zsh -f "$copy/selftest.sh" --profile claude-only --test "tests/$name" > "$T/$name.out" 2>&1 || rc=$?
+  local -a env_arg=()
+  (( want == 0 )) || env_arg=(TMPDIR="$red_tmp")
+  /usr/bin/env "${env_arg[@]}" zsh -f "$copy/selftest.sh" --profile claude-only --test "tests/$name" > "$T/$name.out" 2>&1 || rc=$?
   (( rc == want )) || { cat "$T/$name.out" >&2; fail "$name で selftest.sh が exit $want にならない（$rc）"; }
   OUT="$(< "$T/$name.out")"
 }
@@ -100,7 +132,7 @@ fake test-zz-switch.sh 'git -C "$KIT" checkout -q -b zz-other'
 fake test-zz-branch.sh 'git -C "$KIT" branch zz-branch'
 fake test-zz-tag.sh 'git -C "$KIT" tag zz-tag'
 fake test-zz-stash.sh 'print -r -- x >> "$KIT/LICENSE"; git -C "$KIT" '"$G"' stash -q'
-fake test-zz-worktree.sh 'git -C "$KIT" worktree add -q --detach "$(mktemp -d)/w"'
+fake test-zz-worktree.sh 'git -C "$KIT" worktree add -q --detach "$(mktemp -d "${TMPDIR%/}/wt.XXXXXX")/w"'
 fake test-zz-exclude.sh 'print -r -- zz >> "$KIT/.git/info/exclude"'
 fake test-zz-hook.sh 'print -r -- "#!/bin/sh" > "$KIT/.git/hooks/post-checkout"; chmod +x "$KIT/.git/hooks/post-checkout"'
 fake test-zz-logs.sh 'mkdir -p "$KIT/logs"; print -r -- x > "$KIT/logs/leak.log"'
@@ -148,7 +180,7 @@ rm -rf "$copy/logs"
 
 # ---- 前後比較で見えなかった所（info/attributes・alternates・hooks の下のフォルダ・リモート追跡・他の worktree の枝・push）----
 fake test-zz-attributes.sh 'print -r -- "* -text" >> "$KIT/.git/info/attributes"'
-fake test-zz-alternates.sh 'd="$(mktemp -d)"; git init -q --bare "$d/o.git"; print -r -- "$d/o.git/objects" >> "$KIT/.git/objects/info/alternates"'
+fake test-zz-alternates.sh 'd="$(mktemp -d "${TMPDIR%/}/alt.XXXXXX")"; git init -q --bare "$d/o.git"; print -r -- "$d/o.git/objects" >> "$KIT/.git/objects/info/alternates"'
 fake test-zz-hooksub.sh 'mkdir -p "$KIT/.git/hooks/sub"; print -r -- "#!/bin/sh" > "$KIT/.git/hooks/sub/x"'
 fake test-zz-remote-ref.sh 'git -C "$KIT" update-ref refs/remotes/origin/zz HEAD'
 fake test-zz-push.sh 'git -C "$KIT" push -q origin HEAD:refs/heads/zz-pushed'
@@ -277,8 +309,6 @@ pass "固有名の検査は禁止語ファイルの語も拾い（語そのも�
 # ---- キットのリポを git が読めないとき（所有者の違う作業ツリーなど）は、比べずに「変化なし」と言わず、テストを始めずに exit 2 ----
 # selftest.sh 自身の git の共通設定は、作り物の HOME で決める（XDG_CONFIG_HOME は外す。直接実行でも利用者の ~/.gitconfig の safe.directory に
 # 左右されない）。所有者違いは git 自身のテスト用の値 GIT_TEST_ASSUME_DIFFERENT_OWNER=1 で模擬する（本物の持ち主・設定は変えない。テストへは届かない）
-typeset -a partial_reasons
-partial_reasons=()
 fake test-zz-ran.sh 'print -r -- ran >> '"${(q)T}"'/ran.log'
 mkdir -p "$T/fh" "$T/fh-safe"
 git config --file "$T/fh-safe/.gitconfig" safe.directory '*'
@@ -320,7 +350,7 @@ else
   (( ST_RC == 0 )) && [[ "$OUT" == *"キットのリポ: 変化なし"* && -e "$T/ran.log" ]] \
     || { print -r -- "$OUT" >&2; fail "共通設定の safe.directory で許した所有者違いの作業ツリーで、selftest.sh が進まない（rc=$ST_RC）"; }
   rm -f -- "$copy/leak.txt"
-  st_home "$T/fh-safe" "$copy/selftest.sh" tests/test-zz-leak-dirty.sh GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+  st_home "$T/fh-safe" "$copy/selftest.sh" tests/test-zz-leak-dirty.sh GIT_TEST_ASSUME_DIFFERENT_OWNER=1 TMPDIR="$red_tmp"
   rm -f -- "$copy/leak.txt"
   (( ST_RC == 1 )) && [[ "$OUT" == *"キットのリポが変わった"*"status"* ]] \
     || { print -r -- "$OUT" >&2; fail "共通設定の safe.directory で許した所有者違いの作業ツリーで、キットに書く偽テストを赤にしない（rc=$ST_RC）"; }
@@ -443,6 +473,37 @@ pass "python3 が無い PATH では、権限の直し方ではなく「python3 �
 run_guard 0 test-zz-clean.sh
 [[ "$OUT" == *"キットのリポ: 変化なし"* ]] || fail "片付けたあとの何もしない偽テストで「変化なし」が出ない"
 pass "片付けたあとは何もしない偽テストが緑"
+
+# わざと赤にした selftest.sh の作業フォルダ（st.*）は $red_tmp に残り、呼び出し元の一時フォルダのエントリ数は増えない
+after_caller=("${base:A}"/*(DN))
+caller_leaks=("${(@)after_caller:#"$T"}")
+(( ${#after_caller} == ${#before_caller} && ${#caller_leaks} == 0 )) \
+  || fail "呼び出し元の一時フォルダに作業フォルダが残った（前 ${#before_caller} → 後 ${#after_caller}: ${(@)caller_leaks[1,5]:t}）"
+red_kept=("$red_tmp"/st.*(DN))
+(( ${#red_kept} > 0 )) || fail "赤のときの selftest.sh の作業フォルダが差し替え先にも残っていない"
+pass "わざと赤にした selftest.sh の作業フォルダは差し替え先に残り、呼び出し元の一時フォルダの数は増えない"
+
+# ---- 対照: 差し替えを外した写しでは上の数比べで赤になること ----
+neg_kit="$T/neg-kit"
+mkdir -p "$neg_kit" "$T/neg-caller-tmp"
+rsync -a --exclude .git --exclude logs --exclude .lanes --exclude __pycache__ "$KIT/" "$neg_kit/"
+neg_script="$neg_kit/tests/test-selftest-guard.sh"
+sed \
+  -e 's/.*env_arg=(TMPDIR=.*)/  :/' \
+  -e '/^# ---- 見張りの範囲を広げた分/,/^pass "片付けたあとは何もしない偽テストが緑"$/d' \
+  -e '/^# ---- 対照: 差し替えを外した写し/,/^# ---- 対照ここまで ----$/d' \
+  "${0:A}" > "$neg_script"
+! grep -q 'env_arg=(TMPDIR=' "$neg_script" && grep -q '^after_caller=' "$neg_script" && zsh -fn "$neg_script" \
+  || fail "差し替えを外した写しを正しく作れていない（用意が誤り）"
+rc_neg=0
+/usr/bin/env -u LANES_SCRATCH TMPDIR="$T/neg-caller-tmp" /bin/zsh -f "$neg_script" > "$T/neg.out" 2>&1 || rc_neg=$?
+(( rc_neg == 1 )) \
+  && grep -q '^ok 2 キットへ commit する偽テストで selftest.sh が赤になる$' "$T/neg.out" \
+  && grep -q 'FAIL: 呼び出し元の一時フォルダに作業フォルダが残った（前 1 → 後 4: st\.' "$T/neg.out" \
+  || { cat "$T/neg.out" >&2; fail "差し替えを外した写しが、呼び出し元の一時フォルダの数比べで赤にならない（rc=$rc_neg）"; }
+rm -rf -- "$neg_kit" "$T/neg-caller-tmp"
+pass "差し替えを外した写しでは、呼び出し元の一時フォルダの数が増えて赤になる"
+# ---- 対照ここまで ----
 
 (( ! ${#partial_reasons} )) || print -r -- "LANES_PARTIAL: ${(j:・:)partial_reasons}"
 print -r -- "PASS: $count 件 / EXIT:0"
