@@ -21,7 +21,12 @@
 #   - キットのリポを git が読めないとき（所有者の違うコピー・その worktree・所有者の違う外側のリポの下に置いたキット・キットの .git が読めず
 #     外側の別のリポを見ている）は、比べずに「変化なし」と言わず、テストを始めずに理由と直し方を出して exit 2 になること。
 #     所有者が違っても git の共通設定の safe.directory で許せば進んで本当に比べ（書き換える偽テストは赤）、読める外側のリポの下に置いたキットは
-#     外側を比べて進むこと（所有者違いは GIT_TEST_ASSUME_DIFFERENT_OWNER=1 で模擬。見ない git では LANES_PARTIAL で省く）
+#     外側を比べて進むこと（所有者違いは GIT_TEST_ASSUME_DIFFERENT_OWNER=1 で模擬。見ない git では LANES_PARTIAL で省く）。
+#     キットの .git が無い場所を指すファイルでも止まり、git の 1 行だけの答えを途中で切らずに出すこと
+#   - .git がどこにも無いキット（git の管理外）は止めずに回すが、最後の行は「変化なし」ではなく、前後を比べていないと出すこと
+#     （上のフォルダに .git がある端末ではその場面を作れないので LANES_PARTIAL で省く）
+#   - リポ全体は読めても一部（キットの中のファイル・索引）を読めないときは、比べずに「変化なし」と言わず、テストを始めずに読めない種類と理由と
+#     直し方を出して exit 2 になること。テストの後に読めなくなったら「読めなくなった」と出して赤になること（chmod 000 でも読める root などでは省く）
 # 本物のキットのリポには触らない（コピーにだけ書く）。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
@@ -319,7 +324,69 @@ else
     || { print -r -- "$OUT" >&2; fail "共通設定の safe.directory で許した所有者違いの作業ツリーで、キットに書く偽テストを赤にしない（rc=$ST_RC）"; }
   pass "所有者が違っても git の共通設定の safe.directory で許せば進み、前後を本当に比べる（書き換える偽テストは赤）"
 fi
+# キットの .git が、無い場所を指すファイル（本体を動かした worktree など）: git の答えが 1 行だけでも、途中で切らずに全部出す
+rsync -a --exclude .git "$copy/" "$outer/vendor/kit3/"
+print -r -- "gitdir: $T/no-such-gitdir" > "$outer/vendor/kit3/.git"
+expect_unreadable "$outer/vendor/kit3/selftest.sh" "キットの .git が無い場所を指している"
+[[ "${OUT:l}" == *"git の答え: fatal: not a git repository"* ]] \
+  || { print -r -- "$OUT" >&2; fail "git の 1 行だけの答えを途中で切った（行を配列にせずに切り出すと、文字の切り出しになる）"; }
+pass "git の 1 行だけの答えも、途中で切らずに出す"
 rm -rf -- "$outer"
+
+# ---- 比べていないのに「変化なし」と言わない残りの場面（Issue #51） ----
+# <フォルダ> から / まで上へたどって .git（フォルダ・ファイル・リンク）があるか（selftest.sh と同じたどり方）
+git_above() {
+  local d="${1:A}"
+  while :; do
+    [[ -e "$d/.git" || -L "$d/.git" ]] && return 0
+    [[ "$d" == / ]] && return 1
+    d="${d:h}"
+  done
+}
+# .git がどこにも無いキット（git の管理外）: 止めずに回すが、最後の行は「変化なし」ではなく、前後を比べていないことが分かる言い方にする。
+# 上のフォルダに .git がある端末（一時領域がリポの中にあるなど）では、その .git のリポを比べる場面になって作れないので省く
+mkdir -p "$T/nogit"
+rsync -a --exclude .git "$copy/" "$T/nogit/kit/"
+if git_above "$T/nogit/kit"; then
+  partial_reasons+=("一時領域の上のフォルダに .git があり、git の管理外のキットを作れないため、その場面の確かめを省略")
+else
+  st_home "$T/fh" "$T/nogit/kit/selftest.sh" tests/test-zz-ran.sh
+  (( ST_RC == 0 )) && [[ "$OUT" == *"キットのリポ: git の管理外"*"比べていない"* && "$OUT" != *"変化なし"* && -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "git の管理外のキットで、比べていないのに「変化なし」と出したか、止まった（rc=$ST_RC）"; }
+  pass "git の管理外のキットは止めずに回し、最後の行は「変化なし」ではなく、前後を比べていないと出す"
+fi
+rm -rf -- "$T/nogit"
+# リポ全体は読めるが一部だけを読めない: テストを始める前なら、理由と直し方を出して exit 2（偽テストは動かない）。
+# テストの後に読めなくなったら赤（「読めなくなった」と出す）。読めなくするのは chmod 000 なので、それでも読める（root など）ときは省く
+fake test-zz-lose-index.sh 'chmod 000 "$KIT/.git/index"'
+unread="$copy/zz-unreadable.txt"
+print -r -- x > "$unread"; chmod 000 "$unread"
+if [[ -r "$unread" ]]; then
+  partial_reasons+=("読み取りの権限を外しても読める（root など）ため、キットのリポの一部を読めない場面の確かめを省略")
+else
+  # 読めない未追跡のファイル: git status は中身を読まないので通り、中身の指紋（content）だけが読めない
+  st_home "$T/fh" "$copy/selftest.sh" tests/test-zz-ran.sh
+  chmod 600 "$unread"
+  (( ST_RC == 2 )) && [[ "$OUT" == *"キットのリポの一部を読めない（content）"*"content の答え: Permission denied"*"直し方:"* \
+    && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "キットの中に読めないファイルがあるのに、中身を比べずに進んだ（rc=$ST_RC）"; }
+  pass "キットの中に読めないファイルがあると、中身を比べられないので、テストを始めずに理由と直し方を出して exit 2"
+  # 読めない索引: status・content・index が読めない
+  chmod 000 "$copy/.git/index"
+  st_home "$T/fh" "$copy/selftest.sh" tests/test-zz-ran.sh
+  chmod 644 "$copy/.git/index"
+  (( ST_RC == 2 )) && [[ "$OUT" == *"キットのリポの一部を読めない（status・content・index）"*"index の答え: fatal: "*"直し方:"* \
+    && "$OUT" != *"変化なし"* && ! -e "$T/ran.log" ]] \
+    || { print -r -- "$OUT" >&2; fail "索引を読めないのに、理由を出して exit 2 で止まらない（rc=$ST_RC）"; }
+  pass "索引を読めないと、テストを始めずに読めない種類と理由を出して exit 2"
+  # テストの後に読めなくなった索引: 比べられないので赤
+  run_guard 1 test-zz-lose-index.sh
+  chmod 644 "$copy/.git/index"
+  [[ "$OUT" == *"キットのリポが変わった"*"index: テストの後に読めなくなった"* ]] \
+    || { print -r -- "$OUT" >&2; fail "テストの後に索引を読めなくなったのを、読めなくなったと赤にしない"; }
+  pass "テストの後にリポの一部を読めなくなったら、読めなくなったと出して赤"
+fi
+rm -f -- "$unread"
 
 # 片付けたあとは、何もしない偽テストがまた緑（見張りが前の状態を引きずらない）
 run_guard 0 test-zz-clean.sh
