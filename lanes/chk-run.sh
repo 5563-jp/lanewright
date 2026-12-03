@@ -176,7 +176,7 @@ fi
 # 未追跡ファイルを含む作業ツリー状態と、実行環境・導入済み依存の同一性フィンガープリントを計算する
 read_state() {
 "$py" -I - "$wt" "$o" "$cache" "$lanes_dir" "$port" "$generated_def" "${output_names[@]}" <<'PY'
-import hashlib, os, shutil, stat, subprocess, sys
+import errno, hashlib, os, shutil, stat, subprocess, sys
 
 wt, outdir, cache_path = [os.path.realpath(x) for x in sys.argv[1:4]]
 top_tracked = set(subprocess.check_output(["git", "ls-files", "-z"], cwd=wt).split(b"\0")) - {b""}
@@ -186,9 +186,24 @@ def is_internal_artifact(rel_path):
     return (os.fsencode(rel_path) not in top_tracked
             and os.path.abspath(os.path.join(wt, rel_path)) in outputs)
 
+def open_regular(path, mode="rb", **text_args):
+    # 作業ツリー・PATH のファイルは、必ずこれで開く。普通のファイルかを名前で確かめた直後に FIFO（名前付きパイプ）へ
+    # 差し替えられても止まらないよう、待たずに開き（O_NONBLOCK: 書き手が現れるまで open が返らない、を避ける。普通のファイルの
+    # 読み取りには影響しない）、開いた後の記述子で種別を確かめる（名前で確かめてから開くまでの隙を無くす）。普通のファイルでなければ
+    # OSError（呼び出し元の「読めない」扱い＝再利用を止める側）。書き手のいる FIFO は待たずに読むと中身が来ず、デバイスは読み終わらない。
+    # symlink は open() と同じく辿る（PATH の実行ファイルはリンクが普通）
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "普通のファイルではない")
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, mode, **text_args)
+
 def hash_file_hex(path):
     digest = hashlib.sha256()
-    with open(path, "rb") as stream:
+    with open_regular(path) as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
@@ -428,7 +443,8 @@ def fingerprint_check_cmd(text, origin):
         cmd = os.path.basename(tok)
         # #!（シバン）で動く台本なら、その解釈系も含める（/usr/bin/env node なら node）
         try:
-            with open(path, "rb") as stream:
+            # shutil.which は実行できる FIFO も返すので、隙が無くても普通の open だと止まりうる
+            with open_regular(path) as stream:
                 first = stream.readline(512)
         except OSError:
             first = b""
@@ -457,7 +473,8 @@ def fingerprint_check_cmd(text, origin):
 check_src = os.environ.get("CHK_CHECK_SRC", "")
 if check_src == ".lanes/check.sh":
     try:
-        with open(os.path.join(wt, ".lanes", "check.sh"), encoding="utf-8", errors="surrogateescape") as stream:
+        # シェル側（pick_check）で普通のファイルと確かめた後に差し替えられても止まらない（改行の扱いは open() のテキストと同じ）
+        with open_regular(os.path.join(wt, ".lanes", "check.sh"), "r", encoding="utf-8", errors="surrogateescape") as stream:
             fingerprint_check_cmd(stream.read(), check_src)
     except OSError:
         stop_reuse(".lanes/check.sh を読めない")
