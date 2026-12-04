@@ -71,5 +71,5 @@ zsh <kit>/lanes/prepare-screen-qa.sh <main-checkout> screen-qa-<label> [--url <p
 
 ## QA worktree の後片付け
 
-- 終了した QA worktree は、次回の `after-develop-merge.sh --apply`（QA あり）の開始時に自動で `<kit>/lanes/cleanup-after-merge.sh --apply` に流れて削除される（ログは退避される）。片付ける QA の判定（label ごとの `EXIT` と `VERDICT`）を片付けの行に出す。`要対応:` の行が出たら、その QA の結果が未対応なら、退避先のログを見て `NEEDS_FIX` のときの流れ（直し→レビュー→再 QA）へ進める。
+- 終了した QA worktree は、次回の `after-develop-merge.sh --apply`（QA あり）の開始時に自動で `<kit>/lanes/cleanup-after-merge.sh --apply` に流れて削除される（ログは退避される）。片付ける QA の判定（label ごとの `EXIT` と `VERDICT`）を片付けの行に出す。`要対応:` の行が出たら、その QA の結果が未対応なら、退避先のログを見て次のように進める。`VERDICT: NEEDS_FIX` は `NEEDS_FIX` のときの流れ（直し→レビュー→再 QA）へ。`EXIT` が 0 以外・`VERDICT: NONE`・判定が `?` のものは QA が完走していないので、ログで原因を見て QA をやり直す。label が `?` だけの項目は label の形でない記録なので、その QA の `logs/` のファイル名を確かめる。
 - 最後の QA worktree は次のマージまで残るため、結果を確認してから必要に応じて `<kit>/lanes/cleanup-after-merge.sh <QA-worktree> --apply` で手動片付けしてよい。
