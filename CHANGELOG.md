@@ -250,6 +250,17 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   `lanes/tests/test-common-process.sh` gains a case that reaps three TERM-ignoring grandchildren and exits with 143 when each `ps` call takes 1 second,
   and a case that ends with 3 at the cap while the supervisor's `ps` keeps failing (the fake `ps` of the existing "per-process `ps` failure for a
   just-detached grandchild" case now matches the batched form (a list of process IDs); what it checks is unchanged) (Issue #57).
+- テスト: `tests/test-selftest-guard.sh` の「キットの `.git` が無い場所を指している」場面が、git の答えを `fatal: not a git repository` と決め打ちで
+  確かめていたため、この場面で別の文言を返す git（例: `fatal: gitfile does not point to a valid repository: …`）が `PATH` の先にあると、`selftest.sh` に
+  問題が無くても赤になっていた。`selftest.sh` と同じ条件で同じ git を呼び、その答えの最初の行が `git の答え: ` のあとに途中で切れずに出ていることを
+  確かめるようにした（答えが空なら赤）。あわせて、`kit_answer` を直す前の形（行を配列に入れずに切り出す）に戻した写しでは赤になることの対照を足した
+  （その git がこの場面で 2 行以上答えるときは、1 行だけの答えの場面を作れないので、対照だけ `LANES_PARTIAL` で省く）（Issue #73）。
+  / Tests: the "kit `.git` points to a missing location" case in `tests/test-selftest-guard.sh` expected the literal `fatal: not a git repository`,
+  so it failed with a Git that words this case differently (for example `fatal: gitfile does not point to a valid repository: …`) first on `PATH`,
+  even though `selftest.sh` was fine. It now calls the same Git under the same conditions as `selftest.sh` and checks that the first line of that
+  answer appears in full after `git の答え: ` (an empty answer fails). A control case now checks that a copy whose `kit_answer` is reverted to the
+  old form (slicing without putting the lines into an array) fails (if that Git answers this case with two or more lines, the one-line case cannot
+  be built, so only the control is skipped with `LANES_PARTIAL`) (Issue #73).
 
 ### 変えたこと / Changed
 - dry-run（`run-claude.sh`・`run-gemini.sh`・`run-codex-review.sh`・`run-claude-review.sh`・`run-gemini-review.sh`・`run-qa.sh` の `--dry-run`）と
