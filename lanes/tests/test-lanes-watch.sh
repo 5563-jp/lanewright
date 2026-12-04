@@ -518,6 +518,117 @@ else: raise SystemExit('未定義の模擬応答')
         with mock.patch.object(watcher, "run_mark", side_effect=lambda path: None if path.endswith("again.pid") else real_mark(path)):
             check(lane not in watcher.finished_lanes(), ".pid を読めなかった label は、その回の一覧に入れない（別の実行が終わったとみなさない）")
         check(watcher.run_mark(str(mark_logs / "no-such.pid")) is None, "無い .pid の印は None")
+        # Issue #19: symlink・特殊ファイル・権限なし・logs のリンク化・確認途中の symlink 差し替えでは印を返さない
+        other_target = root / "outside-target.txt"
+        other_target.write_text("pid=9\n")
+        sym_pid = mark_logs / "sym.pid"
+        sym_pid.symlink_to(other_target)
+        stamp("sym.done", 9999)
+        check(watcher.run_mark(str(sym_pid)) is None and (str(mark_logs.parent), "sym") not in watcher.finished_lanes(),
+              "最初から symlink の .pid は印を返さず、終わったレーンにも数えない")
+        sym_pid.unlink()
+        (mark_logs / "sym.done").unlink()
+        fifo_pid = mark_logs / "fifo.pid"
+        os.mkfifo(fifo_pid)
+        check(watcher.run_mark(str(fifo_pid)) is None, "FIFO（名前付きパイプ）の .pid は待たずに None")
+        fifo_pid.unlink()
+        if os.geteuid() != 0:
+            unread_pid = mark_logs / "unreadable.pid"
+            stamp("unreadable.pid", 2000)
+            unread_pid.chmod(0)
+            try:
+                check(watcher.run_mark(str(unread_pid)) is None, "読み取り権限の無い .pid は None")
+            finally:
+                unread_pid.chmod(0o600)
+                unread_pid.unlink()
+        sym_logs = root / "sym-logs"
+        sym_logs.symlink_to(mark_logs)
+        check(watcher.run_mark(str(sym_logs / "again.pid")) is None, "親の logs が symlink なら辿らず None")
+        sym_logs.unlink()
+        # 親の logs を開いた直後に logs 自体が symlink へ差し替わった途中状態でも None
+        swap_dir_root = root / "swap-dir"
+        swap_logs = swap_dir_root / "logs"
+        swap_logs.mkdir(parents=True)
+        (swap_logs / "d.pid").write_text("pid=1\n")
+        target_file_ino = (swap_logs / "d.pid").stat().st_ino
+        real_fstat0 = os.fstat
+        dir_swapped = []
+        def hook_dir_swap(fd):
+            st = real_fstat0(fd)
+            if not dir_swapped and st.st_ino == target_file_ino:
+                dir_swapped.append(True)
+                moved = swap_dir_root / "logs.moved"
+                swap_logs.rename(moved)
+                swap_logs.symlink_to(moved)
+            return st
+        with mock.patch.object(os, "fstat", side_effect=hook_dir_swap):
+            got_dir_swap = watcher.run_mark(str(swap_logs / "d.pid"))
+        check(bool(dir_swapped) and got_dir_swap is None, "開いた直後に親の logs が symlink へ置き換わった途中状態でも None")
+        # 1 回目の確認（islink または開いた記述子の fstat）の直後に .pid が symlink や別ファイルへ置き換わる競合
+        race_lane = (str(mark_logs.parent), "race")
+        stamp("race.done", 3500)
+        for mode in ("symlink", "replace"):
+            stamp("race.pid", 3000)
+            target_ino = (mark_logs / "race.pid").stat().st_ino
+            real_islink, real_fstat = os.path.islink, os.fstat
+            swapped = []
+            def do_swap():
+                target_p = mark_logs / "race.pid"
+                if swapped:
+                    return
+                swapped.append(True)
+                if mode == "symlink":
+                    target_p.unlink()
+                    target_p.symlink_to(other_target)
+                else:
+                    alt = mark_logs / "race.alt"
+                    alt.write_text("pid=10\n")
+                    os.utime(alt, (3100, 3100))
+                    alt.replace(target_p)
+            def hook_islink(p):
+                res = real_islink(p)
+                if str(p).endswith("race.pid") and not res:
+                    do_swap()
+                return res
+            def hook_fstat(fd):
+                st = real_fstat(fd)
+                if st.st_ino == target_ino:
+                    do_swap()
+                return st
+            with mock.patch.object(os.path, "islink", side_effect=hook_islink), mock.patch.object(os, "fstat", side_effect=hook_fstat):
+                got_mid_swap = watcher.run_mark(str(mark_logs / "race.pid"))
+            check(bool(swapped) and got_mid_swap is None,
+                  f"確認の途中で .pid が {mode} へ置き換わった状態では印を返さない")
+            (mark_logs / "race.pid").unlink(missing_ok=True)
+        # .done が確認の途中で symlink に置き換わったときも完了扱いにしない
+        stamp("race.pid", 3000)
+        stamp("race.done", 3500)
+        done_ino = (mark_logs / "race.done").stat().st_ino
+        real_islink2, real_fstat2 = os.path.islink, os.fstat
+        done_swapped = []
+        def do_swap_done():
+            if done_swapped:
+                return
+            done_swapped.append(True)
+            done_p = mark_logs / "race.done"
+            done_p.unlink()
+            done_p.symlink_to(other_target)
+        def hook_done_islink(p):
+            res = real_islink2(p)
+            if str(p).endswith("race.done") and not res:
+                do_swap_done()
+            return res
+        def hook_done_fstat(fd):
+            st = real_fstat2(fd)
+            if st.st_ino == done_ino:
+                do_swap_done()
+            return st
+        with mock.patch.object(os.path, "islink", side_effect=hook_done_islink), mock.patch.object(os, "fstat", side_effect=hook_done_fstat):
+            seen_mid_done = watcher.finished_lanes()
+        check(bool(done_swapped) and race_lane not in seen_mid_done,
+              "確認の途中で .done が symlink へ置き換わった状態では完了扱いにしない")
+        (mark_logs / "race.pid").unlink(missing_ok=True)
+        (mark_logs / "race.done").unlink(missing_ok=True)
         for option, value in (("--interval", "0"), ("--interval", "nan"), ("--max-hours", "inf"), ("--max-hours", "-1"),
                               ("--quick-interval", "-1"), ("--quick-interval", "nan"), ("--quick-interval", "inf")):
             check(run(option, value).returncode == 2, f"不正値 {option}={value} を拒否")

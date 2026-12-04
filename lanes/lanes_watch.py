@@ -7,12 +7,13 @@ import math
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 
-from lanes_monitor import RUNS, discover_worktrees, mtime, watch_summary
+from lanes_monitor import RUNS, discover_worktrees, watch_summary
 
 # 監視の心拍がこれより古ければ止まったとみなす（5 分の見回りの 3 回分。定期の確認の間隔とは別）
 STALE_SECONDS = 15 * 60
@@ -93,16 +94,39 @@ def check(path):
     return code
 
 
-def run_mark(path):
-    """その実行の .pid を見分ける印（更新時刻とファイルの番号）。読めない・symlink なら None。
-    ランチャは回し直すたびに前の .pid を退避して新しく作るので、更新時刻が同じ（秒までしか残らない保存先）でも、ファイルの番号で別の実行と分かる。"""
-    try:
-        if os.path.islink(path):
-            return None
-        status = os.stat(path, follow_symlinks=False)
-        return status.st_mtime, status.st_ino
-    except OSError:
+def regular_stat(path):
+    """読める通常のファイルの状態を返す。親や対象が symlink・特殊ファイル・差し替えの途中・読めないときは None。"""
+    raw = os.fspath(path)
+    parent, name = os.path.dirname(raw) or ".", os.path.basename(raw)
+    if name in ("", ".", ".."):
         return None
+    dfd = fd = -1
+    try:
+        dfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+        opened = os.fstat(fd)
+        current = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        parent_now = os.stat(parent, follow_symlinks=False)
+        if (stat.S_ISDIR(parent_now.st_mode) and os.path.samestat(os.fstat(dfd), parent_now)
+                and stat.S_ISREG(opened.st_mode) and stat.S_ISREG(current.st_mode)
+                and os.path.samestat(opened, current)
+                and opened.st_mtime_ns == current.st_mtime_ns and opened.st_size == current.st_size):
+            return opened
+    except OSError:
+        pass
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if dfd >= 0:
+            os.close(dfd)
+    return None
+
+
+def run_mark(path):
+    """その実行の .pid を見分ける印（更新時刻とファイルの番号）。読めない・symlink・差し替えの途中なら None。
+    ランチャは回し直すたびに前の .pid を退避して新しく作るので、更新時刻が同じ（秒までしか残らない保存先）でも、ファイルの番号で別の実行と分かる。"""
+    status = regular_stat(path)
+    return (status.st_mtime, status.st_ino) if status is not None else None
 
 
 def finished_lanes():
@@ -118,8 +142,8 @@ def finished_lanes():
             mark = run_mark(os.path.join(worktree, "logs", label + ".pid"))
             if mark is None:
                 continue
-            done = mtime(os.path.join(worktree, "logs", label + ".done"))
-            if done and done >= mark[0]:
+            done = regular_stat(os.path.join(worktree, "logs", label + ".done"))
+            if done is not None and done.st_mtime and done.st_mtime >= mark[0]:
                 finished[worktree, label] = mark
     return finished
 
