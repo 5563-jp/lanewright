@@ -135,9 +135,13 @@ else
 fi
 # 出力先がソースと同じ場所でも、自身の出力ファイルだけを扱う。
 output_names=(fetch.log merge.log check.log check-state.json)
+# 出力先の名前に、普通のファイルでない物（FIFO・フォルダなど）やハードリンクがあれば、何も回さずに止める（exit 2）。
+# FIFO へ > で書くと相手が現れるまで止まり、ハードリンクへ書くと別の名前のファイルまで書き換えるため（本物の起動が logs/ に書く前の検査と同じ考え方）。
+# 確認済みの記録（passed.tsv）は、後で読むところが FIFO で止まるので、普通のファイルでなければ止める（追記だけなのでハードリンクは問わない）。
+# 確かめた後に差し替えられたときに備え、書くところも待たずに開いて確かめる（_common.sh の LANES_REGULAR_IO。下の write_out）
 check_outputs() {
 "$py" -I - "$wt" "$o" "$cache" "${output_names[@]}" <<'PY_OUTPUT'
-import os, subprocess, sys
+import os, stat, subprocess, sys
 wt, outdir, cache = sys.argv[1:4]
 def collect_tracked(root_dir, visited=None):
     if visited is None:
@@ -160,14 +164,31 @@ for path in [cache] + [os.path.join(outdir, name) for name in sys.argv[4:]]:
     if path in tracked or os.path.islink(path):
         print("出力先に追跡済みファイルまたはリンクがあるため停止する", file=sys.stderr)
         sys.exit(2)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        continue
+    if not stat.S_ISREG(st.st_mode) or (path != cache and st.st_nlink != 1):
+        print("出力先に普通のファイルでない物（FIFO・フォルダなど）かハードリンクがあるため停止する: " + path, file=sys.stderr)
+        sys.exit(2)
 PY_OUTPUT
 }
 [ "$query" = 1 ] || check_outputs || exit 2
+if [ "$query" = 0 ]; then
+  # 出力先へ書く部品（_common.sh の LANES_REGULAR_IO。待たずに開き、普通のファイル（ハードリンクでない）と確かめてから書く。
+  # write <path> <cmd...> は <path> を標準出力・標準エラーにして <cmd> を exec する（> <path> 2>&1 と同じ。終了コード・pid もそのコマンドのもの）
+  regular_io=$(LANES_DIR="$lanes_dir" zsh -fc 'source "$LANES_DIR/_common.sh" && print -r -- "$LANES_REGULAR_IO"' 2>/dev/null) || regular_io=""
+  [ -n "$regular_io" ] || { echo "出力先へ書く部品（_common.sh の LANES_REGULAR_IO）を読めない" >&2; exit 2; }
+fi
+write_out() { "$py" -I -c "$regular_io" write "$@"; }
+# 失敗したときのログの末尾。読むところも待たずに開いて普通のファイルか確かめる（書くのを断った・確かめた後に FIFO へ
+# 差し替えられたときは何も出さない。tail で名前を開くと FIFO で止まる）。symlink は読まない
+log_tail() { [ -L "$1" ] || "$py" -I -c "$regular_io" read "$1" 2>/dev/null | tail -5; return 0; }
 if [ "$query" = 0 ] && git remote get-url origin >/dev/null 2>&1; then
-  git fetch -q origin > "$o/fetch.log" 2>&1 || { echo "fetch=FAIL"; tail -5 "$o/fetch.log" 2>/dev/null; exit 1; }
+  write_out "$o/fetch.log" git fetch -q origin || { echo "fetch=FAIL"; log_tail "$o/fetch.log"; exit 1; }
 fi
 if [ -n "$merge" ]; then
-  git merge --no-edit "$merge" > "$o/merge.log" 2>&1 || { echo "merge=FAIL"; tail -5 "$o/merge.log"; exit 1; }
+  write_out "$o/merge.log" git merge --no-edit "$merge" || { echo "merge=FAIL"; log_tail "$o/merge.log"; exit 1; }
   # 取り込んだ履歴が出力先を追跡対象にしていても、検証ログでソースを上書きしない。
   check_outputs || exit 2
   # 取り込んだ履歴で .lanes/check.sh が増減していれば選び直す
@@ -983,9 +1004,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-: > "$o/check-state.json" || exit 1
+write_out "$o/check-state.json" < /dev/null || exit 1
+# check.log は、監督役ごと書く部品で包む（部品は check.log を標準出力・標準エラーにして監督役を exec するので、$! は監督役の pid のまま。
+# シェルの関数（write_out）を & で呼ぶと $! がサブシェルの pid になり、stop_check が監督役を止められないので、ここだけ直に起動する）
 LANES_CHECK_PORT=$port LANES_CHECK_OUTDIR=$o \
-  "$py" -I -c "$guard" supervise-state "$o/check-state.json" bash -c "$check_cmd" > "$o/check.log" 2>&1 < /dev/null & pp=$!
+  "$py" -I -c "$regular_io" write "$o/check.log" "$py" -I -c "$guard" supervise-state "$o/check-state.json" bash -c "$check_cmd" < /dev/null & pp=$!
 read_pp_start || true
 r=0
 wait "$pp" || r=$?
