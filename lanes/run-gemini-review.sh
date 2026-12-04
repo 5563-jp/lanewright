@@ -874,7 +874,7 @@ pending_note="$unresolved_note"; blocking_previous=0
 if [[ -n "$unresolved_note" && "$resolved" != YES ]]; then
   # 前回の軽微な指摘も保存対象。今回の本文から省かれていても取りこぼさない
   defer_previous=0
-  if (( round >= 3 && rc == 0 && sev[P0] + sev[P1] == 0 )) && [[ ( "$verdict" == 'VERDICT: CLEAN' || "$verdict" == 'VERDICT: NEEDS_FIX' ) && "$checks" == COMPLETE ]]; then
+  if (( round >= 3 && rc == 0 && sev[P0] + sev[P1] == 0 )) && [[ "$verdict" == 'VERDICT: CLEAN' && "$checks" == COMPLETE ]]; then
     defer_previous=1
   fi
   previous_rc=0

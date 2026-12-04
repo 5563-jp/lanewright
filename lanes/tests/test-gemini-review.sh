@@ -449,6 +449,24 @@ STUB_AGY_RESPONSE=$'- [P2] 今回の残件\\nCHECKS: typecheck=NA lint=NA unit=N
 has "$L/dp-r3.done" 'VERDICT: CLEAN'; has "$L/dp-r3.done" 'gate=MERGE_WITH_FOLLOWUP'
 has "$L/dp.followups.md" '前回の残件'
 pass "最終の VERDICT 行が無い応答は、round 3 以降・必須検証の使い回し・P2 だけでも EXIT:3・NONE（後回し・昇格・前回の指摘の後回し・記録の保存をしない）。明示の NEEDS_FIX なら今までどおり後回しで通す"
+# Issue #66: 前回が P2/P3 のみ・round 3 以降・必須検証成功でも、今回の本文に印の無い指摘があり VERDICT: NEEDS_FIX（印付き 0 件）なら
+# 後回しへ引き上げず GATE: FIX で止める。対照として今回の本文に印付きの [P3] が 1 件あれば今までどおり後回しで通す
+newrepo ut; L="$wt/logs"
+STUB_AGY_RESPONSE=$'- [P2] 前回の軽微な指摘\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: NEEDS_FIX' grv 0 ut-r2
+change '直した'
+STUB_AGY_RESPONSE=$'- 入力値の境界検査が抜けている\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: NEEDS_FIX' grv 0 ut-r3
+has "$L/ut-r3.done" 'VERDICT: NEEDS_FIX'; has "$L/ut-r3.done" 'gate=FIX'
+has "$L/ut-r3.evidence.md" 'GATE: FIX'
+[[ ! -e "$L/ut.followups.md" ]] || fail "今回の NEEDS_FIX に重大度付きの指摘が無いのに後回し票へ保存した"
+[[ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["last_gate"])' "$L/.ut.review-state")" == FIX ]] \
+  || fail "今回の印無し指摘+NEEDS_FIX の記録が last_gate=FIX になっていない"
+newrepo utp3; L="$wt/logs"
+STUB_AGY_RESPONSE=$'- [P2] 前回の軽微な指摘\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: NEEDS_FIX' grv 0 utp3-r2
+change '直した'
+STUB_AGY_RESPONSE=$'- [P3] 今回の軽微な指摘\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: NEEDS_FIX' grv 0 utp3-r3
+has "$L/utp3-r3.done" 'VERDICT: CLEAN'; has "$L/utp3-r3.done" 'gate=MERGE_WITH_FOLLOWUP'
+has "$L/utp3.followups.md" '今回の軽微な指摘'; has "$L/utp3.followups.md" '前回の軽微な指摘'
+pass "round 3 以降で前回が P2/P3 のみでも、今回の NEEDS_FIX に重大度付きの指摘が無ければ GATE: FIX で止め、印付きの [P3] があれば後回し票へ保存して通す"
 newrepo chk; L="$wt/logs"
 mkdir -p "$L"   # logs/ が無い初回の起動では .done を作らない決まりなので、先に作っておく（logs/ は git に無視されている）
 export LANES_CHECK_CMD=/usr/bin/true STUB_AGY_RESPONSE="$CLEAN"
