@@ -427,13 +427,13 @@ r, argv, done = launch(wt, 'p3-r3', body='- [P3] 文言の残件')
 check('P3のみ-後回し票保存', '文言の残件' in (wt / 'logs' / 'p3.followups.md').read_text())
 checks_line = 'CHECKS: typecheck=PASS lint=PASS unit=PASS build=PASS'
 skip_line = 'CHECKS: typecheck=PASS lint=PASS unit=PASS build=SKIP'
-# 前回から残る軽微な指摘は、本文から省かれていても後回し票へ移してから通す。
+# 前回から残る軽微な指摘は、本文から省かれていても（今回が CLEAN か印付きの P2/P3 なら）後回し票へ移してから通す。
 for level in ('P2', 'P3'):
-    for repeated in (False, True, 'omitted-needs-fix'):
+    for repeated in (False, True):
         previous_wt, _ = repo(f'previous-{level}-{repeated}')
         previous = f'[{level}] 前回から残る指摘\n  再現条件を保持する'
         launch(previous_wt, 'review-r2', body=previous+'\n'+skip_line+'\nVERDICT: NEEDS_FIX')
-        body = (previous+'\n' if repeated is True else '')+skip_line+'\nVERDICT: '+('NEEDS_FIX' if repeated == 'omitted-needs-fix' else 'CLEAN')
+        body = (previous+'\n' if repeated is True else '')+skip_line+'\nVERDICT: CLEAN'
         r, argv, done = launch(previous_wt, 'review-r3', body=body)
         followup = previous_wt/'logs/review.followups.md'
         saved = followup.read_text() if followup.exists() else ''
@@ -444,6 +444,39 @@ for level in ('P2', 'P3'):
         check(f'前回の{level}の引継ぎ指示-{repeated}', '前回から残る指摘' in dev and '後回し票' in dev)
         r, argv, done = launch(previous_wt, 'review-r4')
         check(f'後回し票へ保存後の再利用-{level}-{repeated}', argv is None and 'VERDICT: CLEAN' in done)
+    # 今回の判定が明示の NEEDS_FIX なのに重大度の印が付いた指摘が 0 件のときは、後回しへ引き上げず FIX で止める（Issue #66）
+    previous_wt, _ = repo(f'previous-{level}-omitted-needs-fix')
+    launch(previous_wt, 'review-r2', body=f'[{level}] 前回から残る指摘\n  再現条件を保持する\n'+skip_line+'\nVERDICT: NEEDS_FIX')
+    r, argv, done = launch(previous_wt, 'review-r3', body=skip_line+'\nVERDICT: NEEDS_FIX')
+    state = json.loads((previous_wt/'logs/.review.review-state').read_text())
+    check(f'前回の{level}があっても今回NEEDS_FIXで印付き0件なら止める',
+          r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'gate=FIX' in done
+          and not (previous_wt/'logs/review.followups.md').exists() and state['last_gate'] == 'FIX')
+# Issue #66: 前回が P2/P3 のみ・round 3・必須検証成功でも、今回の本文に印の無い指摘があり VERDICT: NEEDS_FIX（印付き 0 件）なら
+# 後回し票へ引き上げず GATE: FIX で止める（Codex・Claude とも）。対照として今回の本文に印付きの [P3] が 1 件あれば後回しで通す。
+for claude in (False, True):
+    kind = 'claude' if claude else 'codex'
+    u_wt, _ = repo(f'untagged-current-{kind}')
+    (u_wt / 'a.txt').write_text('r2変更'); git(u_wt, 'commit', '-qam', 'test: r2変更')
+    launch(u_wt, 'review-r2', claude=claude, body='- [P2] 前回の軽微な指摘\n'+skip_line+'\nVERDICT: NEEDS_FIX')
+    (u_wt / 'a.txt').write_text('r3変更'); git(u_wt, 'commit', '-qam', 'test: r3変更')
+    r, argv, done = launch(u_wt, 'review-r3', claude=claude,
+                           body='- 入力値の境界検査が抜けている\n'+skip_line+'\nVERDICT: NEEDS_FIX')
+    ev = (u_wt / 'logs' / 'review-r3.evidence.md').read_text()
+    st = json.loads((u_wt / 'logs' / '.review.review-state').read_text())
+    check(f'今回の印無し指摘+NEEDS_FIXは後回しにせずGATE:FIXで止める-{kind}',
+          r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'gate=FIX' in done and 'GATE: FIX' in ev
+          and not (u_wt / 'logs' / 'review.followups.md').exists() and st['last_gate'] == 'FIX')
+    c_wt, _ = repo(f'tagged-p3-current-{kind}')
+    (c_wt / 'a.txt').write_text('r2変更'); git(c_wt, 'commit', '-qam', 'test: r2変更')
+    launch(c_wt, 'review-r2', claude=claude, body='- [P2] 前回の軽微な指摘\n'+skip_line+'\nVERDICT: NEEDS_FIX')
+    (c_wt / 'a.txt').write_text('r3変更'); git(c_wt, 'commit', '-qam', 'test: r3変更')
+    r, argv, done = launch(c_wt, 'review-r3', claude=claude,
+                           body='- [P3] 今回の軽微な指摘\n'+skip_line+'\nVERDICT: NEEDS_FIX')
+    saved_c = (c_wt / 'logs' / 'review.followups.md').read_text()
+    check(f'対照-今回の印付きP3+NEEDS_FIXは後回し票へ保存してCLEAN-{kind}',
+          r.returncode == 0 and 'VERDICT: CLEAN' in done and 'gate=MERGE_WITH_FOLLOWUP' in done
+          and '今回の軽微な指摘' in saved_c and '前回の軽微な指摘' in saved_c)
 for prior in ('P0', 'P1', 'unknown'):
     previous_wt, _ = repo('previous-blocker-'+prior)
     previous = ('必須検証が未実施' if prior == 'unknown' else f'[{prior}] 前回の重大な指摘\n[P2] 前回の軽微な指摘')
