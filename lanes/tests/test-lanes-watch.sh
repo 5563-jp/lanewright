@@ -366,6 +366,13 @@ else: raise SystemExit('未定義の模擬応答')
         check(got.last is None and not got.err, "司令塔が Claude でなければ、印を書けなくても注意を出さない")
         got = mark_watch(None, ["QUIET", "QUIET", "想定外の結果"], commander="claude", until_wake=False)
         check(watcher.NO_SESSION_NOTE not in got.err, "常駐の見張りでは、印の注意を出さない")
+        class ClosedStderr(io.StringIO):
+            def write(self, _text):
+                raise BrokenPipeError("模擬の閉じた標準エラー")
+        with mock.patch.dict(os.environ, {"LANES_COMMANDER": "claude"}), mock.patch.object(sys, "stderr", ClosedStderr()):
+            os.environ.pop(watcher.SESSION_ENV, None)
+            result = clock_watch(["QUIET", woke], lambda: {})
+        check(result.code == 0 and result.out.startswith(woke), "印の注意を書けない（標準エラーが閉じている）ときも、見張りはいつもどおり動く")
 
         # 子の準備完了後に待機時間0を渡す。起動に0.36秒以上かかっても同じ回収経路を通る。
         real_popen = subprocess.Popen
