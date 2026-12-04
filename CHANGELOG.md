@@ -179,6 +179,22 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   just-detached grandchild" case now matches the batched form (a list of process IDs); what it checks is unchanged) (Issue #57).
 
 ### 変えたこと / Changed
+- `lanes/hooks/claude-stop-watch-guard.sh`・`lanes/lanes_watch.py`: Stop フックが「このセッションが司令塔として見張りを使っている」を決めるのに、やりとりの記録のコマンドの文字をシェルの文法を真似て読むのをやめ、
+  実際に動いた見張りが残す印で見分けるようにした。`lanes-watch.sh --until-wake` の見張りは、動き始めたときから、Claude Code が Bash ツールのコマンドに渡すセッションの番号
+  （環境変数 `CLAUDE_CODE_SESSION_ID`。Stop フックに渡る `session_id` と同じ値）を心拍の記録（`.lanes-watch.heartbeat`）の `session` に書き、フックはそれがこのセッションと完全に一致したときだけ止める
+  （`--check` が `WATCH OK` でない・動いているレーンか次工程待ちがある、の条件と、2 回目は止めない・失敗したら止めない、は今までどおり）。
+  コマンドの書き方の端の形（`env -S`・`$((`・行継続の終わりの印・子のシェルへ渡るヒアドキュメントなど）で見落とす・見張りを使っていないセッションを止める、が無くなった（Issue #67）。
+  登録のしかたは変わらない。`--until-wake` なしの常駐が動き始めると印は消える。`env -i` で環境を空にした起動・Claude Code の外からの起動は印を書けないので知らせない
+  （`LANES_COMMANDER=claude` のときは、その見張りが標準エラーに注意を 1 行出す）。**キットを更新したら、動いている見張りを一度かけ直す**（更新前のコードで動いている見張りは印を書かないので、かけ直すまでフックは知らせない）。
+  / `lanes/hooks/claude-stop-watch-guard.sh` and `lanes/lanes_watch.py`: the Stop hook no longer decides whether the session is the commander by parsing the shell
+  commands in the transcript. A `lanes-watch.sh --until-wake` watcher now writes the session ID that Claude Code passes to Bash tool commands
+  (`CLAUDE_CODE_SESSION_ID`, the same value as the Stop hook's `session_id`) into the `session` field of its heartbeat (`.lanes-watch.heartbeat`) from the moment it starts,
+  and the hook blocks only when that value exactly matches its own session (the `--check`-not-`WATCH OK` and running/waiting-lane conditions, never blocking the second time,
+  and never blocking on failure are unchanged). Edge cases of command syntax (`env -S`, `$((`, line-continued delimiters, here-documents passed to child shells, and so on)
+  no longer cause missed launches or blocks in sessions that do not use the watcher (Issue #67). Hook registration is unchanged. Starting a resident watcher (without `--until-wake`)
+  clears the mark. Watchers started with an emptied environment (`env -i`) or from outside Claude Code cannot write the mark, so the hook does not report them
+  (with `LANES_COMMANDER=claude` such a watcher prints a one-line note on stderr). **After updating the kit, re-arm the running watcher once** (a watcher running the old code
+  writes no mark, so the hook stays silent until it is re-armed).
 - 説明: `lanes/README.md` の 12 章（`detach-run.sh`）の起動例を `zsh -f` にそろえ（スクリプトより先に利用者の `.zshenv` を動かさない）、`parameters` という名前の
   環境変数があると `detach-run.sh` が exit 2 で止まること（zsh の特別な表と同じ名前。キットのランチャもこの表を読む）と、端末を起動ログにできることを書いた（Issue #27・#31）。
   / Docs: the launch example in chapter 12 of `lanes/README.md` (`detach-run.sh`) now uses `zsh -f` (so the user's `.zshenv` does not run first),

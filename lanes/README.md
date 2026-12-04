@@ -133,7 +133,7 @@ Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS �
 | `lanes-status.sh` | `<worktree> [label] [--tail N]` | レーンの生死を 1 行で返す（4 章）。label 省略で全 label |
 | `lanes-monitor.sh` | `[--no-append] [--reset] [--allow-redeploy]` | 1 回分の巡回。`LANES_RUNS_ROOT` の下で `logs/*.pid` を持つ作業場所を探し（`_`・`.` 始まり、退避済み、シンボリックリンクは除外）、`origin` が分かる GitHub リポジトリだけ open PR を照会。前回状態と比べて 1 行目に `WAKE: <理由>` か `QUIET` を出し、新しく終わったものと要対応は省略せず全件出す。`gh`（GitHub の CLI）が無い・未ログインなら PR の照会は黙って飛ばし、直前の PR 状態をそのまま保持する |
 | `lanes-watch.sh` | `[--until-wake] [--interval 秒] [--quick-interval 秒] [--max-hours 時間]` / `--check` | 5 分ごとのウォッチ（レーンが終わったときは、次の 5 分を待たずに見回る）と定期の生存確認（既定 10 分ごと。`LANES_CHECK_INTERVAL_MIN`。5 章） |
-| `hooks/claude-stop-watch-guard.sh` | （Claude Code の Stop フックとして登録） | 司令塔のセッションが 5 分の見張りをかけ直さないまま返事を終えるのを止める（引用・括弧のグループ・`;` を含むパス・`env -i` などの前置きのコマンドとそのオプション付きの起動を見分け、`grep` や構文検査・場所確認などは拾わない。迷う書き方は止める安全側に倒す: 関数を定義しただけの本体の中の起動・前置きやシェルの未知のオプション・終わりの印の行が見つからないヒアドキュメントの本文は、見張りの起動と数える。見張りを使っていないセッションがこの書き方で止まっても、言われるのは「見張りをかけ直す」だけで、止めた後の 2 回目は止めない。[docs/commander-claude.md](../docs/commander-claude.md)） |
+| `hooks/claude-stop-watch-guard.sh` | （Claude Code の Stop フックとして登録） | 司令塔のセッションが 5 分の見張りをかけ直さないまま返事を終えるのを止める（司令塔かどうかは、コマンドの書き方ではなく、`--until-wake` の見張りが動き始めたときに心拍の記録へ残す「起動したセッションの番号」の印で見分ける。印がこのセッションと完全に一致したときだけ止め、見張りを起動していない・別のセッションが起動したセッションには何もしない。止めた後の 2 回目は止めない。[docs/commander-claude.md](../docs/commander-claude.md)） |
 
 `lanes-monitor.sh` の状態は `$LANES_RUNS_ROOT/.lanes-monitor-state.json`（`.lock` で排他）、履歴は `$LANES_RUNS_ROOT/lanes-monitor-now.txt` に 1 行追記します（`--no-append` で止める）。`--reset` は既読状態を捨てて読み直します。
 

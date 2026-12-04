@@ -4,7 +4,7 @@ set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
 source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 python3 -B - "$(cd "$(dirname "$0")/.." && pwd)" <<'PY'
-import contextlib, io, json, os, pathlib, signal, subprocess, sys, tempfile, time
+import contextlib, io, json, os, pathlib, signal, subprocess, sys, tempfile, time, uuid
 from types import SimpleNamespace
 from unittest import mock
 
@@ -326,6 +326,47 @@ else: raise SystemExit('未定義の模擬応答')
               and result.out == "QUIET\nQUIET\nWAKE: lanes-monitor の実行失敗（親が確認）\n",
               "終わらない常駐（--until-wake なし）でも同じ軽い確認で見回りを早める")
 
+        # Stop フックの印: --until-wake の見張りは、起動したセッションの番号（CLAUDE_CODE_SESSION_ID）を
+        # 心拍の記録の "session" に、最初の記録から最後の記録まで書き続ける。常駐・形の違う値では書かない
+        session = str(uuid.uuid4())   # 作り物のセッションの番号（実行時に組み立てる）
+        def mark_watch(value, monitor_lines, commander="grok", **options):
+            # value が None なら環境変数を外す。最初の見回りの時点の記録（最初の書き込み）と、終わった後の記録・標準エラーを返す
+            heartbeat.unlink(missing_ok=True)
+            first_seen = []
+            lines = iter(monitor_lines)
+            def patrol(_monitor, _timeout):
+                if not first_seen:
+                    first_seen.append(read_json(heartbeat).get("session"))
+                return 0, next(lines) + "\n"
+            with mock.patch.dict(os.environ, {"LANES_COMMANDER": commander}), contextlib.redirect_stderr(io.StringIO()) as err:
+                os.environ.pop(watcher.SESSION_ENV, None)
+                if value is not None:
+                    os.environ[watcher.SESSION_ENV] = value
+                result = clock_watch(patrol, lambda: {}, **options)
+            return SimpleNamespace(first=first_seen[0] if first_seen else None, last=read_json(heartbeat).get("session"),
+                                   err=err.getvalue(), out=result.out, code=result.code)
+        got = mark_watch(session, ["QUIET", woke])
+        check(got.code == 0 and got.first == session and got.last == session,
+              "--until-wake の見張りは、起動したセッションの番号を最初の記録から終わりの記録まで書く")
+        got = mark_watch(session, ["想定外の結果"])
+        check(got.code == 2 and got.last == session, "見回りの失敗で終わるときの記録にもセッションの番号を書く")
+        got = mark_watch(session, ["QUIET"] * 3, max_hours=1 / 3600)
+        check(got.code == 0 and got.out.startswith("打ち切り:") and got.last == session, "打ち切りで終わるときの記録にもセッションの番号を書く")
+        got = mark_watch(session, ["QUIET", "QUIET", "想定外の結果"], until_wake=False)
+        check(got.first is None and got.last is None, "常駐（--until-wake なし）の見張りはセッションの番号を書かない")
+        for bad in ("a b", "../x", "-x", "x" * 129, ""):
+            got = mark_watch(bad, ["QUIET", woke])
+            check(got.code == 0 and got.first is None and got.last is None, f"形の違うセッションの番号（{bad[:12]!r}）は書かない")
+        got = mark_watch(None, ["QUIET", woke], commander="claude")
+        check(got.last is None and watcher.NO_SESSION_NOTE in got.err and watcher.NO_SESSION_NOTE not in got.out,
+              "司令塔が Claude で印を書けない --until-wake は、標準エラーにだけ注意を出す")
+        got = mark_watch(session, ["QUIET", woke], commander="claude")
+        check(got.last == session and not got.err, "司令塔が Claude でも、印を書けたら注意を出さない")
+        got = mark_watch(None, ["QUIET", woke])
+        check(got.last is None and not got.err, "司令塔が Claude でなければ、印を書けなくても注意を出さない")
+        got = mark_watch(None, ["QUIET", "QUIET", "想定外の結果"], commander="claude", until_wake=False)
+        check(watcher.NO_SESSION_NOTE not in got.err, "常駐の見張りでは、印の注意を出さない")
+
         # 子の準備完了後に待機時間0を渡す。起動に0.36秒以上かかっても同じ回収経路を通る。
         real_popen = subprocess.Popen
         def prepared_monitor(*args, **kwargs):
@@ -370,19 +411,19 @@ else: raise SystemExit('未定義の模擬応答')
                 second_signals.append(signal.SIGINT)
                 os.kill(os.getpid(), signal.SIGINT)
             return real_killpg(pgid, sig)
-        def write_with_second_signal(path, started, result):
+        def write_with_second_signal(path, started, result, **options):
             if result.startswith("停止:"):
                 for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
                     second_signals.append(sig)
                     os.kill(os.getpid(), sig)
                     watcher.stop(sig, None)
-            return real_write_heartbeat(path, started, result)
+            return real_write_heartbeat(path, started, result, **options)
         stop_subprocess = SimpleNamespace(Popen=stop_monitor, run=subprocess.run,
                                           TimeoutExpired=subprocess.TimeoutExpired,
                                           DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE)
         handlers = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
         try:
-            with (mock.patch.dict(os.environ, env),
+            with (mock.patch.dict(os.environ, {**env, watcher.SESSION_ENV: session}),
                   mock.patch.object(sys, "argv", ["lanes_watch.py", "--until-wake"]),
                   mock.patch.object(watcher, "subprocess", stop_subprocess),
                   mock.patch.object(watcher.os, "killpg", side_effect=killpg_with_second_signal),
@@ -396,6 +437,7 @@ else: raise SystemExit('未定義の模擬応答')
         check(stop_code == 143 and second_signals == [signal.SIGINT, signal.SIGTERM, signal.SIGINT, signal.SIGHUP]
               and read_json(heartbeat)["result"] == "停止: シグナルを受信",
               "停止処理中に 2 回目以降のシグナルが来ても子回収・heartbeat・排他後片付けを完了")
+        check(read_json(heartbeat).get("session") == session, "シグナルで止まったときの記録にもセッションの番号を書く")
 
         kill_signals = []
         def timeout_then_signal_monitor(*args, **kwargs):
