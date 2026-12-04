@@ -538,6 +538,144 @@ o=$(run --force)
 has "入力を書き換えない確認に戻せば、また記録する" "$o" '^recorded=.*full'
 rm -rf node_modules .vinext sub next-env.d.ts .cloudflare/types .cloudflare/output
 
+# ---- 追加テスト 5f: 設定ファイル（LANES_CONF）でパッケージ配下の生成物フォルダを足す（Issue #24）----
+# 前の節（5c・5d）が .git/info/exclude に足した packages/・dist/ は、フォルダごと無視して下の .gitignore の例外
+# （!packages/*/dist/tracked.js）を効かなくする。この節の無視の範囲は下の .gitignore だけで決める
+grep -vxE 'packages/|dist/' .git/info/exclude > "$real_root/exclude.5f" || true
+mv "$real_root/exclude.5f" .git/info/exclude
+cat > .gitignore <<'G'
+node_modules/
+packages/*/node_modules/
+packages/*/dist/*
+!packages/*/dist/tracked.js
+!packages/*/dist/unignored.js
+packages/*/*/dist/
+apps/*/dist/
+.lanes/
+lanes.conf
+G
+mkdir -p packages/pkg-a/dist packages/pkg-a/node_modules/real-dep packages/a/b/dist apps/web/dist scripts
+echo "export const keep = 1;" > packages/pkg-a/dist/tracked.js
+cat > scripts/gen5f.sh <<'SH'
+#!/bin/sh
+set -e
+# 環境変数で持ち込んだ生成物設定が子プロセス（確認コマンド）に渡っていないことも確かめる
+if [ -n "${LANES_GENERATED_EXTRA_DIRS:-}" ] || [ -n "${LANES_GENERATED_DIRS:-}" ]; then
+  echo "LEAKED_GENERATED_ENV" >&2
+  exit 9
+fi
+v="$$-$(date +%s)"
+mkdir -p packages/pkg-a/dist packages/pkg-a/node_modules/.vite/deps
+echo "export default '$v';" > packages/pkg-a/dist/index.js
+echo "{\"v\":\"$v\"}" > packages/pkg-a/node_modules/.vite/deps/_metadata.json
+if [ -n "${GEN5F_TOUCH:-}" ]; then echo "$v" >> "$GEN5F_TOUCH"; fi
+SH
+cat > package.json <<'J'
+{"name":"t","private":true,"scripts":{"typecheck":"sh scripts/gen5f.sh","test":"echo 3 件 OK","build":"echo build","smoke:iphone":"echo SMOKE_OK"}}
+J
+# 準備の commit が通らなければ、以下は未 commit の .gitignore を見るだけになるので止める
+git add .gitignore packages/pkg-a/dist/tracked.js scripts/gen5f.sh package.json && git commit -qm "5f: モノレポのパッケージ配下の生成物" \
+  || { echo "5f の準備の commit に失敗（.git/info/exclude か .gitignore の無視の範囲を見直す）" >&2; exit 1; }
+[ -z "$(git status --porcelain --untracked-files=all)" ] || { echo "5f の準備の後に未 commit・未追跡のファイルが残った:" >&2; git status --porcelain --untracked-files=all >&2; exit 1; }
+echo "module.exports = 1" > packages/pkg-a/node_modules/real-dep/index.js
+echo "nested" > packages/a/b/dist/index.js
+echo "web" > apps/web/dist/index.js
+
+# 1) 既定（設定なし）ではパッケージ配下の dist/・node_modules/.vite/ は入力なので記録しない
+rm -rf packages/pkg-a/dist/index.js packages/pkg-a/node_modules/.vite
+o=$(run --force 2>&1)
+hasnt "既定ではパッケージ配下の dist/・node_modules/.vite/ を書く確認を記録しない" "$o" '^recorded='
+has "既定ではパッケージ配下の出力変化を入力の変化として検出する" "$o" '検証中に入力が変化したため記録しない'
+
+# 2) 作業ツリー内のファイルや環境変数からは足せない（子プロセスにも渡さない）
+mkdir -p .lanes
+printf 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist packages/*/node_modules/.vite"\n' > lanes.conf
+cp lanes.conf .lanes/lanes.conf
+o=$(LANES_GENERATED_EXTRA_DIRS="packages/*/dist packages/*/node_modules/.vite" LANES_GENERATED_DIRS="packages/*/dist" run --force 2>&1)
+has "環境変数を付けても子プロセスへ漏らさず確認自体は通る" "$o" '^check=0（'
+hasnt "作業ツリー内ファイルや環境変数ではパッケージ配下を生成物にできない" "$o" '^recorded='
+rm -rf .lanes lanes.conf
+
+# 3) キットの設定ファイル（LANES_CONF）で足すと記録・再利用でき、外からの環境変数上書きも効かない
+mono_conf="$real_root/mono.conf"
+printf 'LANES_GENERATED_EXTRA_DIRS="${LANES_GENERATED_EXTRA_DIRS:-packages/*/dist/\n  packages/*/node_modules/.vite}"\n' > "$mono_conf"
+o=$(LANES_CONF="$mono_conf" LANES_GENERATED_EXTRA_DIRS="apps/*/dist" run --force 2>&1)
+has "LANES_CONF でパッケージ配下の生成物を足すと記録する" "$o" '^recorded=.*full'
+o=$(LANES_CONF="$mono_conf" run 2>&1)
+has "LANES_CONF が同じなら same-tree で省略する" "$o" '^check=0 SKIP\(same-tree\)'
+qo=$(LANES_CONF="$mono_conf" q 2>/dev/null)
+has "LANES_CONF が同じなら問い合わせも reuse=yes" "$qo" '^reuse=yes$'
+
+# 生成物の中身が変わったら使い回さない
+echo tampered >> packages/pkg-a/dist/index.js
+qo=$(LANES_CONF="$mono_conf" q 2>/dev/null)
+has "パッケージ配下の生成物が変わったら問い合わせは reuse=no" "$qo" '^reuse=no reason=input-changed$'
+o=$(LANES_CONF="$mono_conf" run 2>&1)
+hasnt "パッケージ配下の生成物が変わったら省略しない" "$o" '^skip=same-tree'
+has "パッケージ配下の生成物が変わった後に回し直せば再度記録する" "$o" '^recorded=.*full'
+
+# 4) 設定ファイル（LANES_GENERATED_EXTRA_DIRS）を変えたら、該当ファイルが増えていなくても前の記録を使い回さない
+mono_conf2="$real_root/mono2.conf"
+printf 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist packages/*/node_modules/.vite services/*/dist"\n' > "$mono_conf2"
+# LANES_CONF のパス自体が同じでも、中身の LANES_GENERATED_EXTRA_DIRS が変われば指紋が変わることを確かめる
+cp "$mono_conf2" "$mono_conf"
+qo=$(LANES_CONF="$mono_conf" q 2>/dev/null)
+has "同じ LANES_CONF パスでも設定値が変わったら問い合わせは reuse=no" "$qo" '^reuse=no reason=input-changed$'
+o=$(LANES_CONF="$mono_conf" run 2>&1)
+hasnt "設定値が変わったら前の記録を使い回さない" "$o" '^skip=same-tree'
+has "新しい設定値で再度記録する" "$o" '^recorded=.*full'
+
+# 5) 追跡ファイル・git が無視していない未追跡ファイル・2 段深いパス（* は 1 段のみ）・未指定の apps/*/dist・パッケージ本体は入力のまま
+for t in packages/pkg-a/dist/tracked.js packages/pkg-a/dist/unignored.js packages/a/b/dist/index.js apps/web/dist/index.js packages/pkg-a/node_modules/real-dep/index.js; do
+  o=$(LANES_CONF="$mono_conf" GEN5F_TOUCH="$t" run --force 2>&1)
+  hasnt "設定があっても入力 $t が変わったら記録しない" "$o" '^recorded='
+  has "設定があっても入力 $t の変化を検出する" "$o" '検証中に入力が変化したため記録しない'
+  case "$t" in
+    packages/pkg-a/dist/tracked.js) git checkout -q -- "$t" ;;
+    packages/pkg-a/dist/unignored.js) rm -f "$t" ;;
+  esac
+done
+
+# 5b) 先頭の段が * の定義（*/dist）を足しても、logs/ の中（logs/dist/x。git は 5d から logs/ を無視。ランチャの記録の台帳に無い名前）は
+#     入力のまま。触らなければ記録し、確認コマンドが書き換えたら入力の変化として記録しない
+star_conf="$real_root/star.conf"
+printf 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist packages/*/node_modules/.vite */dist"\n' > "$star_conf"
+mkdir -p logs/dist && echo v0 > logs/dist/x
+o=$(LANES_CONF="$star_conf" run --force 2>&1)
+has "*/dist を足しても、logs/dist/x を触らなければ記録する" "$o" '^recorded=.*full'
+o=$(LANES_CONF="$star_conf" GEN5F_TOUCH=logs/dist/x run --force 2>&1)
+hasnt "*/dist を足しても、logs/dist/x が変わったら記録しない" "$o" '^recorded='
+has "*/dist を足しても、logs/dist/x の変化を入力の変化として検出する" "$o" '検証中に入力が変化したため記録しない'
+rm -rf logs/dist "$star_conf"
+
+# 6) 不正な設定値（**・部分一致・* のみ・絶対パス・..・.git・logs・配列）は exit 2 で止まる
+bad_conf="$real_root/bad-gen.conf"
+for bad_line in \
+  'LANES_GENERATED_EXTRA_DIRS="packages/**/dist"' \
+  'LANES_GENERATED_EXTRA_DIRS="**"' \
+  'LANES_GENERATED_EXTRA_DIRS="*"' \
+  'LANES_GENERATED_EXTRA_DIRS="*/*"' \
+  'LANES_GENERATED_EXTRA_DIRS="packages/pkg-*/dist"' \
+  'LANES_GENERATED_EXTRA_DIRS="/abs/dist"' \
+  'LANES_GENERATED_EXTRA_DIRS="../dist"' \
+  'LANES_GENERATED_EXTRA_DIRS="packages/../dist"' \
+  'LANES_GENERATED_EXTRA_DIRS=".git/objects"' \
+  'LANES_GENERATED_EXTRA_DIRS="logs/sub"' \
+  'LANES_GENERATED_EXTRA_DIRS=("packages/*/dist")'
+do
+  printf '%s\n' "$bad_line" > "$bad_conf"
+  LANES_CONF="$bad_conf" run >/dev/null 2>&1; rc=$?
+  [ $rc = 2 ] && ok "不正な生成物設定（${bad_line}）は通常実行で exit 2" || ng "不正な生成物設定（${bad_line}）で exit $rc"
+  LANES_CONF="$bad_conf" q >/dev/null 2>&1; rc=$?
+  [ $rc = 2 ] && ok "不正な生成物設定（${bad_line}）は --query でも exit 2" || ng "不正な生成物設定（${bad_line}）の --query で exit $rc"
+  # 止まるのは生成物の定義を使う所だけ。_common.sh を読むほかの入口（ランチャ・lanes-status.sh など）は止めない
+  # （ランチャの「設定の誤りは label の .done に残す」仕組みを素通りして、前回の DONE を返す取り違えを起こさない）
+  o=$(LANES_CONF="$bad_conf" LANES_DIR="$L" zsh -fc 'source "$LANES_DIR/_common.sh" && print -r -- SOURCED_OK' 2>/dev/null); rc=$?
+  [ $rc = 0 ] && [ "$o" = SOURCED_OK ] && ok "不正な生成物設定（${bad_line}）でも _common.sh を読むだけなら止まらない" \
+    || ng "不正な生成物設定（${bad_line}）で _common.sh の読み込みが止まった（exit ${rc}）"
+done
+rm -rf packages apps "$mono_conf" "$mono_conf2" "$bad_conf"
+
 # ---- 追加テスト 6: prepare-screen-qa.sh の URL 認証情報秘匿・IPv6 角括弧保持・ラベル検証 ----
 qa_repo="$real_root/qa-repo"
 mkdir -p "$qa_repo"

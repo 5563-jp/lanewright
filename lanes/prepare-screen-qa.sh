@@ -128,10 +128,14 @@ PY
 )"
 fi
 
+# wt は実体のパス（上の :A）。logs はリンクを展開しない（展開すると、検査の後に外を指すリンクへ差し替えられたとき、展開した先を
+# 本物のフォルダとして検査して書いてしまう。展開しないパスなら、台帳と書く部品が親の logs を O_NOFOLLOW で開いて断る）
 logdir="$wt/logs"
-[[ ! -L "$logdir" ]] || lanes_die "logs がシンボリックリンク: $logdir"
+# 本物の起動が logs/ に書く前と同じ検査（lanes_mark_start と同じ順番）。logs が symlink・FIFO・普通のファイルなら作らずに理由を出して止め、
+# 中に symlink・ハードリンク・FIFO などがあれば書かずに止める。作った後にもう一度（作る間に差し替えられた分を拾う）
+lanes_logdir_require "$logdir"
 mkdir -p "$logdir"
-logdir="${logdir:A}"
+lanes_logdir_require "$logdir"
 prompt="$logdir/${label}.prompt.md"
 meta="$logdir/${label}.meta.txt"
 [[ "${prompt:h:A}" == "$logdir" && "${prompt:t}" == "${label}.prompt.md" && ! -L "$prompt" ]] || lanes_die "保存先が logs/ 外: $prompt"
@@ -139,6 +143,8 @@ meta="$logdir/${label}.meta.txt"
 # 書く前に、この label をランチャの記録の台帳へ載せる（chk-run.sh は台帳に載っている持ち主の記録だけを入力から外す）
 lanes_records_claim "$logdir" "label:$label"
 
+# 書くところも待たずに開いて普通のファイルか確かめる（上の検査の後に FIFO・リンクへ差し替えられても止まらない・辿らない。
+# 断れば 2 で終わり、set -e で止まる。_common.sh の lanes_write_file）
 {
   print -- "# 画面QA実行プロンプト（画面操作ができるエージェント向け）"
   print -- ""
@@ -167,7 +173,7 @@ lanes_records_claim "$logdir" "label:$label"
     print -- "---"
     cat "$viewpoints"
   fi
-} > "$prompt"
+} | lanes_write_file "$prompt"
 
 {
   print -- "project=$project"
@@ -175,7 +181,7 @@ lanes_records_claim "$logdir" "label:$label"
   print -- "head=$head"
   print -- "prompt=$prompt"
   print -- "viewpoints=$viewpoints"
-} > "$meta"
+} | lanes_write_file "$meta"
 
 print -- "preview=$url"
 print -- "prompt=$prompt"
