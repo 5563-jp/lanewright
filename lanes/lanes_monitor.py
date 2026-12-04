@@ -118,6 +118,13 @@ def discover_worktrees():
             dirs[:] = []
             continue
         seen.add(directory)
+        # 作業ツリー（.git がある場所）だけを返す（後片付けの退避先 <repo>/<日付>-<枝>/ などは .git が無いので拾わない）
+        if not is_worktree(directory):
+            dirs[:] = sorted(name for name in dirs if not name.startswith(("_", ".", "merged-cleanup-"))
+                             and name not in ("logs", "node_modules")
+                             and not os.path.islink(os.path.join(directory, name)))
+            continue
+        dirs[:] = []
         logdir = os.path.join(directory, "logs")
         labels = []
         if not os.path.islink(logdir):
@@ -131,12 +138,6 @@ def discover_worktrees():
                 pass
         if labels:
             yield directory, sorted(labels)
-        if is_worktree(directory):
-            dirs[:] = []
-        else:
-            dirs[:] = sorted(name for name in dirs if not name.startswith(("_", ".", "merged-cleanup-"))
-                             and name not in ("logs", "node_modules")
-                             and not os.path.islink(os.path.join(directory, name)))
 
 
 def github_repo(wt):

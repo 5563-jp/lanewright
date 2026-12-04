@@ -6,6 +6,12 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 直したこと / Fixed
+- `lanes/lanes_monitor.py`（`discover_worktrees`）: マージ後の後片付け（`cleanup-after-merge.sh`）が既定の退避先（`$LANES_ARCHIVE_ROOT/<repo>/<日付>-<枝>/`。既定は `$LANES_RUNS_ROOT` の下）へ写した `logs/*.pid` と `.done` を見張りが拾い、作業ツリーで既読にした終了済みレーンを別パスの「新規終了」としてもう一度通知したり、`lanes-watch.sh --check` の「直近 N 分 DONE」や合間の軽い確認（`lanes_watch.py` の `finished_lanes`）に数えたりしていた不具合を直した（Issue #92）。
+  `discover_worktrees` が作業ツリー（`.git` がある場所: 本体 checkout・linked worktree・scratch 内の QA 専用 checkout）だけを返すようにし、完了レーンも稼働中レーンと同じ条件にそろえた（作業ツリー内のレーンの数え方・既読判定・探索範囲・`cleanup-after-merge.sh` の退避先は変わらない）。
+  / In `lanes/lanes_monitor.py` (`discover_worktrees`), fixed a bug where `logs/*.pid` and `.done` copied by post-merge cleanup (`cleanup-after-merge.sh`) to the default archive location (`$LANES_ARCHIVE_ROOT/<repo>/<date>-<branch>/`, under `$LANES_RUNS_ROOT` by default) were picked up by the monitor, re-reporting already-seen finished lanes as new completions under the archived path and counting them in `lanes-watch.sh --check` recent `DONE` summaries and `lanes_watch.py` (`finished_lanes`) quick checks (Issue #92).
+  `discover_worktrees` now yields only Git working trees (locations with `.git`: main checkouts, linked worktrees, and QA checkouts under scratch), aligning finished-lane discovery with active-lane checks (counting, seen-state tracking, traversal rules, and `cleanup-after-merge.sh` archive paths are unchanged).
+
 ## [0.1.17] - 見張りの見分けを印にし、レビューの判定の取りこぼしと、FIFO・リンクで止まる所を直す / Recognize the watcher by its session mark, close gaps in review verdicts, and stop hanging on FIFOs and links
 
 ### 足したこと / Added
