@@ -67,7 +67,8 @@ while [ $# -gt 0 ]; do
 done
 # レビューの入口・ランチャだけが持つ制御の値は、確認コマンドに渡さない（渡すと結果を変えられるのに、指紋の比較から外しているため）。
 # 回すときも問い合わせ（--query）のときも同じに消すので、指紋の比較から外しても確認の結果とずれない
-unset LANES_ENTRY_PREFLIGHT LANES_REVIEW_REUSE_CHECKS LANES_REVIEW_REQUIRE_CHECKS
+unset LANES_ENTRY_PREFLIGHT LANES_REVIEW_REUSE_CHECKS LANES_REVIEW_REQUIRE_CHECKS \
+  LANES_GENERATED_DIRS LANES_GENERATED_SUFFIXES LANES_GENERATED_FILES LANES_GENERATED_EXTRA_DIRS
 # 呼び出し元（レビューのランチャの問い合わせ）が固定した python3（LANES_PY_FIXED）は、補助処理の Python を決めるときにだけ渡し、
 # 環境からは外す（確認コマンドに渡さず、環境の指紋にも入れない。親が chk-run.sh を回したときと同じ指紋になる）
 py_fixed=${LANES_PY_FIXED:-}
@@ -90,6 +91,17 @@ if [ -e "$wt/.git" ]; then
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 fi
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "git 作業ツリーではない: $wt" >&2; exit 2; }
+# 生成物の定義は _common.sh に 1 か所だけある（cleanup-after-merge.sh と同じものを使う）。渡し方も _common.sh の lanes_generated_def:
+# 1 行目 = 作業ツリー直下から見たフォルダ（* は 1 段の名前）、2 行目 = ファイルの語尾、3 行目 = 作業ツリー直下のファイル名そのもの。
+# 設定ファイルの LANES_GENERATED_EXTRA_DIRS の誤り（lanes_generated_def が 2）は、理由を出したまま exit 2（問い合わせも同じ）。
+# _common.sh 自体を読めないとき（3）は今までどおり（問い合わせは state-error）
+gen_rc=0
+generated_def=$(LANES_DIR="$lanes_dir" zsh -fc 'source "$LANES_DIR/_common.sh" 2>/dev/null || exit 3; lanes_generated_def') || gen_rc=$?
+[ "$gen_rc" != 2 ] || exit 2
+if [ "$gen_rc" != 0 ] || [ -z "$generated_def" ]; then
+  if [ "$query" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
+  echo "生成物の定義（_common.sh の LANES_GENERATED_DIRS）を読めない" >&2; exit 2
+fi
 # 補助処理（出力先の確かめ・状態の指紋・確認コマンドの監督役）に使う Python は、作業ツリーの外のものに固定する
 # （_common.sh の lanes_python_pin。作業ツリーの中の仮想環境の python3 を選んで、その起動時の処理を読まない。ランチャと同じ決め方）。
 # 呼び出し元が固定した python3 を渡したときは選び直さず、作業ツリーの外の実行ファイルであることだけ確かめる。
@@ -123,9 +135,13 @@ else
 fi
 # 出力先がソースと同じ場所でも、自身の出力ファイルだけを扱う。
 output_names=(fetch.log merge.log check.log check-state.json)
+# 出力先の名前に、普通のファイルでない物（FIFO・フォルダなど）やハードリンクがあれば、何も回さずに止める（exit 2）。
+# FIFO へ > で書くと相手が現れるまで止まり、ハードリンクへ書くと別の名前のファイルまで書き換えるため（本物の起動が logs/ に書く前の検査と同じ考え方）。
+# 確認済みの記録（passed.tsv）は、後で読むところが FIFO で止まるので、普通のファイルでなければ止める（追記だけなのでハードリンクは問わない）。
+# 確かめた後に差し替えられたときに備え、書くところも待たずに開いて確かめる（_common.sh の LANES_REGULAR_IO。下の write_out）
 check_outputs() {
 "$py" -I - "$wt" "$o" "$cache" "${output_names[@]}" <<'PY_OUTPUT'
-import os, subprocess, sys
+import os, stat, subprocess, sys
 wt, outdir, cache = sys.argv[1:4]
 def collect_tracked(root_dir, visited=None):
     if visited is None:
@@ -148,14 +164,31 @@ for path in [cache] + [os.path.join(outdir, name) for name in sys.argv[4:]]:
     if path in tracked or os.path.islink(path):
         print("出力先に追跡済みファイルまたはリンクがあるため停止する", file=sys.stderr)
         sys.exit(2)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        continue
+    if not stat.S_ISREG(st.st_mode) or (path != cache and st.st_nlink != 1):
+        print("出力先に普通のファイルでない物（FIFO・フォルダなど）かハードリンクがあるため停止する: " + path, file=sys.stderr)
+        sys.exit(2)
 PY_OUTPUT
 }
 [ "$query" = 1 ] || check_outputs || exit 2
+if [ "$query" = 0 ]; then
+  # 出力先へ書く部品（_common.sh の LANES_REGULAR_IO。待たずに開き、普通のファイル（ハードリンクでない）と確かめてから書く。
+  # write <path> <cmd...> は <path> を標準出力・標準エラーにして <cmd> を exec する（> <path> 2>&1 と同じ。終了コード・pid もそのコマンドのもの）
+  regular_io=$(LANES_DIR="$lanes_dir" zsh -fc 'source "$LANES_DIR/_common.sh" && print -r -- "$LANES_REGULAR_IO"' 2>/dev/null) || regular_io=""
+  [ -n "$regular_io" ] || { echo "出力先へ書く部品（_common.sh の LANES_REGULAR_IO）を読めない" >&2; exit 2; }
+fi
+write_out() { "$py" -I -c "$regular_io" write "$@"; }
+# 失敗したときのログの末尾。読むところも待たずに開いて普通のファイルか確かめる（書くのを断った・確かめた後に FIFO へ
+# 差し替えられたときは何も出さない。tail で名前を開くと FIFO で止まる）。symlink は読まない
+log_tail() { [ -L "$1" ] || "$py" -I -c "$regular_io" read "$1" 2>/dev/null | tail -5; return 0; }
 if [ "$query" = 0 ] && git remote get-url origin >/dev/null 2>&1; then
-  git fetch -q origin > "$o/fetch.log" 2>&1 || { echo "fetch=FAIL"; tail -5 "$o/fetch.log" 2>/dev/null; exit 1; }
+  write_out "$o/fetch.log" git fetch -q origin || { echo "fetch=FAIL"; log_tail "$o/fetch.log"; exit 1; }
 fi
 if [ -n "$merge" ]; then
-  git merge --no-edit "$merge" > "$o/merge.log" 2>&1 || { echo "merge=FAIL"; tail -5 "$o/merge.log"; exit 1; }
+  write_out "$o/merge.log" git merge --no-edit "$merge" || { echo "merge=FAIL"; log_tail "$o/merge.log"; exit 1; }
   # 取り込んだ履歴が出力先を追跡対象にしていても、検証ログでソースを上書きしない。
   check_outputs || exit 2
   # 取り込んだ履歴で .lanes/check.sh が増減していれば選び直す
@@ -164,14 +197,6 @@ fi
 head=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "HEAD の取得に失敗" >&2; exit 1; }
 tree=$(git rev-parse --verify 'HEAD^{tree}' 2>/dev/null) || { echo "tree の取得に失敗" >&2; exit 1; }
 [ "$query" = 1 ] || echo "head=${head:0:7}"
-
-# 生成物の定義は _common.sh に 1 か所だけある（cleanup-after-merge.sh と同じものを使う）。渡し方も _common.sh の lanes_generated_def:
-# 1 行目 = 作業ツリー直下から見たフォルダ、2 行目 = ファイルの語尾、3 行目 = 作業ツリー直下のファイル名そのもの（どれもスペース区切り）
-generated_def=$(LANES_DIR="$lanes_dir" zsh -fc 'source "$LANES_DIR/_common.sh"; lanes_generated_def' 2>/dev/null) || generated_def=""
-if [ -z "$generated_def" ]; then
-  if [ "$query" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
-  echo "生成物の定義（_common.sh の LANES_GENERATED_DIRS）を読めない" >&2; exit 2
-fi
 
 # 未追跡ファイルを含む作業ツリー状態と、実行環境・導入済み依存の同一性フィンガープリントを計算する
 read_state() {
@@ -489,19 +514,41 @@ for bin_name in ("node", "npm", "npx", "pnpm", "yarn", "bun", "bash"):
     else:
         h.update(f"bin:{bin_name}:missing\0".encode("utf-8"))
 
-# 生成物の定義（_common.sh の lanes_generated_def の出力を呼び出し側が渡す）。どれも作業ツリー直下から見たもの:
-#   generated_dirs     … フォルダ（末尾に / を付けて前方一致。node_modules/.vite のように / を含むものも作業ツリー直下からのパス）
-#   generated_suffixes … ファイルの語尾（どの深さでも）
-#   generated_names    … 作業ツリー直下のファイル名そのもの（完全一致。下の階層の同じ名前は入力のまま）
+# 生成物の定義（_common.sh の lanes_generated_def の出力を呼び出し側が渡す）。設定ファイル（LANES_CONF）の追加分もここに含まれるので指紋へ入れる。
+# どれも作業ツリー直下から見たもの:
+#   generated_dir_parts … フォルダ（/ で段に分け、* は空でない 1 段だけに一致。** は _common.sh が受け付けない）
+#   generated_suffixes  … ファイルの語尾（どの深さでも）
+#   generated_names     … 作業ツリー直下のファイル名そのもの（完全一致。下の階層の同じ名前は入力のまま）
+h.update(b"generated_def:" + os.fsencode(sys.argv[6]) + b"\0")
 _generated_def = sys.argv[6].split("\n")
-generated_dirs = tuple(name + "/" for name in _generated_def[0].split())
+generated_dir_parts = tuple(tuple(name.split("/")) for name in _generated_def[0].split())
 generated_suffixes = tuple(_generated_def[1].split()) if len(_generated_def) > 1 else ()
 generated_names = frozenset(_generated_def[2].split()) if len(_generated_def) > 2 else frozenset()
-if not generated_dirs:
+if not generated_dir_parts:
     sys.exit(2)
+# * を含まない定義は「段を / でつないだもの + /」の前方一致でまとめて判定する（1 回の startswith で済み、大きなリポでも速い）。
+# 段はどれも空でない（既定は固定、追加分は _common.sh が空の段を断る）ので、段ごとの照合と同じ結果になる。
+# * を含む定義（設定ファイルで足したものだけ）は、段ごとに照合する
+generated_dir_prefixes = tuple("/".join(parts) + "/" for parts in generated_dir_parts if "*" not in parts)
+generated_dir_globs = tuple(parts for parts in generated_dir_parts if "*" in parts)
+
+def is_generated_dir(rel):
+    # logs/（ランチャの記録の置き場）と .git/ の中は、定義に当たっても生成物にしない（*/dist が logs/dist に当たらないように）
+    if rel.startswith(("logs/", ".git/")):
+        return False
+    if rel.startswith(generated_dir_prefixes):
+        return True
+    if not generated_dir_globs:
+        return False
+    rel_parts = rel.split("/")
+    return any(
+        len(rel_parts) > len(parts)
+        and all(r and (p == "*" or p == r) for p, r in zip(parts, rel_parts))
+        for parts in generated_dir_globs
+    )
 
 def is_generated(rel):
-    return rel.startswith(generated_dirs) or rel.endswith(generated_suffixes) or rel in generated_names
+    return is_generated_dir(rel) or rel.endswith(generated_suffixes) or rel in generated_names
 other_files = []
 generated_files = []
 
@@ -957,9 +1004,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-: > "$o/check-state.json" || exit 1
+write_out "$o/check-state.json" < /dev/null || exit 1
+# check.log は、監督役ごと書く部品で包む（部品は check.log を標準出力・標準エラーにして監督役を exec するので、$! は監督役の pid のまま。
+# シェルの関数（write_out）を & で呼ぶと $! がサブシェルの pid になり、stop_check が監督役を止められないので、ここだけ直に起動する）
 LANES_CHECK_PORT=$port LANES_CHECK_OUTDIR=$o \
-  "$py" -I -c "$guard" supervise-state "$o/check-state.json" bash -c "$check_cmd" > "$o/check.log" 2>&1 < /dev/null & pp=$!
+  "$py" -I -c "$regular_io" write "$o/check.log" "$py" -I -c "$guard" supervise-state "$o/check-state.json" bash -c "$check_cmd" < /dev/null & pp=$!
 read_pp_start || true
 r=0
 wait "$pp" || r=$?

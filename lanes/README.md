@@ -9,7 +9,7 @@ Mac で Claude / Codex / Gemini（Antigravity CLI `agy`）の CLI（コマンド
 ### レーンとは
 - **1 作業 = 1 worktree（git の作業ツリーを枝ごとに分けたもの）= 1 ランチャ**。触るファイルが重ならないように作業を分け、依存のないものは同時に起動します。
 - worktree は `LANES_RUNS_ROOT`（既定 `$HOME/dev/_runs`）の下に置きます。監視はここを自動で探します。
-- ランチャは `--dry-run` を付けると実際には起動せず、組み立てたコマンドだけを表示します（`.pid` / `.done` / ログは触らず、結合済みのプロンプトを `<label>.dry-run.prompt.md` に書くだけ）。
+- ランチャは `--dry-run` を付けると実際には起動せず、組み立てたコマンドだけを表示します（`.pid` / `.done` / ログは触らず、結合済みのプロンプトを `<label>.dry-run.prompt.md` に書くだけ）。書く前に本物の起動と同じ `logs/` の検査を通すので、`logs/` が symlink など本物のフォルダでないとき・`logs/` の中に symlink・ハードリンク・FIFO（名前付きパイプ）などがあるときは、書かずに exit 2 で止まります（`<label>.dry-run.prompt.md` がリンクのときも、置き換えずに止まります）。書くところも待たずに開いて普通のファイルかを確かめるので、検査の後に FIFO へ差し替えられても止まらず、書かずに exit 2 です。ただし `run-gemini-review.sh` の dry-run は、新しいファイルに書いてから名前を置き換えるので、検査の後に差し替えられた FIFO・リンクは開かずに置き換えて 0 で終わります（その先には書きません）。`run-codex.sh` の dry-run はファイルを書きません。
 
 ### label（レーンの名前）
 - 省略するとプロンプトのファイル名（拡張子なし）になります。
@@ -86,6 +86,7 @@ zsh lanes/lanes-doctor.sh [--quiet] [<worktree>]
 ログインの見方: Claude は `claude auth status`、Codex は `codex login status`、Gemini（`agy`）はログイン確認のコマンドが無いので、ログイン情報の置き場所 `~/.gemini/antigravity-cli` の有無です。
 Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS の端末サンドボックス（`/usr/bin/sandbox-exec`）があって実際に有効にできるかも見ます。ほかに python3 / git / zsh（必須）と gh（任意。無ければ注意だけ）も見ます。
 `detach-run.sh`（12 章）が切り離しに使う `python3` も、`detach-run.sh` と同じ 2 つの決まった場所を同じ順で見て、ある場所を出します（動かしはしません）。どちらにも無ければ「`detach-run.sh` は起動できない」と注意だけ出します（ランチャを直に起動するなら要らないので、失敗にはしない）。
+設定ファイルに `LANES_GENERATED_EXTRA_DIRS`（7 章）があれば、`chk-run.sh` と同じ確かめで読み、足す定義を `ok` の行に出します。書き方が誤っていれば理由を付けて NG です（`chk-run.sh` と `cleanup-after-merge.sh` が止まる前に気づける）。設定が無ければ何も出しません。
 作業ツリーを渡すと、ランチャが記録を書く `logs/` が git に無視されているか（`.gitignore` か `.git/info/exclude`）も見ます。無視されていなければ注意だけ出します（失敗にはしない）。git の作業ツリーでない場所を渡すと NG です。
 各ランチャも冒頭で、自分が使う道具だけ同じ点検を通します。テスト用に点検を飛ばす抜け道は用意していません（テストはスタブの CLI で確かめます）。
 
@@ -141,9 +142,9 @@ Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS �
 | スクリプト | 使い方 | 何をするか |
 |---|---|---|
 | `chk-run.sh` | `<worktree> <port> <outdir> [--merge <ref>] [--force]` / `<worktree> --query` | 統合直前の最終確認（7 章）。対象リポの `.lanes/check.sh`（優先）か `LANES_CHECK_CMD` を 1 本回し、`check=<rc>（出どころ）` を出す。`--query` は回さずに記録を使い回せるかだけ答える（レビューランチャが使う） |
-| `cleanup-after-merge.sh` | `<worktree> [--apply]` | マージ後の後片付けと残骸の退避（9 章）。既定は dry-run（表示だけ） |
+| `cleanup-after-merge.sh` | `<worktree> [--apply] [--merged-commit <40桁SHA>]` | マージ後の後片付けと残骸の退避（9 章）。既定は dry-run（表示だけ）。squash / rebase マージの枝は `--merged-commit` でマージ結果の commit を渡す |
 | `cleanup-merged-worktrees.sh` | `<本体 checkout> [--apply]` | リポ全体の worktree に `cleanup-after-merge.sh` を回し、worktree の無いマージ済みローカル枝（`origin/$LANES_BASE_BRANCH` 基準。`main` / `master` / 統合先は除く）も消す。既定 dry-run。個別の停止があれば非 0 |
-| `after-develop-merge.sh` | `<feature-worktree> [--apply] [--skip-qa] [--no-deps] [--qa-prompt <path>] [--label <label>] [--repo owner/name] [--main-checkout <path> --feature-head <sha>]` | 統合後の入口。取り込み固定 → QA 用 worktree → 後片付け → QA 起動（9 章）。既定 dry-run。統合先は `LANES_BASE_BRANCH`（ファイル名は互換のため `develop` のまま） |
+| `after-develop-merge.sh` | `<feature-worktree> [--apply] [--skip-qa] [--no-deps] [--qa-prompt <path>] [--label <label>] [--repo owner/name] [--main-checkout <path> --feature-head <sha>] [--merged-commit <40桁SHA>]` | 統合後の入口。取り込み固定 → QA 用 worktree → 後片付け → QA 起動（9 章）。既定 dry-run。統合先は `LANES_BASE_BRANCH`（ファイル名は互換のため `develop` のまま）。`--merged-commit` は後片付けにもそのまま渡す |
 | `prepare-screen-qa.sh` | `<checkout> [label] [--url <preview-url>] [--viewpoints <観点ファイル>]` | 画面 QA のプロンプト雛形を `logs/` に書く（10 章）。URL が決まらなければ exit 2 |
 | `detach-run.sh` | `[--tmux <セッション名> [--linger <秒>]] <launch.log> <コマンド> [引数...]` | 呼び出し元のプロセスグループ（まとめて止められるプロセスの束）から切り離して起動する。`--tmux` を付けると、tmux の画面の中に居続ける親から起動する（12 章） |
 
@@ -310,6 +311,7 @@ zsh lanes/lanes-watch.sh --check
   2. 設定キー `LANES_CHECK_CMD`（例 `pnpm lint && pnpm typecheck && pnpm build`。`bash -c` で実行）
 - `origin` があれば最初に `git fetch origin` します（失敗すると `fetch=FAIL` で exit 1）。`--merge <ref>` を付けると `<ref>` を取り込んでから確かめます（失敗すると `merge=FAIL` で exit 1）。取り込みで `.lanes/check.sh` が増減したら選び直します。
 - 確認コマンドには環境変数 `LANES_CHECK_PORT`（`<port>`）と `LANES_CHECK_OUTDIR`（`<outdir>`）を渡します。標準出力・標準エラーは `<outdir>/check.log` に残ります。
+- 出力（`<outdir>` の `fetch.log`・`merge.log`・`check.log`・`check-state.json`）に、普通のファイルでない物（FIFO（名前付きパイプ）・フォルダなど）かハードリンクが前からあれば、何も回さずに exit 2 で止まり、名前を出します。確認済みの記録（`passed.tsv`）が普通のファイルでないときも同じです。出力は待たずに開いて普通のファイルかを確かめてから書くので、確かめた後に FIFO へ差し替えられても止まらず、書かずに失敗で終わります（`fetch=FAIL`・`merge=FAIL`・`check=2` などで exit 1）。
 - **Preview サーバー（画面確認用のサーバー）の起動とポートの確認は `chk-run.sh` ではしません。** 画面の確認が要るなら `.lanes/check.sh` の中で `LANES_CHECK_PORT` を使って立ててください。確認コマンドは共通の監督役（`_common.sh` の `LANES_PROCESS_GUARD`）の下で起動するので、裏で立てたサーバーなどの孫プロセスも、開始時刻を照合して終了時に回収します（回収を確かめられないと非 0）。
 - 出力の行:
   | 行 | 意味 |
@@ -334,14 +336,16 @@ zsh lanes/lanes-watch.sh --check
 - 生成物は確認コマンド自身が作り直すので、検証の前後の照合からは外し、使い回すときは今の出力が記録のときと同じであることを求めます。生成物として扱うのは、git が無視している次のものです。定義は `_common.sh` の `LANES_GENERATED_DIRS` / `LANES_GENERATED_SUFFIXES` / `LANES_GENERATED_FILES` の 1 か所で、`cleanup-after-merge.sh` も同じものを使います。
   - 作業ツリー直下の `dist/` `build/` `out/` `.next/` `.turbo/` `coverage/` `test-results/` `playwright-report/` `.cloudflare/` `.vinext/` の中
   - 作業ツリー直下の `node_modules/` の中の、道具が自分のキャッシュを書くフォルダ `node_modules/.vitest-cache/` `node_modules/.mf/` `node_modules/.vite/` `node_modules/.cache/` の中（`node_modules/` のほかの中身、たとえばパッケージの中身・`package.json`・`.package-lock.json` は入力のまま）
+  - キットの設定ファイル（`LANES_CONF`）の `LANES_GENERATED_EXTRA_DIRS` で足したパッケージ配下のフォルダ（例 `packages/*/dist`・`apps/*/node_modules/.vite`）の中。作業ツリー直下からの相対パスをスペースか改行で区切って並べ、`*` は空でない 1 段の名前だけに使える（`**`・`pkg-*` などの部分一致・絶対パス・`.` / `..`・`.git` / `logs`・`*` だけの指定・配列は設定の誤りとして、`chk-run.sh`（`--query` も）と `cleanup-after-merge.sh` が exit 2 で止まる。`lanes-doctor.sh` も NG として理由を出すので、入口（`run-impl.sh` / `run-review.sh`）の起動前点検でも止まる（今回の `.done` に残る）。直接呼んだランチャ・`lanes-status.sh` などは止まらない）
   - 作業ツリー直下の `next-env.d.ts`（名前そのものの一致。下の階層の `apps/web/next-env.d.ts` などは入力のまま）
   - どの深さでも `*.tsbuildinfo`
-- 上の場所にあっても、git が追跡しているファイルと、git が無視していない未追跡のファイルは入力です（変われば記録せず、未追跡は未 commit の変更として扱います）。パッケージ配下（例 `apps/web/node_modules/.vite/`・`apps/web/.cloudflare/`）とサブモジュールの中も入力のままです。
+- `LANES_GENERATED_EXTRA_DIRS` はレーンの外で人が決める設定ファイル（`LANES_CONF`）からだけ読みます。作業ツリーの中のファイルや同じ名前の環境変数からは読まず、子プロセスにも渡しません（レーンの中から指紋の対象外を広げさせないため）。足した値は `chk-run.sh` の入力の指紋に入るので、設定を変えたら前の記録は使い回しません。
+- 上の場所にあっても、git が追跡しているファイルと、git が無視していない未追跡のファイルは入力です（変われば記録せず、未追跡は未 commit の変更として扱います）。`LANES_GENERATED_EXTRA_DIRS` に足していないパッケージ配下（既定では `apps/web/node_modules/.vite/`・`apps/web/.cloudflare/` なども外）とサブモジュールの中も入力のままです。
   たとえば Cloudflare Workers + vinext の構成で、確認コマンドが型の生成（`.cloudflare/types/`・`next-env.d.ts`・`node_modules/.mf/`）・テスト（`node_modules/.vitest-cache/`）・ビルド（`.cloudflare/output/`・`.vinext/`）でこれらを書き直しても、git が無視していれば記録します。
 - 生成物の中のリンク（ビルドが出力の中に依存へのリンクを作る構成。例: `.next/node_modules/<名前>` → `../../node_modules/<名前>`）は、入力のリンクと同じ基準で扱います。作業ツリーの中を指すなら、向き先と行き先の中身を生成物の指紋に入れて記録します（向き先か行き先の中身が変われば使い回しません）。作業ツリーの外（か `.git` の中）を指すリンク・行き先の無いリンク・行き先が普通のファイルでもフォルダでもないリンク（名前付きパイプなど）があるときは、中身を追い切れないので記録しません（`record=no reason=unresolvable（…リンク: <パス>）` にどのリンクかが出ます）。
 - 指紋のためにファイルの中身を読むとき（入力のファイル・追跡ファイル・リンクの行き先・生成物・確認コマンドの実行ファイルとその `#!`・`.lanes/check.sh`）は、待たずに開いてから、開いたものが普通のファイルかを確かめます。普通のファイルかを確かめた直後に FIFO（名前付きパイプ）へ差し替えられても、確認コマンドが名前で呼ぶ実行ファイルが FIFO でも、書き手を待って止まりません。普通のファイルでなければ中身を証明できないので記録しません（`record=no reason=unresolvable（…）` の説明に `読めないファイル: <パス>`・`生成物を読めない`・`.lanes/check.sh を読めない` のどれかが出ます。問い合わせは `reuse=no reason=unresolvable`）。
 - 検証の前後で HEAD・tree・作業ツリー・`input_fp` を照合し、変化が無く通ったときだけ記録します。記録先は `CHK_CACHE`（既定 `$LANES_RUNS_ROOT/_chk-cache/passed.tsv`）。1 行は `tree・head・full・日時・worktree・input_fp・port・outdir` のタブ区切りです（port と outdir は問い合わせが同じ条件で照合し直すために残します）。
-- 終了コード: 0 = 通った・省略した / 1 = 確認コマンドの失敗・fetch / merge の失敗・検証中の入力の変化 / 2 = 使い方の誤り・確認コマンドが未設定。
+- 終了コード: 0 = 通った・省略した / 1 = 確認コマンドの失敗・fetch / merge の失敗・検証中の入力の変化・確かめた後に出力が普通のファイルでなくなった / 2 = 使い方の誤り・確認コマンドが未設定・出力先か記録に普通のファイルでない物がある。
 
 ### `chk-run.sh <worktree> --query`（回さずに、使い回せるかだけ答える）
 - 確認コマンドを一切実行せず、記録・出力先・記録のフォルダを作らず、fetch もしません。`--merge` / `--force` とは組み合わせられません（exit 2）。
@@ -368,12 +372,12 @@ zsh lanes/lanes-watch.sh --check
 - `.github/` を触った PR だけ、初回の run を `gh run watch <run-id> --exit-status` で 1 回確認します。
 - 本番へのリリースは人の判断で行い、auto-merge しません。
 
-### `cleanup-after-merge.sh <worktree> [--apply]`
-1. HEAD が `origin/$LANES_BASE_BRANCH` に含まれる（マージ済み）ことを確かめる。含まれなければ何もしない（`EXIT:5`）。**squash / rebase でマージした枝は祖先にならないので「未マージ」扱い**（安全側）。その場合は手で `git worktree remove` と `git branch -D`
+### `cleanup-after-merge.sh <worktree> [--apply] [--merged-commit <40桁SHA>]`
+1. HEAD が `origin/$LANES_BASE_BRANCH` に含まれる（マージ済み）ことを確かめる。含まれなければ何もしない（`EXIT:5`）。**引数なしでは squash / rebase でマージした枝は祖先にならないので「未マージ」扱い**（安全側）。squash / rebase マージの後片付けでは `--merged-commit <40桁SHA>` でマージ結果の commit（GitHub の PR なら `gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid`。rebase マージでは積み直された最後の commit）を渡します。渡された commit が `origin/$LANES_BASE_BRANCH` の祖先であり、取り込み前の親に作業枝の先頭を取り込んだ木と一致する（`git merge-tree --write-tree` で照合。複数 commit の rebase マージでは積み直し前の親から各段の木も照合）ときだけ先へ進み、満たさなければ何も消さず退避もせず `EXIT:5` で止まり、止まった理由と片付け方を出します（下の「`--merged-commit` で照合できないとき」）。40 桁の 16 進でない値や実在する commit でない値（存在しない SHA・注釈付きタグ・tree・blob）は、HEAD が祖先でも使い方の誤りとして `EXIT:2` です。HEAD が祖先なら（通常のマージ・fast-forward）、実在する commit なら何を渡しても今までどおりマージ済みです（競合を手で解いたマージ commit を渡しても止まりません）。判定は `_common.sh` の `lanes_merged_into` の 1 か所で、`after-develop-merge.sh` も同じものを使います
 2. 追跡ファイルの未 commit 変更（staged を含む）があれば `uncommitted.patch` を退避先に保存して停止（`EXIT:4`）
 3. 残骸（`run-*.sh` / `prompts/` / `logs/` / `*.log` / レビュー出力など。ignore 済みも含む）を `$LANES_ARCHIVE_ROOT/<repo>/<日付>-<枝>/` へ退避（消さない・GitHub にも上げない）。
-   ignore 済みの生成物（確認コマンドのビルドが残した、作業ツリー直下の `dist/` `build/` `out/` `.cloudflare/` の中と `next-env.d.ts` など）も、残骸と同じく退避してから続けます（ビルドの出力が千件を超えても止まりません）。生成物の定義は `chk-run.sh` と同じ（`_common.sh` の `LANES_GENERATED_DIRS` / `LANES_GENERATED_SUFFIXES` / `LANES_GENERATED_FILES`。7 章）。依存とキャッシュ（下の表の「削除してよいもの」。`.vinext/` と、`node_modules/.vite/` などの `node_modules/` の中の道具のキャッシュもここ）は退避せず worktree ごと消します
-4. worktree を削除 → ローカル枝を削除 → リモート枝は先端も統合済みのときだけ削除。`main` / `master` / 統合先の枝は永久枝として、ローカルもリモートも絶対に消さない
+   ignore 済みの生成物（確認コマンドのビルドが残した、作業ツリー直下の `dist/` `build/` `out/` `.cloudflare/` の中、`next-env.d.ts`、`LANES_CONF` の `LANES_GENERATED_EXTRA_DIRS` で足した `packages/*/dist` など）も、残骸と同じく退避してから続けます（ビルドの出力が千件を超えても止まりません）。生成物の定義は `chk-run.sh` と同じ（`_common.sh` の `LANES_GENERATED_DIRS` / `LANES_GENERATED_SUFFIXES` / `LANES_GENERATED_FILES`。7 章）。依存とキャッシュ（下の表の「削除してよいもの」。`.vinext/` と、直下およびパッケージ配下の `node_modules/.vite/` などの `node_modules/` の中の道具のキャッシュもここ）は退避せず worktree ごと消します
+4. worktree を削除 → ローカル枝を削除 → リモート枝は先端も統合済み（統合先の祖先か、`--merged-commit` 指定時はその commit での木の照合を満たす。ローカルと同じ判定）のときだけ削除。`main` / `master` / 統合先の枝は永久枝として、ローカルもリモートも絶対に消さない
 5. そのレーンの scratch を削除（中の一時 PostgreSQL は実体を照合して `pg_ctl stop`）
 6. `LANES_DOWNLOADS_SCAN=1` のときだけ、`~/Downloads` に直近 3 日で置き忘れたレビュー出力らしいもの（`*review*` / `*.diff` / `*.patch` / `*.prompt.md` / `*.log` など）を報告だけする（消さない。既定 `0` では見ない）
 
@@ -382,11 +386,19 @@ zsh lanes/lanes-watch.sh --check
 止まる条件（安全側）:
 | 終了コード | 条件 |
 |---|---|
-| 4 | 追跡ファイルの未 commit 変更、または退避対象（残骸と、ignore 済みの生成物 `dist/` `build/` `out/` `.cloudflare/` `next-env.d.ts` など）・削除してよいもの（依存とキャッシュ: `node_modules/` `.next/` `.vinext/` `.turbo/` `.cache/` `coverage/` `test-results/` `playwright-report/` `*.tsbuildinfo`）・`.env*` 以外の未追跡・除外ファイル（手書きのメモなど）がある。git が無視していない `dist/` `.cloudflare/` などの未追跡ファイルと、パッケージ配下の `dist/` `.cloudflare/` と下の階層の `next-env.d.ts`（例 `apps/web/dist/`・`apps/web/next-env.d.ts`。生成物の定義は作業ツリー直下だけ）もここで止まる |
-| 5 | 未マージ |
+| 4 | 追跡ファイルの未 commit 変更、または退避対象（残骸と、ignore 済みの生成物 `dist/` `build/` `out/` `.cloudflare/` `next-env.d.ts` および `LANES_GENERATED_EXTRA_DIRS` の追加分など）・削除してよいもの（依存とキャッシュ: `node_modules/` `.next/` `.vinext/` `.turbo/` `.cache/` `coverage/` `test-results/` `playwright-report/` `*.tsbuildinfo`）・`.env*` 以外の未追跡・除外ファイル（手書きのメモなど）がある。git が無視していない `dist/` `.cloudflare/` などの未追跡ファイル、`LANES_GENERATED_EXTRA_DIRS` に足していないパッケージ配下の `dist/` `.cloudflare/`、下の階層の `next-env.d.ts`（例 `apps/web/dist/`・`apps/web/next-env.d.ts`）もここで止まる |
+| 5 | 未マージ（`--merged-commit` を渡したときは、その commit が `origin/$LANES_BASE_BRANCH` の祖先でないか、作業枝を取り込んだ木と一致しないとき、git が 2.38 より古いとき、照合できない形のときもここ。上の「`--merged-commit` で照合できないとき」） |
 | 6 | linked worktree の `.env*` が本体 checkout と一致しない（worktree を消すと一緒に消えるため。一致していれば worktree ごと消えてよい） |
 | 7 | 実行中・同一性不明のレーンがある（生存情報は `$LANES_SCRATCH_ROOT/.cleanup-guards/` に保全）、一時 PostgreSQL を照合・停止できない、枝の先端が確認後に変わった |
 | 8 | worktree が既に無く（`gh pr merge --delete-branch` が消した等）、残った scratch の現世代が止まっていると証明できないので消さずに保全した。ほかの後片付けは完了。手で消す手順（RUNNING / STALLED でないことの確認 → `postmaster.pid` があれば `pg_ctl -D <フォルダ> stop -m fast` → `rm -rf`）を出す |
+
+`--merged-commit` で照合できないとき（`EXIT:5`。何も消さない）:
+- squash / rebase マージの照合（`git merge-tree --write-tree`）には **git 2.38 以上**が要ります。それより古い git では「git 2.38 以上が要る」と出して止まります（`git --version` で確かめ、git を上げてから実行し直す）。通常のマージ・fast-forward（HEAD が祖先）は照合を使わないので、古い git でも今までどおり片付きます。
+- 次の形は、渡した commit が正しくても、この照合で確かめられずに止まることがあります（間違った commit を渡したときと見分けが付かないので、止まったときに形を並べて案内します。止まったら、この形かどうかを見ます）:
+  - rebase マージで、作業枝に merge commit が入っている（統合先を作業枝へマージして取り込んだ枝など）
+  - rebase マージで、作業枝の commit が 101 個以上
+  - 作業枝の差分が打ち消し合って 0 になる（足して消したなど。マージ結果の commit が中身を変えない）。この形は必ず止まります
+- これらは手で片付けます: 1. 作業枝の変更が統合先に入っていることを PR の画面や `git log` / `git diff` で確かめる 2. 残したい記録（`logs/` など）を手で退避する 3. `git worktree remove <worktree>` → `git branch -D <枝>` → `git push origin --delete <枝>` 4. その作業ツリーの scratch（`$LANES_SCRATCH_ROOT/<repo>/` の下の、`.lane` の `worktree=` がその作業ツリーを指すもの。実装・レビューの回ごとに 1 つずつあり、名前に `-2` などが付くこともある）を、レーンが止まっていることを確かめてから消す。一時 PostgreSQL のデータ領域（`postmaster.pid` があるフォルダ）があれば、消す前に `pg_ctl -D <フォルダ> stop -m fast` で止める。
 
 - 一時 PostgreSQL はデータ領域・開始時刻・UID・実行主体・`cwd` がすべて一致したときだけ `pg_ctl stop` で止めます（直接 `kill` はしない）。
 - 枝の削除は確認した先端 SHA と一致するときだけ（ローカルは `git update-ref -d`、リモートは `git push --force-with-lease` による削除）。
@@ -396,7 +408,7 @@ zsh lanes/lanes-watch.sh --check
 
 ### `after-develop-merge.sh`（統合後の入口）
 ```zsh
-zsh lanes/after-develop-merge.sh <feature-worktree> --apply [--qa-prompt <path>] [--label <label>] [--repo owner/name]
+zsh lanes/after-develop-merge.sh <feature-worktree> --apply [--qa-prompt <path>] [--label <label>] [--repo owner/name] [--merged-commit <40桁SHA>]
 ```
 既定は dry-run（計画の表示だけ）。`--apply` で次を順に行います。
 1. `origin/$LANES_BASE_BRANCH` を取得した直後に、feature が最初に取り込まれた merge SHA と対応 PR を固定する
@@ -413,7 +425,8 @@ zsh lanes/after-develop-merge.sh <feature-worktree> --apply [--qa-prompt <path>]
 - `--repo` を省くと `origin` から推定します。推定できない（GitHub 以外の接続先など）、または `gh` が無い・未ログインのときは PR を照会せず「未特定」のまま、取り込み履歴だけで QA へ進みます（PR を照会したいときだけ `--repo owner/name`）。
 - 課題管理ツール（チケットの状態など）とは連携しません。bot QA が `CLEAN` なら「人の QA 待ち」として報告し、状態の更新が要るなら手順書に沿って自分で足します。
 - feature の worktree が既に消えているときは `--main-checkout <本体 checkout> --feature-head <40 桁の SHA>` を付けます。後片付けが 8（scratch だけ保全）でも、手順を出して QA へ進みます。
-- QA 指示書の変更ファイル一覧は取り込み全体から作ります（merge commit なら第 1 親との差分、fast-forward なら PR の基点などから取り込み前の位置を求める。特定できなければ対象 commit 分だけにして注記）。
+- squash / rebase でマージした feature は、先頭が統合先の祖先にならないので、そのままでは未マージ（`EXIT:5`）です。マージ結果の commit を `--merged-commit <40桁SHA>` で渡すと、`cleanup-after-merge.sh` と同じ判定（`_common.sh` の `lanes_merged_into`）で feature の中身がその commit に取り込まれたことを確かめ、QA はその commit で回し、後片付けにも同じ値を渡します。`--skip-qa`（後片付けだけ）・`--main-checkout` / `--feature-head`（worktree が消えた後）とも一緒に使えます。feature の先頭が祖先なら（通常のマージ）、取り込み履歴の探し方は今までどおりです。
+- QA 指示書の変更ファイル一覧は取り込み全体から作ります（merge commit なら第 1 親との差分、fast-forward なら PR の基点などから取り込み前の位置を求める。`--merged-commit` で確かめた squash / rebase なら feature の変更全体。特定できなければ対象 commit 分だけにして注記）。
 - **マージ後の bot QA では build を回しません**（7 章で担保済み）。typecheck・lint・unit と観点の確認だけです。`VERDICT: NEEDS_FIX` なら実装レーンで直し → レビュー → PR → 統合 → QA をやり直します。
 
 ## 10. 画面 QA の準備（`prepare-screen-qa.sh`）
@@ -432,7 +445,7 @@ zsh lanes/prepare-screen-qa.sh <checkout> [label] [--url <preview-url>] [--viewp
   ```
 - 観点ファイルの相対パスは `<checkout>` からの相対として読みます（`~/` も可）。観点ファイルは無くてもよく、無いときは「変更点に関わる画面と主要な導線を確認する」指示になります（指定したのに見つからなければ警告）。
 - 表に無い `origin` は警告します。**URL が決まらない（表に無く `--url` も無い）ときは exit 2** で理由を出します。表示する URL・接続先からは認証情報とクエリを取り除きます。
-- label は共通の命名規則で検証し、書き込み先が実ディレクトリの `logs/` 直下（シンボリックリンク不可）であることを確かめます。
+- label は共通の命名規則で検証し、書き込み先が実ディレクトリの `logs/` 直下（シンボリックリンク不可）であることを確かめます。書く前に本物の起動と同じ `logs/` の検査を通すので、`logs/` の中に symlink・ハードリンク・FIFO（名前付きパイプ）などがあれば、書かずに exit 2 で止まります。`logs` の名前そのものが symlink・FIFO・普通のファイルのときも、作らずに理由を出して exit 2 です。`logs` はリンクを展開せずに扱うので、検査の後に作業ツリーの外を指すリンクへ差し替えられても、その先へは書きません（書かずに exit 2）。書くところも待たずに開いて普通のファイルかを確かめるので、検査の後に FIFO へ差し替えられても止まりません（書かずに exit 2）。
 - 判定は `SCREEN_VERDICT: CLEAN|NEEDS_FIX`。これが出なければ画面 QA を完了にしません。
 
 ## 11. Vercel の自動再デプロイ（任意・既定は無効）
@@ -515,7 +528,7 @@ tmux（端末を裏で保持して、あとからつなぎ直せる道具）の�
 |---|---|
 | 0 | 正常（cleanup は dry-run でも 0。`lanes-watch.sh` は WAKE 検知・時間上限・`WATCH OK`） |
 | 1 | `chk-run.sh`: 確認コマンドの失敗・fetch / merge の失敗・検証中の入力の変化 / `lanes-watch.sh --check`: `WATCH STALE`・`WATCH DEAD` / `after-develop-merge.sh`: QA worktree の準備失敗 |
-| 2 | 使い方・前提の誤り（引数不足、未ログイン・API キー起動、MCP 遮断の失敗、排他ロック取得不可、fetch 失敗、python3 なし、`detach-run.sh --tmux` の tmux なし・セッションを作れない、同じ label の二重起動、cwd が削除対象の中、`LANES_BASE_BRANCH` が枝名として不正、`chk-run.sh` の確認コマンドが未設定、`prepare-screen-qa.sh` の URL が決まらない） |
+| 2 | 使い方・前提の誤り（引数不足、未ログイン・API キー起動、MCP 遮断の失敗、排他ロック取得不可、fetch 失敗、python3 なし、`detach-run.sh --tmux` の tmux なし・セッションを作れない、同じ label の二重起動、cwd が削除対象の中、`LANES_BASE_BRANCH` が枝名として不正、`chk-run.sh` の確認コマンドが未設定、`chk-run.sh`・cleanup の `LANES_GENERATED_EXTRA_DIRS` の誤り、cleanup・`after-develop-merge.sh` の `--merged-commit` が 40 桁の 16 進でない・実在する commit でない、`prepare-screen-qa.sh` の URL が決まらない、`logs/` が symlink・FIFO・普通のファイルなど本物のフォルダでないか、中に symlink・ハードリンク・FIFO などがある（本物の起動・dry-run・`prepare-screen-qa.sh`）、`chk-run.sh` の出力先か記録に普通のファイルでない物がある） |
 | 3 | レビュー・QA・`run-codex.sh`: `VERDICT: NONE`（完走せず・解釈不能）または子の回収未確認 / `run-gemini.sh`: `agy` の異常終了・idle 強制停止（救済 commit でも 3・push なし） |
 | 4 | `run-gemini.sh`: 書き込み監査失敗・`--allow-path` 外の変更・`.git` ファイルの変更 / レビュー・QA: 実行中に作業ツリーや条件が変わった（または result イベント無し） / `run-codex.sh`: `VERDICT: NEEDS_FIX`・実行中に git の制御ファイル（`.git`・`commondir`・`gitdir`・`config`・`config.worktree`・hooks）が変わった（git を呼ばずに停止） / cleanup: 未 commit・未追跡ファイルで停止 |
 | 5 | `run-gemini.sh`: 今回の `COMMIT_MSG.txt` 無し・commit 失敗 / レビュー・QA: Claude の `is_error` / cleanup・`after-develop-merge.sh`: 未マージ / 全ランチャ: 実行中に子が `logs/` を差し替えた（記録を書かずに止めるので `.done` は無く、`lanes-status.sh` は DEAD と出す） |
@@ -542,6 +555,7 @@ tmux（端末を裏で保持して、あとからつなぎ直せる道具）の�
 | `CLAUDE_MODEL` `CODEX_MODEL` `GEMINI_MODEL` | 空 | 空なら `--model` を付けず CLI の既定モデル |
 | `CLAUDE_EFFORT` `CODEX_EFFORT` `GEMINI_EFFORT` | `xhigh` / `xhigh` / `high` | effort（考える深さ。空なら付けない。上限はモデルごとに違う）。そのレーンで渡す設定のモデルと effort は `logs/<label>.pid`（`model=` / `effort=`）と証跡に残る。起動ごとに変える書き方は `docs/config.md` |
 | `LANES_CHECK_CMD` | 空 | `chk-run.sh` の確認コマンド（`.lanes/check.sh` が優先。どちらも無ければ `chk-run.sh` は exit 2） |
+| `LANES_GENERATED_EXTRA_DIRS` | 空 | `chk-run.sh`・cleanup が生成物として扱うパッケージ配下のフォルダ（例 `packages/*/dist`。7 章）。**このキーだけは設定ファイルからしか読まない**（環境変数は勝たず、子にも渡さない）。誤りがあれば `chk-run.sh`・cleanup が exit 2 で止まり、`lanes-doctor.sh`（入口の起動前点検も）が NG にする（`docs/config.md`） |
 | `LANES_SCREEN_QA_MAP` | 空 | 画面 QA の対応表（`--url` / `--viewpoints` が優先） |
 | `LANES_VERCEL_PROJECT` `LANES_VERCEL_SCOPE` | 空 | 自動再デプロイ（`LANES_VERCEL_PROJECT` が空なら無効。`LANES_VERCEL_SCOPE` が空なら `--scope` を付けない） |
 | `LANES_DOWNLOADS_SCAN` | `0` | 1 のときだけ cleanup が `~/Downloads` の置き忘れを警告（消さない） |
@@ -605,6 +619,7 @@ LANES_LINT_STRICT=1 zsh selftest.sh --test tests/test-lint.sh   # shellcheck が
 | `test-cleanup-safety.sh` / `test-cleanup-qa.sh` / `test-scratch-cleanup.sh` / `test-cleanup-pg-failures.sh` | 後片付けの停止条件・QA worktree・scratch・一時 PostgreSQL |
 | `test-lanes-monitor.sh` / `test-lanes-watch.sh` | 巡回とウォッチ |
 | `test-prepare-screen-qa.sh` | 画面 QA の準備 |
+| `test-fifo-writes.sh` | 書く・読むところが FIFO（名前付きパイプ）で止まらないこと。書く部品（`_common.sh` の `LANES_REGULAR_IO`）が FIFO（読み手の有無とも）・symlink・ハードリンク・フォルダ・親のフォルダの symlink へ書かず、普通のファイルは同じ inode のまま置き換えること。包んで起動する形で終了コード・出力の順番・SIGPIPE を保つこと。状態ファイル（`.pid`・scratch の `.lane`・監督役の状態）を確かめた直後に FIFO へ差し替えても止まらないこと。`chk-run.sh` の出力と記録、`prepare-screen-qa.sh`、dry-run を持つ 6 つのランチャが、前からある FIFO・リンクを exit 2 で断り、確かめた後の差し替えでも止まらないこと。`logs` の名前そのものが FIFO・普通のファイル・行き先の無い symlink のとき、`prepare-screen-qa.sh` と本物の起動（`lanes_mark_start`）が exit 2 で理由を出し、`prepare-screen-qa.sh` は `logs` を作る時に外を指すリンクへ差し替えられても外へ書かないこと |
 | `test-roles.sh` / `test-doctor.sh` | 4 構成の割り振り・入口の振り分け・構成に無い道具での停止・排他前の誤りの記録 / 起動前点検（未導入・未ログイン・API キーでのログイン・Gemini の端末サンドボックス） |
 | `test-config-export.sh` | 設定ファイルの値が Python の部品と `chk-run.sh` まで届くこと・数値のキーの確かめ・Claude レビューのツール集合と固定の拒否の一覧 |
 | `test-conf-isolate.sh` | テストを直接回しても `selftest.sh` や親のテストから回しても毎回、`selftest.sh` と共通の `env -i`＋一時 `HOME` で起動し直し、利用者の設定ファイル（`lanes.conf`）・環境変数・`BASH_ENV`・`~/.zshenv`・`.gitconfig`・git のシステム設定（`GIT_CONFIG_NOSYSTEM=1`、明示した `GIT_CONFIG_GLOBAL`・`GIT_CONFIG` は維持）・Gemini 未ログイン状態・Python バイトコード出力を持ち込まず、一時領域を作れないときは非 0 で止まり、`selftest.sh`（`--every-profile` を含む）が渡す構成値（`LANES_TEST_TOOLS`）と親のテストが渡す決まった制御値だけを保つこと。受け継いだ印や `HOME` の中の古い証票・無関係な生存中のプロセス番号・範囲外の番号があっても起動し直しを省かないこと。成功したら一時領域を残さず、77 か、親が `LANES_TEST_KEEP_TMP=1` を付けて起動した子の成功では、子が残した調査ログを消さないこと。指定したソケットの逃がし先は、リンクの絶対パスならそのまま、相対パスなら作業場所からの絶対パスで届くこと。ソケットの上限をバイト数で測り（日本語の場所でも）、`selftest.sh` が短いリンクの `TMPDIR` をソケット用に保ち、書込不可の `TMPPREFIX` からでも構成ごとのテストを全構成で回すこと。`selftest.sh` 自身の git が `GIT_CONFIG_NOSYSTEM=1` で動くことの確かめは、空の値・`0`・未設定の呼び出しが 1 回でもあれば赤にし（出力ではなく終了コードで判定）、その確かめの偽の `git` は `1` 以外の呼び出しで本物の git を起動しないこと。汚染環境・未ログイン偽 `HOME` の下で軽い実テスト 4 本を直接回して緑になり既存の `lanes/__pycache__/` を誤検出しないこと（重い実テストは冒頭検査と `selftest.sh` の実行に任せる） |
@@ -627,6 +642,7 @@ LANES_LINT_STRICT=1 zsh selftest.sh --test tests/test-lint.sh   # shellcheck が
 - `chk-run.sh` の入力の指紋にランチャの記録（`logs/` の直下）を入れると、`detach-run.sh` が起動ログ（`logs/launch.log`）をランチャより先に書くだけで記録と合わなくなり、本物の起動でだけ「使い回さない」になる（dry-run や手での問い合わせでは再現しない）→ ランチャの記録を指紋から外す。起動の経路を変えたら `test-review-reuse-launch.sh` のように本物の起動で確かめる
 - ランチャの記録を**名前だけ**で指紋から外すと、ランチャが作っていない `logs/input.json` のような「記録に似た名前の入力」まで外れ、確認コマンドがそれを読む構成では、中身を失敗する内容に変えても古い成功の記録を使い回す → ランチャが書く前に台帳（`logs/.lanes-records`）へ持ち主を載せ、台帳に載っている持ち主の決まった名前だけを外す。ランチャが `logs/` に書く名前を足したら、`chk-run.sh` の `LANE_LABEL_SUFFIXES` に足すか、書く前に `lanes_records_claim` で載せる
 - 子が書ける場所（`logs/` など）のファイルを、種別を確かめる前に普通に開くと、FIFO（名前付きパイプ）に置き換えられていたとき相手（読むなら書き手、書くなら読み手）が現れるまで `open` が返らず、後ろの種別の検査に届かない（台帳を読む `chk-run.sh` と、問い合わせを同期で呼ぶレビューの起動が止まった。`detach-run.sh` の起動ログも同じ形だった）→ `O_NOFOLLOW` に加えて `O_NONBLOCK` で開き、開いた後に `fstat` で普通のファイル（リンク数 1）かを確かめる。子へ渡す出力先は、確かめた後で `O_NONBLOCK` を外す。git は FIFO を未追跡・無視対象の一覧に出さないが、一覧を取った後・名前で「普通のファイル」と確かめた後に差し替えられうるし、`shutil.which` は実行できる FIFO も返す（`chk-run.sh` の指紋づくりが止まりえた）→ 指紋のために中身を読む所は、名前で確かめていても、全部同じ開き方（待たずに開き、開いた後の記述子で普通のファイルかを確かめる）の 1 つの関数を通す。書き手のいる FIFO を待たずに読むと中身が来ず（Python の `read` は `None` を返す）、デバイスは読み終わらないので、種別の確かめは省けない
+- シェルの `>` と `sed` は、開く前に種別を確かめられないので、名前で「普通のファイル」「symlink でない」と確かめた後に FIFO へ差し替えられると、開くところで止まる（dry-run の指示書・画面 QA の準備・`chk-run.sh` の出力・`.pid` などの状態ファイルがそうだった）→ 書くところは `_common.sh` の `lanes_write_file`（`LANES_REGULAR_IO`。親のフォルダも `O_NOFOLLOW` で開き、待たずに開いた記述子で普通のファイル（リンク数 1）かを確かめてから、`O_TRUNC` でなく確かめた後に中身を空にする）、状態ファイルを読むところは `lanes_state_read` を通す。名前での検査は、理由をはっきり出すために残す。コマンドの出力を書くときは、部品がファイルを標準出力・標準エラーにしてコマンドを起動し直す形にする（`$!`・終了コードがそのコマンドのまま）。ただしシェルの関数を `&` で呼ぶと `$!` が関数を回すサブシェルになるので、裏で起動する所は部品を直に呼ぶ。Python は SIGPIPE を無視にして起動し、無視は起動し直した先へ引き継がれるので、起動し直す前に既定へ戻す。`{ … } > <path>` を `{ … } | lanes_write_file <path>` に替えるときは `||` で受けない（zsh は `||` の左のパイプの中で `set -e` を効かせないので、`{ … }` の途中の失敗（前置きを読めないなど）で止まらず、前置きを落とした指示書を書き切る）。そのままの形なら、今までどおり `set -e` で止まる
 - 本体の「取り直し」（相手が生きている間だけ、少し待って何度か試す）をテストするとき、模擬の相手（確認コマンド）が先に終わると、本体は（正しく）取り直しを打ち切るので、試したい経路を通らずに赤になる。負荷のある時だけ・たまにしか起きない（`test-chk-regressions.sh` の開始時刻の取り直し）→ 模擬の相手を、本体が試したい所まで進んだ印（ファイル）が来るまで待たせる。待つ側だけに上限を置き、上限を超えたら分かる終了コードで終える。赤のときは、どの条件が外れたかを項目名に出す
 - Mac の `python3` は、本物の前に入口を通ることが多い（Xcode の `/usr/bin/python3`・pyenv の shims など）。入口は本物を起動する前に環境変数を書き換える（Xcode: `MANPATH` の先頭へ通るたびに足す・`SDKROOT` などを足す / pyenv: `PYENV_DIR` に最初に通った場所を入れる・`PATH` の先頭に本物の場所を足す）。`python3` から見えた環境変数（`os.environ`）をそのまま子へ渡すと、子だけが呼び出し元と違う環境で動く。`detach-run.sh` がそうだったので、起動したランチャの問い合わせの指紋（環境変数が入る）が、親が `chk-run.sh` を回したときと合わず、本物の起動のたびに「使い回さない」になった → 呼び出し元の環境変数をパイプで受け取り、子にはそれを渡す。この不具合は、入口を一度通った後の環境（レーンの中など）から回すと隠れる（pyenv は一度通ると `PATH` の先頭が本物になり、そこから先は入口を通らない）。そのため、テストがレーンの中では緑、普段のシェルでは赤になった → 環境変数を照合する経路のテストは、通るたびに環境変数を書き換える偽の入口を PATH の先頭に置いて回す（`test-review-reuse-launch.sh` の 9）。`selftest.sh` は、レーンの中だけでなく普段のシェルからも回す
 - `detach-run.sh` が切り離しに使う `python3` を `PATH` から選ぶと、起動する対象のリポジトリの仮想環境を有効にしたシェルから呼んだとき、対象の中の `python3`・`mkdir` や、作業場所・`PYTHONPATH` にある同じ名前のファイルが、呼び出し元の環境変数を持ったままランチャの中で動く。`PATH` から選んで「対象の中のものを除く」やり方は、場所の推量（起動ログ・作業場所・`.git` から対象を当てる）・パスの比較（リンク・`..`・末尾の `/`）・確かめる起動（候補を一度動かして実体を見る）が要り、場合分けが尽きなかった（直すたびに、足したコードに次の穴が出た）→ 決め打ちの絶対パス 2 つと空の環境（zsh の組み込み `exec -c`）・`-I -S` にした。名前で探さず、対象の場所を知らないので、場合分けが無い（12 章）。Apple の `python3` は、旗なしだとホームの下（利用者が書ける場所）にあるバイトコード（解釈済みのコード）の控えを読む（`-I` を付けると読まない）

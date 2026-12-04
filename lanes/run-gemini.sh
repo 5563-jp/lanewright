@@ -117,6 +117,7 @@ final="$logdir/$label.prompt.md"; evidence="$logdir/$label.evidence.md"
 json1="$logdir/$label.try1.json"; err1="$logdir/$label.try1.stderr.log"
 if (( dry )); then
   final="$logdir/$label.dry-run.prompt.md"
+  lanes_logdir_require "$logdir"   # dry-run も、本物の起動と同じ logs/ の検査を通してから書く（_common.sh）
 else
   lanes_mark_start "$logdir" "$label" gemini "$wt"
 fi
@@ -197,7 +198,7 @@ if (( ! dry )); then archive_message; fi
   print -- "# 案件固有の指示"
   print -- ""
   cat "$prompt"
-} > "$final"
+} | lanes_write_file "$final"   # 待たずに開いて普通のファイルか確かめてから書く（断れば 2 で終わり、set -e で止まる。_common.sh）
 
 # 設定は起動単位で渡す。利用者の許可設定より deny が優先され、設定ファイルを変更しない。
 # 端末の道具の許可の扱い（toolPermission）も、利用者の設定に任せずここで固定する（端末のコマンドはサンドボックスの中でだけ進める）。
