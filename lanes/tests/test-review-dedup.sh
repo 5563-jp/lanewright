@@ -1077,6 +1077,7 @@ r, argv, done = launch(wt, 'review-r1')
 check('MCP-共通関数が無ければ起動禁止', r.returncode != 0 and argv is None)
 # 監視の対象と外部コマンドをメモリ上で置換し、本物の _runs や外部サービスを触らない。
 runs = root / 'monitor-runs'; logdir = runs / 'my-app' / 'fixture' / 'logs'; logdir.mkdir(parents=True)
+(logdir.parent / '.git').mkdir()
 for i in range(13):
     (logdir / f'lane{i}.pid').write_text('pid=0\n')
     (logdir / f'lane{i}.done').write_text('EXIT:0\nVERDICT: CLEAN\n')
