@@ -374,7 +374,101 @@ run_after --label prep2 || fail '2 本目の QA に失敗'
 [[ -d "$busy" ]] || fail '.done の無い QA worktree を片付けた'
 [[ -f "$LANES_SCRATCH_ROOT/repo/prep2-checkout/logs/prep2.done" ]] || fail '2 本目の QA が完了しない'
 ok '次の QA の開始時に終わった QA worktree を後片付けへ流し、未完了のものは残す'
+grep -qF -- "終わった QA worktree を後片付け: ${qa1:A}（prep1: EXIT:0 VERDICT: CLEAN）" "$T/out" || fail 'CLEAN の QA 後片付けに label と判定が出ない'
+! grep -q '^要対応:' "$T/out" || fail 'CLEAN のみの QA 後片付けで要対応が出た'
+ok 'EXIT:0・VERDICT: CLEAN の QA 後片付けは判定を出し、要対応の行は出さない'
 git -C "$repo" worktree remove --force "$busy"
+
+# 見張りが見る前に自動片付けされても気付けるよう、NEEDS_FIX・失敗・判定欠落では label と判定に加えて「要対応:」を出す（Issue #92）。
+qa2="$LANES_SCRATCH_ROOT/repo/prep2-checkout"
+# 同じ label の再実行で回転された古い失敗があっても、現役の .done が CLEAN なら誤報しないこともあわせて確かめる。
+print 'pid=0' > "$qa2/logs/prep2.prev-20260101-000000.pid"
+printf 'EXIT:3\nVERDICT: NONE\n' > "$qa2/logs/prep2.prev-20260101-000000.done"
+touch -r "$qa2/logs/prep2.prev-20260101-000000.pid" "$qa2/logs/prep2.prev-20260101-000000.done"
+qa_nf="$LANES_SCRATCH_ROOT/repo/qa-nf-checkout"
+git -C "$repo" worktree add -q --detach "$qa_nf" "$FAKE_MERGE_A"; mkdir -p "$qa_nf/logs"
+print 'pid=0' > "$qa_nf/logs/qa-nf.pid"
+printf 'EXIT:0\nVERDICT: NEEDS_FIX\n' > "$qa_nf/logs/qa-nf.done"
+touch -r "$qa_nf/logs/qa-nf.pid" "$qa_nf/logs/qa-nf.done"
+merged_feature feature-e e.txt
+run_after --no-deps --label prep3 || fail 'NEEDS_FIX の QA 後片付けを伴う次の QA に失敗'
+grep -qF -- "終わった QA worktree を後片付け: ${qa_nf:A}（qa-nf: EXIT:0 VERDICT: NEEDS_FIX）" "$T/out" || fail 'NEEDS_FIX の QA 後片付けに label と判定が出ない'
+grep -qF -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: ${qa_nf:A}（qa-nf: EXIT:0 VERDICT: NEEDS_FIX）" "$T/out" || fail 'NEEDS_FIX の QA 後片付けで要対応の行が出ない'
+grep -qF -- "終わった QA worktree を後片付け: ${qa2:A}（prep2: EXIT:0 VERDICT: CLEAN）" "$T/out" || fail '回転ログ同居の CLEAN QA で現役の判定が出ない'
+! grep -E '^要対応:.*prep2' "$T/out" || fail '回転ログの古い失敗で CLEAN QA に要対応が出た'
+[[ ! -e "$qa_nf" && ! -e "$qa2" ]] || fail 'NEEDS_FIX の QA worktree を片付けない'
+! grep -qF -- "$qa_nf" <<< "$(git -C "$repo" worktree list --porcelain)" || fail 'NEEDS_FIX の QA worktree の登録が残る'
+[[ -n "$(print -l "$LANES_ARCHIVE_ROOT"/repo/*detached-qa-nf-checkout*/logs/qa-nf.done(N))" ]] || fail 'NEEDS_FIX の QA のログを退避しない'
+ok 'NEEDS_FIX の QA 後片付けは label・判定と要対応の行を出し、従来どおり退避・削除する'
+
+qa_multi="$LANES_SCRATCH_ROOT/repo/qa-multi-checkout"
+git -C "$repo" worktree add -q --detach "$qa_multi" "$FAKE_MERGE_A"; mkdir -p "$qa_multi/logs"
+print 'pid=0' > "$qa_multi/logs/qa-ok.pid"; printf 'EXIT:0\nVERDICT: CLEAN\n' > "$qa_multi/logs/qa-ok.done"
+touch -r "$qa_multi/logs/qa-ok.pid" "$qa_multi/logs/qa-ok.done"
+print 'pid=0' > "$qa_multi/logs/qa-fail.pid"; printf 'EXIT:4\nVERDICT: NEEDS_FIX\n' > "$qa_multi/logs/qa-fail.done"
+touch -r "$qa_multi/logs/qa-fail.pid" "$qa_multi/logs/qa-fail.done"
+qa_broken="$LANES_SCRATCH_ROOT/repo/qa-broken-checkout"
+git -C "$repo" worktree add -q --detach "$qa_broken" "$FAKE_MERGE_A"; mkdir -p "$qa_broken/logs"
+print 'pid=0' > "$qa_broken/logs/qa-empty.pid"; : > "$qa_broken/logs/qa-empty.done"
+touch -r "$qa_broken/logs/qa-empty.pid" "$qa_broken/logs/qa-empty.done"
+merged_feature feature-f f.txt
+run_after --no-deps --label prep4 || fail '複数 label・判定欠落の QA 後片付けを伴う次の QA に失敗'
+grep -qF -- "終わった QA worktree を後片付け: ${qa_multi:A}（qa-fail: EXIT:4 VERDICT: NEEDS_FIX, qa-ok: EXIT:0 VERDICT: CLEAN）" "$T/out" || fail '複数 label の QA 後片付けに全 label の判定が出ない'
+grep -qF -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: ${qa_multi:A}（qa-fail: EXIT:4 VERDICT: NEEDS_FIX）" "$T/out" || fail '複数 label の QA 後片付けで異常分だけの要対応が出ない'
+grep -qF -- "終わった QA worktree を後片付け: ${qa_broken:A}（qa-empty: EXIT:? VERDICT: ?）" "$T/out" || fail '判定欠落の QA 後片付けが ? で出ない'
+grep -qF -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: ${qa_broken:A}（qa-empty: EXIT:? VERDICT: ?）" "$T/out" || fail '判定欠落の QA 後片付けで要対応が出ない'
+[[ ! -e "$qa_multi" && ! -e "$qa_broken" ]] || fail '複数 label・判定欠落の QA worktree を片付けない'
+[[ -n "$(print -l "$LANES_ARCHIVE_ROOT"/repo/*detached-qa-multi-checkout*/logs/qa-fail.done(N))" ]] || fail '複数 label の QA のログを退避しない'
+[[ -n "$(print -l "$LANES_ARCHIVE_ROOT"/repo/*detached-qa-broken-checkout*/logs/qa-empty.done(N))" ]] || fail '判定欠落の QA のログを退避しない'
+ok '複数 label・失敗・判定欠落の QA 後片付けも全 label の判定と要対応の行を出す'
+
+qa_esc="$LANES_SCRATCH_ROOT/repo/qa-esc-checkout"
+git -C "$repo" worktree add -q --detach "$qa_esc" "$FAKE_MERGE_A"; mkdir -p "$qa_esc/logs"
+print 'pid=0' > "$qa_esc/logs/qa-esc.pid"; printf 'EXIT:0\nVERDICT: CLEAN\033[31m\n' > "$qa_esc/logs/qa-esc.done"
+touch -r "$qa_esc/logs/qa-esc.pid" "$qa_esc/logs/qa-esc.done"
+merged_feature feature-g g.txt
+run_after --no-deps --label prep5 || fail '制御文字入り .done の QA 後片付けを伴う次の QA に失敗'
+grep -qF -- "終わった QA worktree を後片付け: ${qa_esc:A}（qa-esc: EXIT:0 VERDICT: ?）" "$T/out" || fail '制御文字入り VERDICT が ? にならない'
+grep -qF -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: ${qa_esc:A}（qa-esc: EXIT:0 VERDICT: ?）" "$T/out" || fail '制御文字入り VERDICT で要対応の行が出ない'
+[[ "$(<"$T/out")" != *$'\e'* ]] || fail '制御文字入り .done から ESC が出力に漏れた'
+[[ ! -e "$qa_esc" ]] || fail '制御文字入り .done の QA worktree を片付けない'
+ok 'VERDICT に ESC を含む .done は VERDICT: ? と要対応の行を出し、ESC を出力に出さない'
+
+qa_badlb="$LANES_SCRATCH_ROOT/repo/qa-badlb-checkout"
+git -C "$repo" worktree add -q --detach "$qa_badlb" "$FAKE_MERGE_A"; mkdir -p "$qa_badlb/logs"
+print 'pid=0' > "$qa_badlb/logs/qa-real.pid"; printf 'EXIT:0\nVERDICT: CLEAN\n' > "$qa_badlb/logs/qa-real.done"
+touch -r "$qa_badlb/logs/qa-real.pid" "$qa_badlb/logs/qa-real.done"
+printf 'EXIT:0\nVERDICT: CLEAN\n' > "$qa_badlb/logs/?.done"
+bad_nl="$qa_badlb/logs/"$'qa\n要対応: 偽の行'
+print 'pid=0' > "$bad_nl.pid"; printf 'EXIT:0\nVERDICT: CLEAN\n' > "$bad_nl.done"
+touch -r "$bad_nl.pid" "$bad_nl.done"
+bad_esc="$qa_badlb/logs/"$'qa-\e[31mred'
+print 'pid=0' > "$bad_esc.pid"; printf 'EXIT:0\nVERDICT: CLEAN\n' > "$bad_esc.done"
+touch -r "$bad_esc.pid" "$bad_esc.done"
+merged_feature feature-h h.txt
+run_after --no-deps --label prep6 || fail '不正な label 名を含む QA 後片付けを伴う次の QA に失敗'
+grep -qF -- "終わった QA worktree を後片付け: ${qa_badlb:A}（?, qa-real: EXIT:0 VERDICT: CLEAN）" "$T/out" || fail '不正な label 名が ? に置き換わらない／本物の label の判定が出ない'
+grep -qF -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: ${qa_badlb:A}（?）" "$T/out" || fail '不正な label 名で ? の要対応が出ない'
+python3 - "$T/out" "${qa_badlb:A}" <<'PY_BADLB' || fail '片付けの判定出力に偽の行または ESC が出た'
+import pathlib, sys
+lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+q = sys.argv[2]
+i = next(idx for idx, l in enumerate(lines) if l.startswith(f"終わった QA worktree を後片付け: {q}"))
+j = next(idx for idx in range(i + 1, len(lines)) if lines[idx] == f"worktree : {q}")
+assert len(lines[i:j]) == 2, lines[i:j]
+in_cleanup = False
+own = []
+for l in lines:
+    if l.startswith("worktree : "): in_cleanup = True
+    if not in_cleanup: own.append(l)
+    if in_cleanup and l.startswith("done: "): in_cleanup = False
+assert not any(l.startswith("要対応: 偽の行") for l in own), own
+assert not any("\x1b" in l for l in own), own
+PY_BADLB
+[[ ! -e "$qa_badlb" ]] || fail '不正な label 名を含む QA worktree を片付けない'
+! grep -qF -- "$qa_badlb" <<< "$(git -C "$repo" worktree list --porcelain)" || fail '不正な label 名を含む QA worktree の登録が残る'
+[[ -n "$(print -l "$LANES_ARCHIVE_ROOT"/repo/*detached-qa-badlb-checkout*/logs/qa-real.done(N))" ]] || fail '不正な label 名を含む QA のログを退避しない'
+ok '不正な label 名は ? と要対応に出し、偽の行・ESC を出さず本物の判定と後片付けを保つ'
 
 # 固定した QA 履歴の親リンクが、本体と違う場所へ向いていても設定を領域外へ複製しない。
 for kind in absolute relative nested dangling loop internal; do

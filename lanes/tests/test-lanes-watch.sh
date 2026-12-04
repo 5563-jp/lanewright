@@ -541,6 +541,7 @@ else: raise SystemExit('未定義の模擬応答')
         # 本物の監視と本物の一覧で確かめる。見回りの間隔は 600 秒にして、合間の軽い確認でしか次の見回りが回らないようにする
         lane_logs = root / "runs" / "proj" / "wt" / "logs"
         lane_logs.mkdir(parents=True)
+        (lane_logs.parent / ".git").mkdir()
         def lane_file(name, stamp):
             path = lane_logs / name
             path.write_text("EXIT:0\nVERDICT: CLEAN\n")
@@ -570,6 +571,7 @@ else: raise SystemExit('未定義の模擬応答')
         # 回し直した実行は終わるまで一覧に出ず、終わると別の印で出る（.done の時刻が前回より古くても）
         mark_logs = root / "runs" / "proj" / "marks" / "logs"
         mark_logs.mkdir(parents=True)
+        (mark_logs.parent / ".git").write_text("gitdir: /nonexistent/worktrees/marks\n")
         lane = (str(mark_logs.parent), "again")
         def stamp(name, value):
             path = mark_logs / name
@@ -601,6 +603,14 @@ else: raise SystemExit('未定義の模擬応答')
         with mock.patch.object(watcher, "run_mark", side_effect=lambda path: None if path.endswith("again.pid") else real_mark(path)):
             check(lane not in watcher.finished_lanes(), ".pid を読めなかった label は、その回の一覧に入れない（別の実行が終わったとみなさない）")
         check(watcher.run_mark(str(mark_logs / "no-such.pid")) is None, "無い .pid の印は None")
+        # Issue #92: マージ後の後片付けの退避先（<repo>/<日付>-<枝>/logs/。.git が無い場所）は finished_lanes に入れない
+        archived_logs = root / "runs" / "proj" / "20261204-feat-done" / "logs"
+        archived_logs.mkdir(parents=True)
+        for item in ("again.pid", "again.done"):
+            subprocess.run(["cp", "-pP", str(mark_logs / item), str(archived_logs / item)], check=True)
+        seen_finished = watcher.finished_lanes()
+        check(lane in seen_finished and (str(archived_logs.parent), "again") not in seen_finished,
+              "退避先（.git の無い場所）に写された完了ログは finished_lanes に入れない（作業ツリーだけ数える）")
         # Issue #19: symlink・特殊ファイル・権限なし・logs のリンク化・確認途中の symlink 差し替えでは印を返さない
         other_target = root / "outside-target.txt"
         other_target.write_text("pid=9\n")

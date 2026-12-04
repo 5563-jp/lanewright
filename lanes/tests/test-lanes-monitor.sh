@@ -98,6 +98,13 @@ print(os.environ.get('MONITOR_TEST_PRS', '[]'))
     orphan = runs / 'done-only' / 'logs'
     orphan.mkdir(parents=True)
     (orphan / 'orphan.done').write_text('EXIT:0\n')
+    # cleanup-after-merge.sh の既定の退避先と同じ形（<repo>/<日付>-<枝>/logs/ に .pid と最近の .done があり、.git が無い）
+    archived = runs / 'my-app' / '20261204-feat-archived' / 'logs'
+    archived.mkdir(parents=True)
+    (archived / 'archived.pid').write_text(f'pid={os.getpid()}\nlstart={ident}\nstarted_epoch={int(now - 10)}\nlane=claude\n')
+    os.utime(archived / 'archived.pid', (now - 2, now - 2))
+    (archived / 'archived.done').write_text('EXIT:0\nVERDICT: CLEAN\n')
+    os.utime(archived / 'archived.done', (now - 1, now - 1))
 
     def monitor():
         return subprocess.run(['zsh', '-f', str(lanes / 'lanes-monitor.sh'), '--no-append'],
@@ -108,6 +115,7 @@ print(os.environ.get('MONITOR_TEST_PRS', '[]'))
     output = result.stdout
     check(all(name + ' ' in output for name in ('mine', 'avatar', 'direct', 'deep')), '既存3案件以外・直下・任意の深さも発見')
     check('excluded' not in output and 'rotated' not in output and 'orphan' not in output, '_始まり・隠し領域・回転済み・pid無しを除外')
+    check('archived' not in output, '退避先（.git の無い場所）の完了を新規終了に出さない')
     check(output.count('DONE direct-three direct ') == 1, 'リンクを重複巡回しない')
     check('FAILED my-app failed ' in output and 'FAILED my-app none ' in output, '失敗とNONEを完了扱いしない')
     check('RUNNING 2' in output and 'STALLED active stalled' in output, '稼働中と無出力状態を区別')
@@ -117,6 +125,7 @@ print(os.environ.get('MONITOR_TEST_PRS', '[]'))
     state = runs / '.lanes-monitor-state.json'
     saved = json.loads(state.read_text())
     check('arbitrary/group/deep/deep' in saved['seen_done'], '既読の鍵に相対作業場所を使用')
+    check(all('20261204-feat-archived' not in key for key in saved['seen_done']), '退避先を既読状態に記録しない')
     result = monitor()
     check(result.returncode == 0 and result.stdout.startswith('QUIET'), '既読完了と同じ問題は連続通知しない')
     saved=json.loads(state.read_text())
@@ -132,6 +141,7 @@ print(os.environ.get('MONITOR_TEST_PRS', '[]'))
     check('直近10分 DONE（次工程待ち）: 5 件' in result.stdout, '既定（10 分）の範囲の成功完了だけを集計')
     check('FAILED active/unknown/unknown' in result.stdout and 'qa-done-checkout/qa-done' in result.stdout,
           '定期の確認も同一性不明と QA 専用作業場所を表示')
+    check('archived' not in result.stdout, '定期の確認（--check）の直近 DONE にも退避先を出さない')
     # 確認の間隔（LANES_CHECK_INTERVAL_MIN）を延ばすと、その分前に終わったもの（old は約 17 分前）も拾う
     wide = subprocess.run(['zsh', '-f', str(lanes / 'lanes-watch.sh'), '--check'],
                           env={**env, 'LANES_CHECK_INTERVAL_MIN': '30'}, capture_output=True, text=True, timeout=30)
@@ -199,5 +209,24 @@ print(os.environ.get('MONITOR_TEST_PRS', '[]'))
     result = subprocess.run(['zsh', '-f', str(lanes / 'lanes-monitor.sh'), '--no-append', '--allow-redeploy'],
                             env={k: v for k, v in env.items() if k != 'LANES_VERCEL_PROJECT'}, capture_output=True, text=True, timeout=30)
     check('無効（LANES_VERCEL_PROJECT が空）' in result.stdout, 'Vercel のプロジェクト未設定なら自動再デプロイは無効')
+    # Issue #92 再現: 作業ツリーで終わったレーンを 1 回見て既読にし、退避先の形へ cp -pP で写して作業ツリーを消しても再通知しない
+    wt_redone = runs / 'my-app' / 'wt-redone'
+    git(direct, 'worktree', 'add', '-q', '-b', 'feat/redone', str(wt_redone), 'HEAD')
+    fixture('my-app/wt-redone', 'redone')
+    first_redone = monitor()
+    check(first_redone.stdout.startswith('WAKE:') and 'DONE my-app redone ' in first_redone.stdout,
+          'linked worktree の完了は従来どおり新規終了に出す（対照）')
+    check(monitor().stdout.startswith('QUIET'), 'linked worktree の完了は次回既読になる')
+    archived_redone = runs / 'my-app' / '20261204-feat-redone' / 'logs'
+    archived_redone.mkdir(parents=True)
+    for item in (wt_redone / 'logs').iterdir():
+        subprocess.run(['cp', '-pP', str(item), str(archived_redone / item.name)], env=env, check=True)
+    git(direct, 'worktree', 'remove', '--force', str(wt_redone))
+    after_cleanup = monitor()
+    check(after_cleanup.returncode == 0 and after_cleanup.stdout.startswith('QUIET') and 'redone' not in after_cleanup.stdout,
+          '後片付けで退避した既読レーンを新規終了として再通知しない（Issue #92）')
+    after_check = subprocess.run(['zsh', '-f', str(lanes / 'lanes-watch.sh'), '--check'],
+                                 env=env, capture_output=True, text=True, timeout=30)
+    check('redone' not in after_check.stdout, '後片付けで退避したレーンを --check の直近 DONE にも出さない')
 print(f'PASS: {passed} 件')
 PY
