@@ -9,7 +9,7 @@ Mac で Claude / Codex / Gemini（Antigravity CLI `agy`）の CLI（コマンド
 ### レーンとは
 - **1 作業 = 1 worktree（git の作業ツリーを枝ごとに分けたもの）= 1 ランチャ**。触るファイルが重ならないように作業を分け、依存のないものは同時に起動します。
 - worktree は `LANES_RUNS_ROOT`（既定 `$HOME/dev/_runs`）の下に置きます。監視はここを自動で探します。
-- ランチャは `--dry-run` を付けると実際には起動せず、組み立てたコマンドだけを表示します（`.pid` / `.done` / ログは触らず、結合済みのプロンプトを `<label>.dry-run.prompt.md` に書くだけ）。
+- ランチャは `--dry-run` を付けると実際には起動せず、組み立てたコマンドだけを表示します（`.pid` / `.done` / ログは触らず、結合済みのプロンプトを `<label>.dry-run.prompt.md` に書くだけ）。書く前に本物の起動と同じ `logs/` の検査を通すので、`logs/` が symlink など本物のフォルダでないとき・`logs/` の中に symlink・ハードリンク・FIFO（名前付きパイプ）などがあるときは、書かずに exit 2 で止まります（`<label>.dry-run.prompt.md` がリンクのときも、置き換えずに止まります）。書くところも待たずに開いて普通のファイルかを確かめるので、検査の後に FIFO へ差し替えられても止まらず、書かずに exit 2 です。ただし `run-gemini-review.sh` の dry-run は、新しいファイルに書いてから名前を置き換えるので、検査の後に差し替えられた FIFO・リンクは開かずに置き換えて 0 で終わります（その先には書きません）。`run-codex.sh` の dry-run はファイルを書きません。
 
 ### label（レーンの名前）
 - 省略するとプロンプトのファイル名（拡張子なし）になります。
@@ -310,6 +310,7 @@ zsh lanes/lanes-watch.sh --check
   2. 設定キー `LANES_CHECK_CMD`（例 `pnpm lint && pnpm typecheck && pnpm build`。`bash -c` で実行）
 - `origin` があれば最初に `git fetch origin` します（失敗すると `fetch=FAIL` で exit 1）。`--merge <ref>` を付けると `<ref>` を取り込んでから確かめます（失敗すると `merge=FAIL` で exit 1）。取り込みで `.lanes/check.sh` が増減したら選び直します。
 - 確認コマンドには環境変数 `LANES_CHECK_PORT`（`<port>`）と `LANES_CHECK_OUTDIR`（`<outdir>`）を渡します。標準出力・標準エラーは `<outdir>/check.log` に残ります。
+- 出力（`<outdir>` の `fetch.log`・`merge.log`・`check.log`・`check-state.json`）に、普通のファイルでない物（FIFO（名前付きパイプ）・フォルダなど）かハードリンクが前からあれば、何も回さずに exit 2 で止まり、名前を出します。確認済みの記録（`passed.tsv`）が普通のファイルでないときも同じです。出力は待たずに開いて普通のファイルかを確かめてから書くので、確かめた後に FIFO へ差し替えられても止まらず、書かずに失敗で終わります（`fetch=FAIL`・`merge=FAIL`・`check=2` などで exit 1）。
 - **Preview サーバー（画面確認用のサーバー）の起動とポートの確認は `chk-run.sh` ではしません。** 画面の確認が要るなら `.lanes/check.sh` の中で `LANES_CHECK_PORT` を使って立ててください。確認コマンドは共通の監督役（`_common.sh` の `LANES_PROCESS_GUARD`）の下で起動するので、裏で立てたサーバーなどの孫プロセスも、開始時刻を照合して終了時に回収します（回収を確かめられないと非 0）。
 - 出力の行:
   | 行 | 意味 |
@@ -341,7 +342,7 @@ zsh lanes/lanes-watch.sh --check
 - 生成物の中のリンク（ビルドが出力の中に依存へのリンクを作る構成。例: `.next/node_modules/<名前>` → `../../node_modules/<名前>`）は、入力のリンクと同じ基準で扱います。作業ツリーの中を指すなら、向き先と行き先の中身を生成物の指紋に入れて記録します（向き先か行き先の中身が変われば使い回しません）。作業ツリーの外（か `.git` の中）を指すリンク・行き先の無いリンク・行き先が普通のファイルでもフォルダでもないリンク（名前付きパイプなど）があるときは、中身を追い切れないので記録しません（`record=no reason=unresolvable（…リンク: <パス>）` にどのリンクかが出ます）。
 - 指紋のためにファイルの中身を読むとき（入力のファイル・追跡ファイル・リンクの行き先・生成物・確認コマンドの実行ファイルとその `#!`・`.lanes/check.sh`）は、待たずに開いてから、開いたものが普通のファイルかを確かめます。普通のファイルかを確かめた直後に FIFO（名前付きパイプ）へ差し替えられても、確認コマンドが名前で呼ぶ実行ファイルが FIFO でも、書き手を待って止まりません。普通のファイルでなければ中身を証明できないので記録しません（`record=no reason=unresolvable（…）` の説明に `読めないファイル: <パス>`・`生成物を読めない`・`.lanes/check.sh を読めない` のどれかが出ます。問い合わせは `reuse=no reason=unresolvable`）。
 - 検証の前後で HEAD・tree・作業ツリー・`input_fp` を照合し、変化が無く通ったときだけ記録します。記録先は `CHK_CACHE`（既定 `$LANES_RUNS_ROOT/_chk-cache/passed.tsv`）。1 行は `tree・head・full・日時・worktree・input_fp・port・outdir` のタブ区切りです（port と outdir は問い合わせが同じ条件で照合し直すために残します）。
-- 終了コード: 0 = 通った・省略した / 1 = 確認コマンドの失敗・fetch / merge の失敗・検証中の入力の変化 / 2 = 使い方の誤り・確認コマンドが未設定。
+- 終了コード: 0 = 通った・省略した / 1 = 確認コマンドの失敗・fetch / merge の失敗・検証中の入力の変化・確かめた後に出力が普通のファイルでなくなった / 2 = 使い方の誤り・確認コマンドが未設定・出力先か記録に普通のファイルでない物がある。
 
 ### `chk-run.sh <worktree> --query`（回さずに、使い回せるかだけ答える）
 - 確認コマンドを一切実行せず、記録・出力先・記録のフォルダを作らず、fetch もしません。`--merge` / `--force` とは組み合わせられません（exit 2）。
@@ -432,7 +433,7 @@ zsh lanes/prepare-screen-qa.sh <checkout> [label] [--url <preview-url>] [--viewp
   ```
 - 観点ファイルの相対パスは `<checkout>` からの相対として読みます（`~/` も可）。観点ファイルは無くてもよく、無いときは「変更点に関わる画面と主要な導線を確認する」指示になります（指定したのに見つからなければ警告）。
 - 表に無い `origin` は警告します。**URL が決まらない（表に無く `--url` も無い）ときは exit 2** で理由を出します。表示する URL・接続先からは認証情報とクエリを取り除きます。
-- label は共通の命名規則で検証し、書き込み先が実ディレクトリの `logs/` 直下（シンボリックリンク不可）であることを確かめます。
+- label は共通の命名規則で検証し、書き込み先が実ディレクトリの `logs/` 直下（シンボリックリンク不可）であることを確かめます。書く前に本物の起動と同じ `logs/` の検査を通すので、`logs/` の中に symlink・ハードリンク・FIFO（名前付きパイプ）などがあれば、書かずに exit 2 で止まります。`logs` の名前そのものが symlink・FIFO・普通のファイルのときも、作らずに理由を出して exit 2 です。`logs` はリンクを展開せずに扱うので、検査の後に作業ツリーの外を指すリンクへ差し替えられても、その先へは書きません（書かずに exit 2）。書くところも待たずに開いて普通のファイルかを確かめるので、検査の後に FIFO へ差し替えられても止まりません（書かずに exit 2）。
 - 判定は `SCREEN_VERDICT: CLEAN|NEEDS_FIX`。これが出なければ画面 QA を完了にしません。
 
 ## 11. Vercel の自動再デプロイ（任意・既定は無効）
@@ -515,7 +516,7 @@ tmux（端末を裏で保持して、あとからつなぎ直せる道具）の�
 |---|---|
 | 0 | 正常（cleanup は dry-run でも 0。`lanes-watch.sh` は WAKE 検知・時間上限・`WATCH OK`） |
 | 1 | `chk-run.sh`: 確認コマンドの失敗・fetch / merge の失敗・検証中の入力の変化 / `lanes-watch.sh --check`: `WATCH STALE`・`WATCH DEAD` / `after-develop-merge.sh`: QA worktree の準備失敗 |
-| 2 | 使い方・前提の誤り（引数不足、未ログイン・API キー起動、MCP 遮断の失敗、排他ロック取得不可、fetch 失敗、python3 なし、`detach-run.sh --tmux` の tmux なし・セッションを作れない、同じ label の二重起動、cwd が削除対象の中、`LANES_BASE_BRANCH` が枝名として不正、`chk-run.sh` の確認コマンドが未設定、`prepare-screen-qa.sh` の URL が決まらない） |
+| 2 | 使い方・前提の誤り（引数不足、未ログイン・API キー起動、MCP 遮断の失敗、排他ロック取得不可、fetch 失敗、python3 なし、`detach-run.sh --tmux` の tmux なし・セッションを作れない、同じ label の二重起動、cwd が削除対象の中、`LANES_BASE_BRANCH` が枝名として不正、`chk-run.sh` の確認コマンドが未設定、`prepare-screen-qa.sh` の URL が決まらない、`logs/` が symlink・FIFO・普通のファイルなど本物のフォルダでないか、中に symlink・ハードリンク・FIFO などがある（本物の起動・dry-run・`prepare-screen-qa.sh`）、`chk-run.sh` の出力先か記録に普通のファイルでない物がある） |
 | 3 | レビュー・QA・`run-codex.sh`: `VERDICT: NONE`（完走せず・解釈不能）または子の回収未確認 / `run-gemini.sh`: `agy` の異常終了・idle 強制停止（救済 commit でも 3・push なし） |
 | 4 | `run-gemini.sh`: 書き込み監査失敗・`--allow-path` 外の変更・`.git` ファイルの変更 / レビュー・QA: 実行中に作業ツリーや条件が変わった（または result イベント無し） / `run-codex.sh`: `VERDICT: NEEDS_FIX`・実行中に git の制御ファイル（`.git`・`commondir`・`gitdir`・`config`・`config.worktree`・hooks）が変わった（git を呼ばずに停止） / cleanup: 未 commit・未追跡ファイルで停止 |
 | 5 | `run-gemini.sh`: 今回の `COMMIT_MSG.txt` 無し・commit 失敗 / レビュー・QA: Claude の `is_error` / cleanup・`after-develop-merge.sh`: 未マージ / 全ランチャ: 実行中に子が `logs/` を差し替えた（記録を書かずに止めるので `.done` は無く、`lanes-status.sh` は DEAD と出す） |
@@ -605,6 +606,7 @@ LANES_LINT_STRICT=1 zsh selftest.sh --test tests/test-lint.sh   # shellcheck が
 | `test-cleanup-safety.sh` / `test-cleanup-qa.sh` / `test-scratch-cleanup.sh` / `test-cleanup-pg-failures.sh` | 後片付けの停止条件・QA worktree・scratch・一時 PostgreSQL |
 | `test-lanes-monitor.sh` / `test-lanes-watch.sh` | 巡回とウォッチ |
 | `test-prepare-screen-qa.sh` | 画面 QA の準備 |
+| `test-fifo-writes.sh` | 書く・読むところが FIFO（名前付きパイプ）で止まらないこと。書く部品（`_common.sh` の `LANES_REGULAR_IO`）が FIFO（読み手の有無とも）・symlink・ハードリンク・フォルダ・親のフォルダの symlink へ書かず、普通のファイルは同じ inode のまま置き換えること。包んで起動する形で終了コード・出力の順番・SIGPIPE を保つこと。状態ファイル（`.pid`・scratch の `.lane`・監督役の状態）を確かめた直後に FIFO へ差し替えても止まらないこと。`chk-run.sh` の出力と記録、`prepare-screen-qa.sh`、dry-run を持つ 6 つのランチャが、前からある FIFO・リンクを exit 2 で断り、確かめた後の差し替えでも止まらないこと。`logs` の名前そのものが FIFO・普通のファイル・行き先の無い symlink のとき、`prepare-screen-qa.sh` と本物の起動（`lanes_mark_start`）が exit 2 で理由を出し、`prepare-screen-qa.sh` は `logs` を作る時に外を指すリンクへ差し替えられても外へ書かないこと |
 | `test-roles.sh` / `test-doctor.sh` | 4 構成の割り振り・入口の振り分け・構成に無い道具での停止・排他前の誤りの記録 / 起動前点検（未導入・未ログイン・API キーでのログイン・Gemini の端末サンドボックス） |
 | `test-config-export.sh` | 設定ファイルの値が Python の部品と `chk-run.sh` まで届くこと・数値のキーの確かめ・Claude レビューのツール集合と固定の拒否の一覧 |
 | `test-conf-isolate.sh` | テストを直接回しても `selftest.sh` や親のテストから回しても毎回、`selftest.sh` と共通の `env -i`＋一時 `HOME` で起動し直し、利用者の設定ファイル（`lanes.conf`）・環境変数・`BASH_ENV`・`~/.zshenv`・`.gitconfig`・git のシステム設定（`GIT_CONFIG_NOSYSTEM=1`、明示した `GIT_CONFIG_GLOBAL`・`GIT_CONFIG` は維持）・Gemini 未ログイン状態・Python バイトコード出力を持ち込まず、一時領域を作れないときは非 0 で止まり、`selftest.sh`（`--every-profile` を含む）が渡す構成値（`LANES_TEST_TOOLS`）と親のテストが渡す決まった制御値だけを保つこと。受け継いだ印や `HOME` の中の古い証票・無関係な生存中のプロセス番号・範囲外の番号があっても起動し直しを省かないこと。成功したら一時領域を残さず、77 か、親が `LANES_TEST_KEEP_TMP=1` を付けて起動した子の成功では、子が残した調査ログを消さないこと。指定したソケットの逃がし先は、リンクの絶対パスならそのまま、相対パスなら作業場所からの絶対パスで届くこと。ソケットの上限をバイト数で測り（日本語の場所でも）、`selftest.sh` が短いリンクの `TMPDIR` をソケット用に保ち、書込不可の `TMPPREFIX` からでも構成ごとのテストを全構成で回すこと。`selftest.sh` 自身の git が `GIT_CONFIG_NOSYSTEM=1` で動くことの確かめは、空の値・`0`・未設定の呼び出しが 1 回でもあれば赤にし（出力ではなく終了コードで判定）、その確かめの偽の `git` は `1` 以外の呼び出しで本物の git を起動しないこと。汚染環境・未ログイン偽 `HOME` の下で軽い実テスト 4 本を直接回して緑になり既存の `lanes/__pycache__/` を誤検出しないこと（重い実テストは冒頭検査と `selftest.sh` の実行に任せる） |
@@ -627,6 +629,7 @@ LANES_LINT_STRICT=1 zsh selftest.sh --test tests/test-lint.sh   # shellcheck が
 - `chk-run.sh` の入力の指紋にランチャの記録（`logs/` の直下）を入れると、`detach-run.sh` が起動ログ（`logs/launch.log`）をランチャより先に書くだけで記録と合わなくなり、本物の起動でだけ「使い回さない」になる（dry-run や手での問い合わせでは再現しない）→ ランチャの記録を指紋から外す。起動の経路を変えたら `test-review-reuse-launch.sh` のように本物の起動で確かめる
 - ランチャの記録を**名前だけ**で指紋から外すと、ランチャが作っていない `logs/input.json` のような「記録に似た名前の入力」まで外れ、確認コマンドがそれを読む構成では、中身を失敗する内容に変えても古い成功の記録を使い回す → ランチャが書く前に台帳（`logs/.lanes-records`）へ持ち主を載せ、台帳に載っている持ち主の決まった名前だけを外す。ランチャが `logs/` に書く名前を足したら、`chk-run.sh` の `LANE_LABEL_SUFFIXES` に足すか、書く前に `lanes_records_claim` で載せる
 - 子が書ける場所（`logs/` など）のファイルを、種別を確かめる前に普通に開くと、FIFO（名前付きパイプ）に置き換えられていたとき相手（読むなら書き手、書くなら読み手）が現れるまで `open` が返らず、後ろの種別の検査に届かない（台帳を読む `chk-run.sh` と、問い合わせを同期で呼ぶレビューの起動が止まった。`detach-run.sh` の起動ログも同じ形だった）→ `O_NOFOLLOW` に加えて `O_NONBLOCK` で開き、開いた後に `fstat` で普通のファイル（リンク数 1）かを確かめる。子へ渡す出力先は、確かめた後で `O_NONBLOCK` を外す。git は FIFO を未追跡・無視対象の一覧に出さないが、一覧を取った後・名前で「普通のファイル」と確かめた後に差し替えられうるし、`shutil.which` は実行できる FIFO も返す（`chk-run.sh` の指紋づくりが止まりえた）→ 指紋のために中身を読む所は、名前で確かめていても、全部同じ開き方（待たずに開き、開いた後の記述子で普通のファイルかを確かめる）の 1 つの関数を通す。書き手のいる FIFO を待たずに読むと中身が来ず（Python の `read` は `None` を返す）、デバイスは読み終わらないので、種別の確かめは省けない
+- シェルの `>` と `sed` は、開く前に種別を確かめられないので、名前で「普通のファイル」「symlink でない」と確かめた後に FIFO へ差し替えられると、開くところで止まる（dry-run の指示書・画面 QA の準備・`chk-run.sh` の出力・`.pid` などの状態ファイルがそうだった）→ 書くところは `_common.sh` の `lanes_write_file`（`LANES_REGULAR_IO`。親のフォルダも `O_NOFOLLOW` で開き、待たずに開いた記述子で普通のファイル（リンク数 1）かを確かめてから、`O_TRUNC` でなく確かめた後に中身を空にする）、状態ファイルを読むところは `lanes_state_read` を通す。名前での検査は、理由をはっきり出すために残す。コマンドの出力を書くときは、部品がファイルを標準出力・標準エラーにしてコマンドを起動し直す形にする（`$!`・終了コードがそのコマンドのまま）。ただしシェルの関数を `&` で呼ぶと `$!` が関数を回すサブシェルになるので、裏で起動する所は部品を直に呼ぶ。Python は SIGPIPE を無視にして起動し、無視は起動し直した先へ引き継がれるので、起動し直す前に既定へ戻す。`{ … } > <path>` を `{ … } | lanes_write_file <path>` に替えるときは `||` で受けない（zsh は `||` の左のパイプの中で `set -e` を効かせないので、`{ … }` の途中の失敗（前置きを読めないなど）で止まらず、前置きを落とした指示書を書き切る）。そのままの形なら、今までどおり `set -e` で止まる
 - 本体の「取り直し」（相手が生きている間だけ、少し待って何度か試す）をテストするとき、模擬の相手（確認コマンド）が先に終わると、本体は（正しく）取り直しを打ち切るので、試したい経路を通らずに赤になる。負荷のある時だけ・たまにしか起きない（`test-chk-regressions.sh` の開始時刻の取り直し）→ 模擬の相手を、本体が試したい所まで進んだ印（ファイル）が来るまで待たせる。待つ側だけに上限を置き、上限を超えたら分かる終了コードで終える。赤のときは、どの条件が外れたかを項目名に出す
 - Mac の `python3` は、本物の前に入口を通ることが多い（Xcode の `/usr/bin/python3`・pyenv の shims など）。入口は本物を起動する前に環境変数を書き換える（Xcode: `MANPATH` の先頭へ通るたびに足す・`SDKROOT` などを足す / pyenv: `PYENV_DIR` に最初に通った場所を入れる・`PATH` の先頭に本物の場所を足す）。`python3` から見えた環境変数（`os.environ`）をそのまま子へ渡すと、子だけが呼び出し元と違う環境で動く。`detach-run.sh` がそうだったので、起動したランチャの問い合わせの指紋（環境変数が入る）が、親が `chk-run.sh` を回したときと合わず、本物の起動のたびに「使い回さない」になった → 呼び出し元の環境変数をパイプで受け取り、子にはそれを渡す。この不具合は、入口を一度通った後の環境（レーンの中など）から回すと隠れる（pyenv は一度通ると `PATH` の先頭が本物になり、そこから先は入口を通らない）。そのため、テストがレーンの中では緑、普段のシェルでは赤になった → 環境変数を照合する経路のテストは、通るたびに環境変数を書き換える偽の入口を PATH の先頭に置いて回す（`test-review-reuse-launch.sh` の 9）。`selftest.sh` は、レーンの中だけでなく普段のシェルからも回す
 - `detach-run.sh` が切り離しに使う `python3` を `PATH` から選ぶと、起動する対象のリポジトリの仮想環境を有効にしたシェルから呼んだとき、対象の中の `python3`・`mkdir` や、作業場所・`PYTHONPATH` にある同じ名前のファイルが、呼び出し元の環境変数を持ったままランチャの中で動く。`PATH` から選んで「対象の中のものを除く」やり方は、場所の推量（起動ログ・作業場所・`.git` から対象を当てる）・パスの比較（リンク・`..`・末尾の `/`）・確かめる起動（候補を一度動かして実体を見る）が要り、場合分けが尽きなかった（直すたびに、足したコードに次の穴が出た）→ 決め打ちの絶対パス 2 つと空の環境（zsh の組み込み `exec -c`）・`-I -S` にした。名前で探さず、対象の場所を知らないので、場合分けが無い（12 章）。Apple の `python3` は、旗なしだとホームの下（利用者が書ける場所）にあるバイトコード（解釈済みのコード）の控えを読む（`-I` を付けると読まない）

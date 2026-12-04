@@ -156,6 +156,31 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   the test finishes, whether it passes or fails. Expected values are unchanged
   (under heavy load, a signalled launcher can still give up its 12-second stop wait and exit 3 (reaping unconfirmed); that is a supervisor design
   matter handled separately).
+- 書く先・読む先が FIFO（名前付きパイプ）だと止まっていた所を直した。dry-run の指示書（`<label>.dry-run.prompt.md`）、`prepare-screen-qa.sh` のプロンプトと meta、
+  `chk-run.sh` の `fetch.log`・`merge.log`・`check.log`・`check-state.json` は、シェルの `>` で開いていたので、名前で確かめた後（または確かめないまま）FIFO に
+  差し替えられると、読み手が現れるまで止まっていた。`.pid`・scratch の `.lane`・監督役の状態ファイルを読む所（`sed`・`open`）も、書き手が現れるまで止まっていた。
+  書く所は新しい部品 `_common.sh` の `lanes_write_file`（`LANES_REGULAR_IO`）を通し、待たずに開いた記述子で普通のファイル（リンク数 1）かを確かめてから書く
+  （FIFO・symlink・ハードリンク・フォルダ・親のフォルダの symlink なら書かずに止まる。普通のファイルは今までどおり同じファイルを置き換える）。読む所は待たずに開いて
+  確かめ、普通のファイルでなければ「読めない」として、今までの読めないときと同じ道を通る。`chk-run.sh` は、出力の名前に普通のファイルでない物かハードリンクが
+  前からあれば、何も回さずに exit 2 で止め、確認済みの記録（`passed.tsv`）が普通のファイルでないときも同じにした。`check.log` の出力の順番・終了コード・
+  確認コマンドの監督役の止め方は変えていない（Issue #6）。
+  / Fixed hangs on FIFOs (named pipes) at places that write or read. The dry-run prompt (`<label>.dry-run.prompt.md`), the prompt and meta of
+  `prepare-screen-qa.sh`, and `fetch.log`, `merge.log`, `check.log` and `check-state.json` of `chk-run.sh` were opened with the shell's `>`, so a
+  FIFO put in place after the name check (or with no check) blocked until a reader appeared. Reads of `.pid` files, the scratch `.lane` file and
+  the supervisor state file (`sed`, `open`) blocked until a writer appeared. Writes now go through a new part, `lanes_write_file` in `_common.sh`
+  (`LANES_REGULAR_IO`), which checks on a descriptor opened without waiting that the target is a regular file with one link before writing (it
+  refuses FIFOs, symlinks, hard links, directories and a symlinked parent directory; a regular file is still overwritten in place). Reads open
+  without waiting and check the type; anything other than a regular file counts as unreadable and takes the existing unreadable path.
+  `chk-run.sh` now exits with 2 before running anything when an output name already holds something other than a regular file, or a hard link,
+  and does the same when the check record (`passed.tsv`) is not a regular file. The output order of `check.log`, the exit code and the way the
+  check command's supervisor is stopped are unchanged (Issue #6).
+- テスト: `lanes/tests/test-fifo-writes.sh` を足した。書く部品と読む部品、状態ファイルを確かめた直後の差し替え、`chk-run.sh` の出力と記録、
+  `prepare-screen-qa.sh`、dry-run を持つ 6 つのランチャを、上限つきの待ち（時間切れなら子のプロセスグループごと止める）で確かめる。
+  `lanes/tests/test-gemini-review.sh` の dry-run の項目は、下の「変えたこと」に合わせ、リンクの指示書を置き換えずに exit 2 で断ることを確かめるようにした（Issue #6）。
+  / Tests: added `lanes/tests/test-fifo-writes.sh`. It checks the write and read parts, a swap right after a state file is checked, the outputs and
+  record of `chk-run.sh`, `prepare-screen-qa.sh`, and the six launchers that have a dry-run, all with bounded waits (on timeout the child's whole
+  process group is killed). The dry-run item in `lanes/tests/test-gemini-review.sh` now expects a linked prompt to be refused with exit 2 instead
+  of replaced, matching the change below (Issue #6).
 - テスト: `tests/test-selftest-guard.sh` を直接回したとき、わざと赤にした `selftest.sh` の作業フォルダ（`st.*`）が呼び出し元の `TMPDIR` に、偽テスト 3 本の引数なし `mktemp -d` のフォルダが一時領域（macOS では利用者の一時領域）に残っていたのを、どちらもこのテスト自身の一時フォルダの下に置き、通ったときは終わりに消え、赤のときはテストの一時フォルダごと残して FAIL の行に場所を出すようにし（子の `zsh` の `TMPPREFIX` も `export` して同じ一時フォルダの下に閉じ込める）、偽テスト 3 本の一時フォルダが差し替え先の下にあること・子の `zsh` に `TMPPREFIX` が届くこと・前後で呼び出し元の `TMPDIR` の数が増えないこと（と `TMPDIR` 差し替えを外した写しではその数比べで赤になる対照）の確かめを足した（Issue #58）。
   / Tests: running `tests/test-selftest-guard.sh` directly no longer leaves intentionally failed `selftest.sh` working directories (`st.*`) in the caller's `TMPDIR` or no-argument `mktemp -d` directories from the three fake tests in the system/user temporary directory; both now stay under the test's own temporary directory and are removed when the test passes (kept, with the path shown in the FAIL line, when it fails) (`TMPPREFIX` is also exported so child `zsh` processes keep their temporary files there), and the test now checks that the three fake tests' directories live under the redirected path, that child `zsh` processes receive `TMPPREFIX`, and that the caller's `TMPDIR` gains no entries (with a negative check on a copy without the `TMPDIR` redirection) (Issue #58).
 - `_common.sh` の監督役（`lanes_start_child`。AI の CLI を起動するところ）: 子に、監督役の `python3` から見えた環境変数を渡していた。Mac の `python3` は
@@ -193,6 +218,23 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   just-detached grandchild" case now matches the batched form (a list of process IDs); what it checks is unchanged) (Issue #57).
 
 ### 変えたこと / Changed
+- dry-run（`run-claude.sh`・`run-gemini.sh`・`run-codex-review.sh`・`run-claude-review.sh`・`run-gemini-review.sh`・`run-qa.sh` の `--dry-run`）と
+  `prepare-screen-qa.sh` は、書く前に本物の起動と同じ `logs/` の検査を通すようにした。`logs/` が symlink のとき・`logs/` の中に symlink・ハードリンク・
+  FIFO などがあるときは、今までは書いていた場面でも、書かずに exit 2 で止まる（`<label>.dry-run.prompt.md` がリンクのときも、置き換えずに止まる。
+  `run-gemini-review.sh` は今までリンクを新しいファイルに置き換えていた）。`logs` の名前そのものが FIFO・普通のファイル・行き先の無い symlink のときは、
+  本物の起動と `prepare-screen-qa.sh` も、`logs` を作る `mkdir` の失敗（exit 1）ではなく、検査の理由を出して exit 2 で止まる。`prepare-screen-qa.sh` は
+  `logs` のリンクを展開せずに扱うようにし、検査の後に作業ツリーの外を指すリンクへ差し替えられても、その先へ台帳・プロンプト・meta を書かない。
+  止まったら、出た一覧の中身を確かめてから消す。`lanes/README.md` の 1 章・7 章・10 章・13 章・
+  15 章（テストの表）・16 章（落とし穴のメモ）に書いた（Issue #6）。
+  / The dry-run of `run-claude.sh`, `run-gemini.sh`, `run-codex-review.sh`, `run-claude-review.sh`, `run-gemini-review.sh` and `run-qa.sh`, and
+  `prepare-screen-qa.sh`, now pass the same `logs/` check as a real launch before writing. When `logs/` is a symlink, or `logs/` contains a
+  symlink, a hard link, a FIFO or similar, they now exit with 2 without writing, even in cases where they used to write (a linked
+  `<label>.dry-run.prompt.md` is also refused rather than replaced; `run-gemini-review.sh` used to replace it with a new file). When the name
+  `logs` itself is a FIFO, a regular file or a dangling symlink, a real launch and `prepare-screen-qa.sh` now also exit with 2 and give the
+  check's reason, instead of failing in the `mkdir` that creates `logs` (exit 1). `prepare-screen-qa.sh` no longer resolves a `logs` symlink,
+  so if `logs` is replaced with a link pointing outside the worktree after the check, it does not write the ledger, prompt or meta there.
+  If this happens, check the listed entries before removing them. Documented in `lanes/README.md` (chapters 1, 7, 10 and 13, the test table
+  in chapter 15 and the pitfall notes in chapter 16) (Issue #6).
 - 説明: `lanes/README.md` の 12 章（`detach-run.sh`）の起動例を `zsh -f` にそろえ（スクリプトより先に利用者の `.zshenv` を動かさない）、`parameters` という名前の
   環境変数があると `detach-run.sh` が exit 2 で止まること（zsh の特別な表と同じ名前。キットのランチャもこの表を読む）と、端末を起動ログにできることを書いた（Issue #27・#31）。
   / Docs: the launch example in chapter 12 of `lanes/README.md` (`detach-run.sh`) now uses `zsh -f` (so the user's `.zshenv` does not run first),
