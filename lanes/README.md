@@ -132,7 +132,7 @@ Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS �
 | スクリプト | 使い方 | 何をするか |
 |---|---|---|
 | `lanes-status.sh` | `<worktree> [label] [--tail N]` | レーンの生死を 1 行で返す（4 章）。label 省略で全 label |
-| `lanes-monitor.sh` | `[--no-append] [--reset] [--allow-redeploy]` | 1 回分の巡回。`LANES_RUNS_ROOT` の下で `logs/*.pid` を持つ作業ツリー（`.git` がある場所）を探し（`_`・`.` 始まり、退避済み、シンボリックリンクは除外）、`origin` が分かる GitHub リポジトリだけ open PR を照会。前回状態と比べて 1 行目に `WAKE: <理由>` か `QUIET` を出し、新しく終わったものと要対応は省略せず全件出す。`gh`（GitHub の CLI）が無い・未ログインなら PR の照会は黙って飛ばし、直前の PR 状態をそのまま保持する |
+| `lanes-monitor.sh` | `[--no-append] [--reset] [--allow-redeploy]` | 1 回分の巡回。`LANES_RUNS_ROOT` の下で `logs/*.pid` を持つ作業ツリー（`.git` がある場所）を探し（`_`・`.` 始まり、退避済み、シンボリックリンクは除外）、`origin` が分かる GitHub リポジトリだけ open PR を照会。前回状態と比べて 1 行目に `WAKE: <理由>` か `QUIET` を出し、新しく終わったものと要対応は省略せず全件出す。`gh`（GitHub の CLI）が無い・未ログインなら PR の照会は黙って飛ばし、直前の PR 状態をそのまま保持する。見張りが見る前に片付けた作業ツリーの終了は、見張りには出ない。QA の自動片付け（`after-develop-merge.sh`）は、片付ける QA の判定をその場で出す |
 | `lanes-watch.sh` | `[--until-wake] [--interval 秒] [--quick-interval 秒] [--max-hours 時間]` / `--check` | 5 分ごとのウォッチ（レーンが終わったときは、次の 5 分を待たずに見回る）と定期の生存確認（既定 10 分ごと。`LANES_CHECK_INTERVAL_MIN`。5 章） |
 | `hooks/claude-stop-watch-guard.sh` | （Claude Code の Stop フックとして登録） | 司令塔のセッションが 5 分の見張りをかけ直さないまま返事を終えるのを止める（司令塔かどうかは、コマンドの書き方ではなく、`--until-wake` の見張りが動き始めたときに心拍の記録へ残す「起動したセッションの番号」の印で見分ける。印がこのセッションと完全に一致したときだけ止め、見張りを起動していない・別のセッションが起動したセッションには何もしない。止めた後の 2 回目は止めない。[docs/commander-claude.md](../docs/commander-claude.md)） |
 

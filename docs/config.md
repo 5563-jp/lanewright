@@ -29,7 +29,7 @@
 | キー | 既定 | 意味 |
 |---|---|---|
 | `LANES_BASE_BRANCH` | `develop` | 作業枝を取り込む先。マージ済みかどうかの判定・後片付け・QA（品質確認）の基準。`main` に直接取り込むリポジトリなら `main` |
-| `LANES_RUNS_ROOT` | `$HOME/dev/_runs` | レーンの worktree を置く場所。監視（`lanes-watch.sh`）はこの下の `logs/*.pid` を自動で見つける。`_` で始まるフォルダと隠しフォルダは見ない |
+| `LANES_RUNS_ROOT` | `$HOME/dev/_runs` | レーンの worktree を置く場所。監視（`lanes-watch.sh`）はこの下で `logs/*.pid` を持つ作業ツリー（`.git` がある場所）を自動で見つける（`_`・`.` 始まり、退避済み、シンボリックリンクは除外） |
 | `LANES_ARCHIVE_ROOT` | `$LANES_RUNS_ROOT` と同じ | マージ後の残骸（ログ・指示書など）の退避先 |
 | `LANES_SCRATCH_ROOT` | `$LANES_RUNS_ROOT/_scratch` | レーン専用の一時領域。`<root>/<リポジトリ>/<label>/` を作ってレーンの `TMPDIR` に渡し、後片付けで丸ごと消す |
 

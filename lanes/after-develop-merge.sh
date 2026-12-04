@@ -415,14 +415,17 @@ _install_qa_deps() {
 # 終わった QA worktree（同じリポジトリ・今回以外）を既存の後片付けへ流す。止まっても新しい QA は止めない。
 # 終わった＝ logs/*.pid が 1 つ以上あり、各 .pid に同じ時刻以降の .done があり、ランチャも子も生きていない。
 _sweep_finished_qa() {
-  local line qpath pf done_f n=0 rc finished
+  local line qpath pf done_f lb done_body dline ex vd item n=0 rc finished
+  local MATCH MBEGIN MEND
+  local -a pids summaries alerts match mbegin mend
+  local -aU labels
   local root="${LANES_SCRATCH_ROOT:A}/${MAIN_CHECKOUT:t}"
   for line in "${(@f)$(git -C "$MAIN_CHECKOUT" worktree list --porcelain)}"; do
     [[ "$line" == "worktree "* ]] || continue
     qpath="${${line#worktree }:A}"
     [[ "${qpath:h}" == "$root" && "${qpath:t}" =~ '^[A-Za-z0-9][A-Za-z0-9._-]*-checkout$' && "$qpath" != "${QA_WORKTREE:A}" ]] || continue
     [[ -d "$qpath" && ! -L "$qpath" ]] || continue
-    local -a pids=("$qpath"/logs/*.pid(N.))
+    pids=("$qpath"/logs/*.pid(N.))
     (( ${#pids} )) || continue
     finished=1
     for pf in "${pids[@]}"; do
@@ -430,7 +433,32 @@ _sweep_finished_qa() {
       if [[ ! -f "$done_f" || "$pf" -nt "$done_f" ]] || lanes_pid_alive "$pf" || lanes_child_alive "$pf"; then finished=0; break; fi
     done
     (( finished )) || continue
-    print -- "終わった QA worktree を後片付け: $qpath"
+    # 見張りが見る前に片付いても司令塔が気付けるよう、各 label の .done から判定を 1 回読んでその場で出す。
+    labels=(); summaries=(); alerts=()
+    for pf in "${pids[@]}"; do
+      lb="${${pf:t}%.pid}"
+      if [[ "$lb" =~ '^(.+)\.prev-[0-9]{8}-[0-9]{6}(-[0-9]+)?$' && ( -e "$qpath/logs/${match[1]}.done" || -e "$qpath/logs/${match[1]}.pid" ) ]]; then
+        lb="${match[1]}"
+      fi
+      labels+=("$lb")
+    done
+    for lb in "${(@o)labels}"; do
+      done_body="$(lanes_state_read "$qpath/logs/$lb.done")" || done_body=""
+      ex=""; vd=""
+      for dline in "${(@f)done_body}"; do
+        dline="${dline%$'\r'}"
+        if [[ -z "$ex" && "$dline" == EXIT:* ]]; then ex="${dline#EXIT:}"
+        elif [[ -z "$vd" && "$dline" == VERDICT:* ]]; then vd="$dline"
+        fi
+      done
+      [[ "$ex" == <-> ]] || ex="?"
+      [[ "$vd" != *$'\0'* && "$vd" =~ '^VERDICT: [A-Za-z0-9_.-]+$' ]] || vd="VERDICT: ?"
+      item="$lb: EXIT:$ex $vd"
+      summaries+=("$item")
+      [[ "$ex" == "0" && "$vd" == "VERDICT: CLEAN" ]] || alerts+=("$item")
+    done
+    print -r -- "終わった QA worktree を後片付け: $qpath（${(j:, :)summaries}）"
+    (( ! ${#alerts} )) || print -r -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: $qpath（${(j:, :)alerts}）— 未対応ならログ（退避先、後片付け停止時は元の logs/）を確認して対処する"
     rc=0; zsh -f "$SCRIPT_DIR/cleanup-after-merge.sh" "$qpath" --apply || rc=$?
     if (( rc == 0 )); then n=$(( n + 1 )); else print -u2 -- "注意: QA worktree の後片付けが EXIT:$rc で止まった（残したまま進む）: $qpath"; fi
   done

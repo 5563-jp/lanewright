@@ -18,7 +18,7 @@ Bot が Mac のシェルに入れる（Mac 上でコマンドを実行できる�
 | 5 分ごと | ルーティンなら `zsh <kit>/lanes/lanes-monitor.sh`（1 回分の見回り）。常駐させるなら `zsh <kit>/lanes/lanes-watch.sh` を 1 本だけ | 全レーンの見回り。1 行目が `WAKE: <理由>` なら次工程を判断、`QUIET` なら何もしない |
 | 10 分ごと（`LANES_CHECK_INTERVAL_MIN`） | `zsh <kit>/lanes/lanes-watch.sh --check` | 監視そのものが生きているかの確認（ウォッチのウォッチ）と、並列で足せる作業の判断 |
 
-- `lanes-monitor.sh` は `$LANES_RUNS_ROOT` の下の `logs/*.pid` を自動で見つけ、前回からの変化（新しく終わったレーン・止まった疑い・PR の状態）だけを短く出して終わります。
+- `lanes-monitor.sh` は `$LANES_RUNS_ROOT` の下で `logs/*.pid` を持つ作業ツリー（`.git` がある場所）を自動で見つけ（`_`・`.` 始まり、退避済み、シンボリックリンクは除外）、前回からの変化（新しく終わったレーン・止まった疑い・PR の状態）だけを短く出して終わります。
 - `lanes-watch.sh` は同じ見回りを繰り返す常駐版で、終わらずに回り続けます（既定は 300 秒間隔・最長 12 時間。`--interval` / `--max-hours` で変更）。
   レーンが終わったとき（新しい `.done`）だけは、次の 300 秒を待たずに見回りを回します（終わったかどうかを見る間隔が `--quick-interval`、既定 5 秒。`0` で無効。`lanes/README.md` の 5 章）。
   ルーティンで `lanes-monitor.sh` を回す形には、この合間の確認はありません（ルーティンの間隔どおり）。

@@ -162,7 +162,7 @@ Because the config file is `source`d directly by `zsh`, every line in it is exec
 | `LANES_TOOLS` | `claude` | Space-separated list of tools to use (`claude`, `codex`, `gemini`). `claude` is required. Determines the profile (①–④) |
 | `LANES_COMMANDER` | `grok` | Commander mode: `grok` (external bot such as Grok Bot) or `claude` (Claude Desktop Code tab) |
 | `LANES_BASE_BRANCH` | `develop` | Base branch where lane branches are merged (set to `main` if you merge directly to `main`) |
-| `LANES_RUNS_ROOT` | `$HOME/dev/_runs` | Root directory for lane worktrees (`lanes-watch.sh` scans `logs/*.pid` under this directory) |
+| `LANES_RUNS_ROOT` | `$HOME/dev/_runs` | Root directory for lane worktrees (`lanes-watch.sh` finds Git working trees—locations with `.git`—containing `logs/*.pid` under this directory, skipping `_`- and `.`-prefixed directories, archived cleanups, and symlinks) |
 | `LANES_SCRATCH_ROOT` | `$LANES_RUNS_ROOT/_scratch` | Per-lane temporary directory (`TMPDIR` / `LANES_SCRATCH`), automatically removed during cleanup |
 | `LANES_CHECK_CMD` | empty | Command run by `chk-run.sh` before PR creation (e.g., `pnpm lint && pnpm typecheck && pnpm build`). If `.lanes/check.sh` exists in the repo, that script takes priority |
 | `CLAUDE_MODEL` / `CODEX_MODEL` / `GEMINI_MODEL` | empty | Leave empty to use each CLI's default model, or set an explicit model name |

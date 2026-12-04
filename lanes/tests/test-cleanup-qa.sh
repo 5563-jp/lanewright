@@ -374,7 +374,53 @@ run_after --label prep2 || fail '2 本目の QA に失敗'
 [[ -d "$busy" ]] || fail '.done の無い QA worktree を片付けた'
 [[ -f "$LANES_SCRATCH_ROOT/repo/prep2-checkout/logs/prep2.done" ]] || fail '2 本目の QA が完了しない'
 ok '次の QA の開始時に終わった QA worktree を後片付けへ流し、未完了のものは残す'
+grep -qF -- "終わった QA worktree を後片付け: ${qa1:A}（prep1: EXIT:0 VERDICT: CLEAN）" "$T/out" || fail 'CLEAN の QA 後片付けに label と判定が出ない'
+! grep -q '^要対応:' "$T/out" || fail 'CLEAN のみの QA 後片付けで要対応が出た'
+ok 'EXIT:0・VERDICT: CLEAN の QA 後片付けは判定を出し、要対応の行は出さない'
 git -C "$repo" worktree remove --force "$busy"
+
+# 見張りが見る前に自動片付けされても気付けるよう、NEEDS_FIX・失敗・判定欠落では label と判定に加えて「要対応:」を出す（Issue #92）。
+qa2="$LANES_SCRATCH_ROOT/repo/prep2-checkout"
+# 同じ label の再実行で回転された古い失敗があっても、現役の .done が CLEAN なら誤報しないこともあわせて確かめる。
+print 'pid=0' > "$qa2/logs/prep2.prev-20260101-000000.pid"
+printf 'EXIT:3\nVERDICT: NONE\n' > "$qa2/logs/prep2.prev-20260101-000000.done"
+touch -r "$qa2/logs/prep2.prev-20260101-000000.pid" "$qa2/logs/prep2.prev-20260101-000000.done"
+qa_nf="$LANES_SCRATCH_ROOT/repo/qa-nf-checkout"
+git -C "$repo" worktree add -q --detach "$qa_nf" "$FAKE_MERGE_A"; mkdir -p "$qa_nf/logs"
+print 'pid=0' > "$qa_nf/logs/qa-nf.pid"
+printf 'EXIT:0\nVERDICT: NEEDS_FIX\n' > "$qa_nf/logs/qa-nf.done"
+touch -r "$qa_nf/logs/qa-nf.pid" "$qa_nf/logs/qa-nf.done"
+merged_feature feature-e e.txt
+run_after --no-deps --label prep3 || fail 'NEEDS_FIX の QA 後片付けを伴う次の QA に失敗'
+grep -qF -- "終わった QA worktree を後片付け: ${qa_nf:A}（qa-nf: EXIT:0 VERDICT: NEEDS_FIX）" "$T/out" || fail 'NEEDS_FIX の QA 後片付けに label と判定が出ない'
+grep -qF -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: ${qa_nf:A}（qa-nf: EXIT:0 VERDICT: NEEDS_FIX）" "$T/out" || fail 'NEEDS_FIX の QA 後片付けで要対応の行が出ない'
+grep -qF -- "終わった QA worktree を後片付け: ${qa2:A}（prep2: EXIT:0 VERDICT: CLEAN）" "$T/out" || fail '回転ログ同居の CLEAN QA で現役の判定が出ない'
+! grep -E '^要対応:.*prep2' "$T/out" || fail '回転ログの古い失敗で CLEAN QA に要対応が出た'
+[[ ! -e "$qa_nf" && ! -e "$qa2" ]] || fail 'NEEDS_FIX の QA worktree を片付けない'
+! grep -qF -- "$qa_nf" <<< "$(git -C "$repo" worktree list --porcelain)" || fail 'NEEDS_FIX の QA worktree の登録が残る'
+[[ -n "$(print -l "$LANES_ARCHIVE_ROOT"/repo/*detached-qa-nf-checkout*/logs/qa-nf.done(N))" ]] || fail 'NEEDS_FIX の QA のログを退避しない'
+ok 'NEEDS_FIX の QA 後片付けは label・判定と要対応の行を出し、従来どおり退避・削除する'
+
+qa_multi="$LANES_SCRATCH_ROOT/repo/qa-multi-checkout"
+git -C "$repo" worktree add -q --detach "$qa_multi" "$FAKE_MERGE_A"; mkdir -p "$qa_multi/logs"
+print 'pid=0' > "$qa_multi/logs/qa-ok.pid"; printf 'EXIT:0\nVERDICT: CLEAN\n' > "$qa_multi/logs/qa-ok.done"
+touch -r "$qa_multi/logs/qa-ok.pid" "$qa_multi/logs/qa-ok.done"
+print 'pid=0' > "$qa_multi/logs/qa-fail.pid"; printf 'EXIT:4\nVERDICT: NEEDS_FIX\n' > "$qa_multi/logs/qa-fail.done"
+touch -r "$qa_multi/logs/qa-fail.pid" "$qa_multi/logs/qa-fail.done"
+qa_broken="$LANES_SCRATCH_ROOT/repo/qa-broken-checkout"
+git -C "$repo" worktree add -q --detach "$qa_broken" "$FAKE_MERGE_A"; mkdir -p "$qa_broken/logs"
+print 'pid=0' > "$qa_broken/logs/qa-empty.pid"; : > "$qa_broken/logs/qa-empty.done"
+touch -r "$qa_broken/logs/qa-empty.pid" "$qa_broken/logs/qa-empty.done"
+merged_feature feature-f f.txt
+run_after --no-deps --label prep4 || fail '複数 label・判定欠落の QA 後片付けを伴う次の QA に失敗'
+grep -qF -- "終わった QA worktree を後片付け: ${qa_multi:A}（qa-fail: EXIT:4 VERDICT: NEEDS_FIX, qa-ok: EXIT:0 VERDICT: CLEAN）" "$T/out" || fail '複数 label の QA 後片付けに全 label の判定が出ない'
+grep -qF -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: ${qa_multi:A}（qa-fail: EXIT:4 VERDICT: NEEDS_FIX）" "$T/out" || fail '複数 label の QA 後片付けで異常分だけの要対応が出ない'
+grep -qF -- "終わった QA worktree を後片付け: ${qa_broken:A}（qa-empty: EXIT:? VERDICT: ?）" "$T/out" || fail '判定欠落の QA 後片付けが ? で出ない'
+grep -qF -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: ${qa_broken:A}（qa-empty: EXIT:? VERDICT: ?）" "$T/out" || fail '判定欠落の QA 後片付けで要対応が出ない'
+[[ ! -e "$qa_multi" && ! -e "$qa_broken" ]] || fail '複数 label・判定欠落の QA worktree を片付けない'
+[[ -n "$(print -l "$LANES_ARCHIVE_ROOT"/repo/*detached-qa-multi-checkout*/logs/qa-fail.done(N))" ]] || fail '複数 label の QA のログを退避しない'
+[[ -n "$(print -l "$LANES_ARCHIVE_ROOT"/repo/*detached-qa-broken-checkout*/logs/qa-empty.done(N))" ]] || fail '判定欠落の QA のログを退避しない'
+ok '複数 label・失敗・判定欠落の QA 後片付けも全 label の判定と要対応の行を出す'
 
 # 固定した QA 履歴の親リンクが、本体と違う場所へ向いていても設定を領域外へ複製しない。
 for kind in absolute relative nested dangling loop internal; do
