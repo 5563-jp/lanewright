@@ -391,7 +391,7 @@ else: raise SystemExit('未定義の模擬応答')
         check(closed.returncode == 0 and closed.stdout.startswith("WAKE: テスト（標準エラーなし）\n")
               and watcher.NO_SESSION_NOTE not in closed.stdout,
               "標準エラーを閉じて起動した --until-wake でも、注意は標準出力に出ず、1 行目は WAKE: のまま")
-        check(closed_lock.is_file() and closed_lock.read_bytes() == b"", "標準エラーを閉じて起動しても、注意をロックのファイル（空いた番号 2）に書かない")
+        check(closed_lock.is_file() and closed_lock.read_bytes() == b"", "標準エラーを閉じて起動しても、注意をロックのファイルに書かない（.lock が空いた番号 2 を受け取る環境の確認）")
         # 空いた番号 2 を受け取るのは、環境によって .lock だったり、random が開いたまま持つ /dev/urandom だったりする（上の .lock だけでは捕まえきれない）。
         # 同じプロセスの中で sys.stderr を None にし、番号 2 を一時ファイルへ向けて、注意を標準出力にも番号 2 にも書かないことを見る
         fd2_sink = root / "fd2-sink"

@@ -2,7 +2,7 @@
 # Claude Code の Stop フック（lanes/hooks/claude-stop-watch-guard.sh）のテスト。
 # 本物の見張りは回さず、--check の出力を返す偽の lanes-watch.sh・作り物のセッションの番号・見張りの心拍の記録（印）で確かめる。
 # 印は本物の lanes_watch.write_heartbeat で書く。最後に、本物の lanes-watch.sh --until-wake（偽の見回りですぐ終わる）が
-# 既定の場所に書いた記録を、フックが同じ設定で読めることを通しで確かめる。
+# 既定の場所に書いた記録を、フックが同じ設定で読めることを通しで確かめる（環境変数の LANES_RUNS_ROOT と、設定ファイル〔LANES_CONF〕だけの両方）。
 set -euo pipefail
 source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
 LANES_DIR="${0:A:h:h}"
