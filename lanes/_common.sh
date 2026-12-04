@@ -613,18 +613,44 @@ findings = [0, 0, 0, 0]
 verdicts = []
 blocks = []
 block = None
+sev_pat = r"(?P<mark>\[P[0-3]\]|［P[0-3]］|【P[0-3]】|P[0-3])"
+# 行内コードは CommonMark と同じく、開きのバッククォートの並びと同じ長さの並び（直後に ` が続かないもの）だけを閉じとし、
+# 中身の前後に空白が 1 つずつあるときだけそれを外す。重大度の形は ` を含まないので、重大度（と空白 1 つ）の直後が開きと同じ長さの
+# 並びでなければ、中身にほかの文字や ` が混ざるか閉じが無いかのどちらかで、どちらも数えない（後ろを探し回らない）
+code_sev_re = re.compile(r"^(?P<tick>`+)(?P<pad> ?)" + sev_pat + r"(?P=pad)(?P=tick)(?!`)")
+plain_sev_re = re.compile(r"^" + sev_pat)
+wrap_re = re.compile(r"^[*_]*")
+alnum_re = re.compile(r"^[A-Za-z0-9]")
 # 合格の候補（CLEAN・PASS）は、元の行に空白とタブ以外の空白類（\v・\f・U+2028・U+2029 などの行区切り文字や、
 # 全角空白・ノーブレークスペースなど）があれば採用しない（「VERDICT:」と「CLEAN」の間・行頭・行末・飾りの前後と内側のどれでも、
 # 同じ 1 つの条件で外し、review 経路の空白規則と揃える）。ただし「候補があった」事実は元の行番号とともに残し（None）、
 # 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
 # 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
 for line, at in zip(lines, accepted_at):
-    # 箇条書き・番号・見出し（#〜######）を外した行頭が（行内の飾り *・_・` の後に）[P0]〜[P3]・［P0］〜［P3］・【P0】〜【P3】で
-    # 始まれば、直後の文字を問わず指摘として数える（件数と followups の塊を同じ 1 つの式で決め、見出しの指摘は塊を切らず新しく始める）。
+    # 箇条書き・番号・見出し（#〜######）を外した行頭から強調の開き（*・_）を 1 回だけ切り出し、続けて ` があれば、開きと同じ長さの
+    # バッククォートの並びで閉じるまでを行内コードとして文字どおりに扱う（中身がちょうど P0〜P3 または括弧つき重大度のときだけ採用し、
+    # `P2*`・`_P1`・`[P2]``field` などの型名や識別子は数えない）。
+    # 括弧つき（[P0]〜[P3]・［P0］〜［P3］・【P0】〜【P3】）はそのまま、角括弧なしの P0〜P3 は閉じ強調（*・_）を 1 回切り出した直後が
+    # コロン :・：（先頭に強調が無いときは閉じ強調も無し）か対応する太字の閉じ **・__ のときだけ数える。ただし閉じ強調が __ で終わり、
+    # その直後に英数字が続くもの（__P2__internal など）は識別子の続きとして数えない（__ と英数字の間に * があれば数える）
+    # （件数と followups の塊を同じ 1 か所の判定で決める）。
     content = re.sub(r"^(?:[-*+]|[0-9]+[.)]|#{1,6})\s+", "", line)
-    finding = re.match(r"^[*_`]*(\[P[0-3]\]|［P[0-3]］|【P[0-3]】)", content)
-    if finding:
-        level = int(finding[1][2])
+    lead = wrap_re.match(content)[0]
+    rest = content[len(lead):]
+    tag = (code_sev_re if rest.startswith("`") else plain_sev_re).match(rest)
+    level = None
+    if tag:
+        mark, tail = tag["mark"], rest[tag.end():]
+        if len(mark) > 2:
+            level = int(mark[2])
+        else:
+            close = wrap_re.match(tail)[0]
+            after = tail[len(close):]
+            if ((after[:1] in (":", "：") and (lead or not close))
+                    or ("**" in lead and "**" in close)
+                    or ("__" in lead and "__" in close and not (close.endswith("__") and alnum_re.match(after)))):
+                level = int(mark[1])
+    if level is not None:
         findings[level] += 1
         block = [level, [line]]
         blocks.append(block)
