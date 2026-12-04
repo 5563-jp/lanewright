@@ -164,4 +164,21 @@ watch_real QUIET "$me" --quick-interval 0 --max-hours 0.0003 || fail "本物の�
 case_run none "常駐（--until-wake なし）の見張りが動き始めたら、前の印は消える" "$me" false "$dead_running"
 watch_real "WAKE: テスト" "" --until-wake --quick-interval 0 || fail "本物の見張り（セッションなし）が終わらなかった"
 case_run none "セッションの番号の無い環境で起動した見張りは、どのセッションの印にもならない" "$me" false "$dead_running"
+
+# ---- 通し: 記録の場所を設定ファイル（LANES_CONF）だけで決める ----
+# フックは Claude Code 本体の環境で動き、シェルの設定の export は届かない。利用者は設定ファイルに LANES_RUNS_ROOT を書く。
+# 環境変数を外し、設定ファイルの値（~ を含む。二重引用の既定値なので ~ のまま Python へ渡り、見張りとフックの両方が展開する）だけで、
+# 見張りが書いた印をフックが読むことを確かめる。設定ファイルは標準出力に書き・標準入力を読むが、フックの入力と出力（JSON）は崩れない。
+# 一時フォルダの中で動かす（~ の展開が壊れても、相対の ~/… は一時フォルダの中を指す）
+unset LANES_RUNS_ROOT LANES_WATCH_HEARTBEAT
+export HOME="$T/home" LANES_CONF="$T/conf/lanes.conf"
+mkdir -p -- "$HOME" "${LANES_CONF:h}"
+cd -- "$T"
+print -r -- 'echo noisy-conf
+read -r _ || true
+LANES_RUNS_ROOT="${LANES_RUNS_ROOT:-~/runs-conf}"' > "$LANES_CONF"
+watch_real "WAKE: テスト" "$me" --until-wake --quick-interval 0 </dev/null || fail "本物の見張り（設定ファイルの場所）が終わらなかった"
+[[ -f "$HOME/runs-conf/.lanes-watch.heartbeat" ]] || fail "本物の見張りが設定ファイルの場所（~ を展開した先）に記録を書いていない"
+case_run block "設定ファイルだけで決めた場所の印で、起動したセッションを止める（設定ファイルの入出力はフックの JSON に混ざらない）" "$me" false "$dead_running"
+case_run none "設定ファイルだけで決めた場所でも、見張りを起動していないセッションは止めない（設定ファイルの出力も出さない）" "$someone" false "$dead_running"
 print -r -- "PASS: stop guard（$count 件）"

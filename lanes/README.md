@@ -535,7 +535,7 @@ tmux（端末を裏で保持して、あとからつなぎ直せる道具）の�
 | キー | 既定 | 使う場所 |
 |---|---|---|
 | `LANES_TOOLS` | `claude` | 役割の割り振り・起動前点検 |
-| `LANES_COMMANDER` | `grok` | 司令塔が外の Bot（`grok`）か Claude（`claude`）か。運用の印（`lanes-doctor.sh` が監視の回し方を案内し、`claude` で `lanes-watch.sh` を `--until-wake` なしで起動すると注意を出す。ランチャや判定は変わらない） |
+| `LANES_COMMANDER` | `grok` | 司令塔が外の Bot（`grok`）か Claude（`claude`）か。運用の印（`lanes-doctor.sh` が監視の回し方を案内し、`claude` で `lanes-watch.sh` を `--until-wake` なしで起動したときと、`--until-wake` の見張りがセッションの印〔Stop フック用〕を書けなかったときに、標準エラーへ注意を 1 行出す。ランチャや判定は変わらない） |
 | `LANES_BASE_BRANCH` | `develop` | 統合先。レビューの比較起点・マージ済み判定・QA |
 | `LANES_RUNS_ROOT` / `LANES_ARCHIVE_ROOT` / `LANES_SCRATCH_ROOT` | `$HOME/dev/_runs` / 同じ / `$LANES_RUNS_ROOT/_scratch` | worktree・退避先・scratch |
 | `CLAUDE_BIN` `CODEX_BIN` `GEMINI_BIN` | `command -v claude` / `codex` / `agy` | 各 CLI のパス |

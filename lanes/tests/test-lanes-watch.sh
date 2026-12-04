@@ -369,10 +369,44 @@ else: raise SystemExit('未定義の模擬応答')
         class ClosedStderr(io.StringIO):
             def write(self, _text):
                 raise BrokenPipeError("模擬の閉じた標準エラー")
-        with mock.patch.dict(os.environ, {"LANES_COMMANDER": "claude"}), mock.patch.object(sys, "stderr", ClosedStderr()):
-            os.environ.pop(watcher.SESSION_ENV, None)
-            result = clock_watch(["QUIET", woke], lambda: {})
-        check(result.code == 0 and result.out.startswith(woke), "印の注意を書けない（標準エラーが閉じている）ときも、見張りはいつもどおり動く")
+        closed_file = io.StringIO()
+        closed_file.close()   # 閉じたファイルの物に書くと ValueError
+        for broken, kind in ((ClosedStderr(), "閉じた管（OSError）"), (closed_file, "閉じたファイル（ValueError）")):
+            with mock.patch.dict(os.environ, {"LANES_COMMANDER": "claude"}), mock.patch.object(sys, "stderr", broken):
+                os.environ.pop(watcher.SESSION_ENV, None)
+                result = clock_watch(["QUIET", woke], lambda: {})
+            check(result.code == 0 and result.out.startswith(woke), f"印の注意を書けない（標準エラーが{kind}）ときも、見張りはいつもどおり動く")
+        # 標準エラーを閉じて（2>&-）起動すると、Python は sys.stderr を None にする（print(file=None) は標準出力へ書く）。
+        # 注意は標準出力に出さず、1 行目は WAKE: のまま。空いた番号 2 を .lock が受け取る環境でも、ロックのファイルに書かない
+        closed_heartbeat = root / "closed-stderr.heartbeat"
+        wake_monitor = root / "wake-monitor.sh"
+        wake_monitor.write_text("#!/bin/zsh -f\nprint -r -- 'WAKE: テスト（標準エラーなし）'\n")
+        closed_env = {**env, "LANES_COMMANDER": "claude", "LANES_WATCH_HEARTBEAT": str(closed_heartbeat),
+                      "LANES_WATCH_MONITOR": str(wake_monitor)}
+        closed_env.pop(watcher.SESSION_ENV, None)
+        closed = subprocess.run(["zsh", "-f", "-c", 'exec zsh -f "$1" --until-wake --quick-interval 0 2>&-', "zsh",
+                                 str(lanes / "lanes-watch.sh")], env=closed_env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=WAIT_SECONDS)
+        closed_lock = closed_heartbeat.with_name(closed_heartbeat.name + ".lock")
+        check(closed.returncode == 0 and closed.stdout.startswith("WAKE: テスト（標準エラーなし）\n")
+              and watcher.NO_SESSION_NOTE not in closed.stdout,
+              "標準エラーを閉じて起動した --until-wake でも、注意は標準出力に出ず、1 行目は WAKE: のまま")
+        check(closed_lock.is_file() and closed_lock.read_bytes() == b"", "標準エラーを閉じて起動しても、注意をロックのファイル（空いた番号 2）に書かない")
+        # 空いた番号 2 を受け取るのは、環境によって .lock だったり、random が開いたまま持つ /dev/urandom だったりする（上の .lock だけでは捕まえきれない）。
+        # 同じプロセスの中で sys.stderr を None にし、番号 2 を一時ファイルへ向けて、注意を標準出力にも番号 2 にも書かないことを見る
+        fd2_sink = root / "fd2-sink"
+        saved_fd2 = os.dup(2)
+        try:
+            with open(fd2_sink, "wb") as sink:
+                os.dup2(sink.fileno(), 2)
+            with mock.patch.dict(os.environ, {"LANES_COMMANDER": "claude"}), mock.patch.object(sys, "stderr", None):
+                os.environ.pop(watcher.SESSION_ENV, None)
+                result = clock_watch(["QUIET", woke], lambda: {})
+        finally:
+            os.dup2(saved_fd2, 2)
+            os.close(saved_fd2)
+        check(result.code == 0 and result.out.startswith(woke) and watcher.NO_SESSION_NOTE not in result.out
+              and fd2_sink.read_bytes() == b"", "sys.stderr が None のときは、注意を標準出力にも番号 2 にも書かない")
 
         # 子の準備完了後に待機時間0を渡す。起動に0.36秒以上かかっても同じ回収経路を通る。
         real_popen = subprocess.Popen

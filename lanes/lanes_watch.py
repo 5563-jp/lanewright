@@ -255,10 +255,12 @@ def watch(args, heartbeat, monitor):
         return 2
     # 印は --until-wake の見張りだけが書く（常駐の見張りが動き始めると、前の印は記録ごと置き換わって消える）
     session = launch_session() if args.until_wake else None
-    if args.until_wake and session is None and os.environ.get("LANES_COMMANDER") == "claude":
+    # 標準エラーを閉じた起動（2>&-）では sys.stderr が None になり、print は標準出力へ書く（WAKE: の 1 行目を崩す）ので出さない。
+    # 番号 2 へ直接は書かない（空いた番号 2 は、後から開いたファイル〔main の .lock・random が開いたまま持つ /dev/urandom など〕が受け取っている）
+    if args.until_wake and session is None and os.environ.get("LANES_COMMANDER") == "claude" and sys.stderr is not None:
         try:
             print(NO_SESSION_NOTE, file=sys.stderr, flush=True)
-        except OSError:
+        except (OSError, ValueError):
             pass   # 注意を出せなくても、見張りの動きは変えない
     deadline = time.monotonic() + args.max_hours * 3600
     try:
