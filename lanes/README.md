@@ -134,7 +134,7 @@ Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS �
 | `lanes-status.sh` | `<worktree> [label] [--tail N]` | レーンの生死を 1 行で返す（4 章）。label 省略で全 label |
 | `lanes-monitor.sh` | `[--no-append] [--reset] [--allow-redeploy]` | 1 回分の巡回。`LANES_RUNS_ROOT` の下で `logs/*.pid` を持つ作業場所を探し（`_`・`.` 始まり、退避済み、シンボリックリンクは除外）、`origin` が分かる GitHub リポジトリだけ open PR を照会。前回状態と比べて 1 行目に `WAKE: <理由>` か `QUIET` を出し、新しく終わったものと要対応は省略せず全件出す。`gh`（GitHub の CLI）が無い・未ログインなら PR の照会は黙って飛ばし、直前の PR 状態をそのまま保持する |
 | `lanes-watch.sh` | `[--until-wake] [--interval 秒] [--quick-interval 秒] [--max-hours 時間]` / `--check` | 5 分ごとのウォッチ（レーンが終わったときは、次の 5 分を待たずに見回る）と定期の生存確認（既定 10 分ごと。`LANES_CHECK_INTERVAL_MIN`。5 章） |
-| `hooks/claude-stop-watch-guard.sh` | （Claude Code の Stop フックとして登録） | 司令塔のセッションが 5 分の見張りをかけ直さないまま返事を終えるのを止める（引用・括弧のグループ・`;` を含むパス・`env -i` などの前置きのコマンドとそのオプション付きの起動を見分け、`grep` や構文検査・場所確認などは拾わない。迷う書き方は止める安全側に倒す: 関数を定義しただけの本体の中の起動・前置きやシェルの未知のオプション・終わりの印の行が見つからないヒアドキュメントの本文は、見張りの起動と数える。見張りを使っていないセッションがこの書き方で止まっても、言われるのは「見張りをかけ直す」だけで、止めた後の 2 回目は止めない。[docs/commander-claude.md](../docs/commander-claude.md)） |
+| `hooks/claude-stop-watch-guard.sh` | （Claude Code の Stop フックとして登録） | 司令塔のセッションが 5 分の見張りをかけ直さないまま返事を終えるのを止める（司令塔かどうかは、コマンドの書き方ではなく、`--until-wake` の見張りが動き始めたときに心拍の記録へ残す「起動したセッションの番号」の印で見分ける。印がこのセッションと完全に一致したときだけ止め、見張りを起動していない・別のセッションが起動したセッションには何もしない。止めた後の 2 回目は止めない。[docs/commander-claude.md](../docs/commander-claude.md)） |
 
 `lanes-monitor.sh` の状態は `$LANES_RUNS_ROOT/.lanes-monitor-state.json`（`.lock` で排他）、履歴は `$LANES_RUNS_ROOT/lanes-monitor-now.txt` に 1 行追記します（`--no-append` で止める）。`--reset` は既読状態を捨てて読み直します。
 
@@ -191,7 +191,7 @@ zsh lanes/lanes-status.sh <worktree> <label> --tail 20  # DONE 以外は最終�
 
 ### 同じ label の排他と止め方
 - 同じ label は「ランチャが実行中」でも「前回の子（claude / codex / agy）が生きている」でも起動を拒否します（exit 2）。生死は `lstart`（`LC_ALL=C TZ=UTC` 固定の開始時刻）で照合し、pid の使い回しを見分けます。開始時刻が取れないなど同一性が確かめられないものは、終わったとみなさず再起動もログ回転も保留します。
-- 止めるときは **`kill <ランチャの pid>`**（`.pid` の `pid=` 行）。ランチャは監督役が子孫の回収を終えるのを待ってから `.done` を書きます。待つのは、平常時は 12 秒ほどまで。プロセス一覧（`ps`）の取得が遅い（機械が混んでいる）ときは、その遅さに合わせて延ばし、最長 132 秒ほど（`ps` 1 回が 3 秒で打ち切られるほど遅いとき）で待つのをやめます（そのときは下の `EXIT:3`）。`kill -9` は後始末が走らないので使いません。
+- 止めるときは **`kill <ランチャの pid>`**（`.pid` の `pid=` 行）。ランチャは監督役が子孫の回収を終えるのを待ってから `.done` を書きます。待つのは、平常時は 12 秒ほどまで（待つ間は監督役 1 つの生死だけを聞き、全プロセスの一覧は取りません）。それでも終わらないときは、監督役が使う全プロセスの一覧の `ps`（プロセスの状態を見るコマンド）の重さをその場で測り、遅い（機械が混んでいる）ならその遅さに合わせて延ばし、最長 132 秒ほど（`ps` 1 回が 3 秒で打ち切られるほど遅いとき）で待つのをやめます（そのときは下の `EXIT:3`）。`kill -9` は後始末が走らないので使いません。
 - `FAILED` / `DEAD` の行に「子 pid=N 生存」と出たときだけ、その子を `kill N` してから再起動します。`RUNNING` / `STALLED` の子は健全なので kill しません。
 - 子孫プロセスは監督役が pid・親 pid・プロセスグループ・開始時刻と起動ごとの合言葉で追い、別グループへ移った孫（テスト用サーバーなど）まで `TERM` → 最大 5 秒 → `KILL` で回収を確かめてから `.done` を書きます（回収を確かめられなければ `EXIT:3`）。プロセス一覧の取得が一時的に失敗しても健全な子は止めず、60 秒続いたときだけ打ち切ります。新しく現れたプロセスの所属（合言葉を持つか）は、見回り 1 回につき `ps` 1 回でまとめて確かめます（開始時刻も照合する）。
 - 子（CLI）には、ランチャのシェルの環境変数をそのまま渡します（監督役の `python3` が通る入口（pyenv の shims・Xcode の `/usr/bin/python3` など）が足した・書き換えた環境変数は渡しません。足すのは合言葉の `LANES_PROCESS_TOKEN` だけ）。環境の写しはパイプで監督役へ渡し、ファイル・引数には書きません。受け取れないときは子を起動せず、監督役は終了コード 3 で終わります。`chk-run.sh` の確認コマンドは、今は監督役の `python3` から見えた環境変数で動きます。
@@ -548,7 +548,7 @@ tmux（端末を裏で保持して、あとからつなぎ直せる道具）の�
 | キー | 既定 | 使う場所 |
 |---|---|---|
 | `LANES_TOOLS` | `claude` | 役割の割り振り・起動前点検 |
-| `LANES_COMMANDER` | `grok` | 司令塔が外の Bot（`grok`）か Claude（`claude`）か。運用の印（`lanes-doctor.sh` が監視の回し方を案内し、`claude` で `lanes-watch.sh` を `--until-wake` なしで起動すると注意を出す。ランチャや判定は変わらない） |
+| `LANES_COMMANDER` | `grok` | 司令塔が外の Bot（`grok`）か Claude（`claude`）か。運用の印（`lanes-doctor.sh` が監視の回し方を案内し、`claude` で `lanes-watch.sh` を `--until-wake` なしで起動したときと、`--until-wake` の見張りがセッションの印〔Stop フック用〕を書けなかったときに、標準エラーへ注意を 1 行出す。ランチャや判定は変わらない） |
 | `LANES_BASE_BRANCH` | `develop` | 統合先。レビューの比較起点・マージ済み判定・QA |
 | `LANES_RUNS_ROOT` / `LANES_ARCHIVE_ROOT` / `LANES_SCRATCH_ROOT` | `$HOME/dev/_runs` / 同じ / `$LANES_RUNS_ROOT/_scratch` | worktree・退避先・scratch |
 | `CLAUDE_BIN` `CODEX_BIN` `GEMINI_BIN` | `command -v claude` / `codex` / `agy` | 各 CLI のパス |

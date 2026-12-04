@@ -273,6 +273,24 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   be built, so only the control is skipped with `LANES_PARTIAL`) (Issue #73).
 
 ### 変えたこと / Changed
+- `lanes/hooks/claude-stop-watch-guard.sh`・`lanes/lanes_watch.py`: Stop フックが「このセッションが司令塔として見張りを使っている」を決めるのに、やりとりの記録のコマンドの文字をシェルの文法を真似て読むのをやめ、
+  実際に動いた見張りが残す印で見分けるようにした。`lanes-watch.sh --until-wake` の見張りは、動き始めたときから、Claude Code が Bash ツールのコマンドに渡すセッションの番号
+  （環境変数 `CLAUDE_CODE_SESSION_ID`。Stop フックに渡る `session_id` と同じ値）を心拍の記録（`.lanes-watch.heartbeat`）の `session` に書き、フックはそれがこのセッションと完全に一致したときだけ止める
+  （`--check` が `WATCH OK` でない・動いているレーンか次工程待ちがある、の条件と、2 回目は止めない・失敗したら止めない、は今までどおり）。
+  コマンドの書き方の端の形（`env -S`・`$((`・行継続の終わりの印・子のシェルへ渡るヒアドキュメントなど）で見落とす・見張りを使っていないセッションを止める、が無くなった（Issue #67）。
+  登録のしかたは変わらない。`--until-wake` なしの常駐が動き始めると印は消える。`env -i` で環境を空にした起動・Claude Code の外からの起動は印を書けないので知らせない
+  （`LANES_COMMANDER=claude` のときは、その見張りが標準エラーに注意を 1 行出す。標準出力には混ぜず、標準エラーが閉じていれば出さない）。tmux の中で起動した見張りは、tmux を立ち上げたときの別のセッションの番号を受け継ぐことがあるので、見張りは Bash ツールのバックグラウンド実行で起動する。
+  **キットを更新したら、動いている見張りを一度かけ直す**（更新前のコードで動いている見張りは印を書かないので、かけ直すまでフックは知らせない）。
+  / `lanes/hooks/claude-stop-watch-guard.sh` and `lanes/lanes_watch.py`: the Stop hook no longer decides whether the session is the commander by parsing the shell
+  commands in the transcript. A `lanes-watch.sh --until-wake` watcher now writes the session ID that Claude Code passes to Bash tool commands
+  (`CLAUDE_CODE_SESSION_ID`, the same value as the Stop hook's `session_id`) into the `session` field of its heartbeat (`.lanes-watch.heartbeat`) from the moment it starts,
+  and the hook blocks only when that value exactly matches its own session (the `--check`-not-`WATCH OK` and running/waiting-lane conditions, never blocking the second time,
+  and never blocking on failure are unchanged). Edge cases of command syntax (`env -S`, `$((`, line-continued delimiters, here-documents passed to child shells, and so on)
+  no longer cause missed launches or blocks in sessions that do not use the watcher (Issue #67). Hook registration is unchanged. Starting a resident watcher (without `--until-wake`)
+  clears the mark. Watchers started with an emptied environment (`env -i`) or from outside Claude Code cannot write the mark, so the hook does not report them
+  (with `LANES_COMMANDER=claude` such a watcher prints a one-line note on stderr; it never goes to stdout and is skipped when stderr is closed). A watcher started inside tmux may inherit another session's ID from the environment
+  tmux was first started with, so start the watcher with the Bash tool's background execution. **After updating the kit, re-arm the running watcher once** (a watcher running the old code
+  writes no mark, so the hook stays silent until it is re-armed).
 - dry-run（`run-claude.sh`・`run-gemini.sh`・`run-codex-review.sh`・`run-claude-review.sh`・`run-gemini-review.sh`・`run-qa.sh` の `--dry-run`）と
   `prepare-screen-qa.sh` は、書く前に本物の起動と同じ `logs/` の検査を通すようにした。`logs/` が symlink のとき・`logs/` の中に symlink・ハードリンク・
   FIFO などがあるときは、今までは書いていた場面でも、書かずに exit 2 で止まる（`<label>.dry-run.prompt.md` がリンクのときも、置き換えずに止まる。
@@ -295,6 +313,25 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   / Docs: the launch example in chapter 12 of `lanes/README.md` (`detach-run.sh`) now uses `zsh -f` (so the user's `.zshenv` does not run first),
   and the chapter now notes that an environment variable named `parameters` makes `detach-run.sh` exit with 2 (it shadows zsh's special table,
   which the kit's launchers also read) and that a terminal can be used as the launch log (Issues #27, #31).
+- `_common.sh` の監督役: 止めたランチャが監督役の回収を待つ間、0.1 秒ごとに全プロセスの一覧（`ps -axo`）を取っていたのを、監督役 1 つだけを聞く形にした
+  （監督役が終わった後は `ps` も呼ばない）。番号が空いたかは OS に直接聞き、`ps` の失敗を「終わった」と読まない（確かめられないまま上限に着けば、今までどおり 3）。
+  1 つの番号だけを聞く `ps` は全プロセスの一覧の `ps` より 10 倍ほど軽く、その時間だけでは監督役（一覧を何度も取る）の遅さを測れないので、上限に着いても
+  終わらないときだけ一覧を 1 回取って重さを測り、延ばせるなら待ち続ける（平常の停止では一覧を取らない）。開始時刻の照合・TERM を 1 回だけ送ること・
+  待ちの上限の式（12 秒 + 40 × `ps` 1 回の最長。最長 132 秒）は変えていない。あわせて、監督役の停止の最後で同じ所属の確認が続けて 2 回あったのを 1 回に
+  まとめ、停止 1 回あたりの `ps` を 1〜2 回減らした。`lanes/tests/test-common-process.sh` に、外側が平常の待ちの間に全プロセスの一覧を取らないこと・
+  一覧だけが 1 回 2 秒かかっても止めたランチャが 143 で終わること・外側の `ps` が失敗し続けると上限で 3 になること・監督役の止め方でも開始時刻が
+  合わなければ TERM を送らないこと・停止の最後にメンバーが残れば回収未確認になることを足した（Issue #64）。
+  / The supervisor in `_common.sh`: while a stopped launcher waits for the supervisor to finish reaping, it no longer lists every process (`ps -axo`)
+  every 0.1 seconds; it asks about the supervisor alone (and runs no `ps` once the supervisor is gone). Whether the process ID is gone is asked of the
+  OS directly, so a failed `ps` is not read as "finished" (reaching the cap while unconfirmed still means 3). Because a single-process `ps` is about
+  ten times lighter than the full listing the supervisor keeps taking, its time alone cannot gauge how slow the supervisor is; only when the cap is
+  reached and the supervisor is still there does the outer side take one listing to measure its cost and keep waiting if the cap can be extended
+  (a normal stop takes no listing). Start-time matching, sending TERM only once, and the cap formula (12 seconds + 40 × the slowest `ps` call, at most
+  132 seconds) are unchanged. The membership check that ran twice in a row at the end of the supervisor's stop is now done once, saving one or two
+  `ps` calls per stop. `lanes/tests/test-common-process.sh` gains cases checking that the outer side takes no full listing during the normal wait,
+  that a stopped launcher still ends with 143 when only the full listing takes 2 seconds per call, that a persistently failing outer `ps` ends with 3
+  at the cap, that the supervisor stop path also sends no TERM when the start time does not match, and that a member left at the end of a stop is
+  reported as reaping unconfirmed (Issue #64).
 
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 

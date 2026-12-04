@@ -22,7 +22,7 @@
 | キー | 既定 | 意味 |
 |---|---|---|
 | `LANES_TOOLS` | `claude` | 使える道具をスペース区切りで。`claude` `codex` `gemini` の組み合わせ。`claude` は必須。ここから構成（①〜④）が決まる → [roles.md](roles.md) |
-| `LANES_COMMANDER` | `grok` | 司令塔（レーンを起動してつなぐ役）。`grok`（Grok Bot など Mac の外の Bot）か `claude`（Claude デスクトップの Code タブ）。運用の印で、変わるのは `lanes-doctor.sh` の監視の回し方の案内と、`claude` のとき `lanes-watch.sh` を `--until-wake` なしで起動したときの注意だけ（ランチャや判定は変わらない）→ [commander-grok.md](commander-grok.md) / [commander-claude.md](commander-claude.md) |
+| `LANES_COMMANDER` | `grok` | 司令塔（レーンを起動してつなぐ役）。`grok`（Grok Bot など Mac の外の Bot）か `claude`（Claude デスクトップの Code タブ）。運用の印で、変わるのは `lanes-doctor.sh` の監視の回し方の案内と、`claude` のとき `lanes-watch.sh` を `--until-wake` なしで起動したときの注意と、`--until-wake` の見張りがセッションの印を書けなかったときの注意だけ（ランチャや判定は変わらない）→ [commander-grok.md](commander-grok.md) / [commander-claude.md](commander-claude.md) |
 
 ## 枝と置き場所
 
