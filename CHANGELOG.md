@@ -6,6 +6,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.17] - 見張りの見分けを印にし、レビューの判定の取りこぼしと、FIFO・リンクで止まる所を直す / Recognize the watcher by its session mark, close gaps in review verdicts, and stop hanging on FIFOs and links
+
 ### 足したこと / Added
 - `lanes/_common.sh`・`chk-run.sh`・`cleanup-after-merge.sh`: モノレポでパッケージ配下のビルド出力や道具のキャッシュ（`packages/*/dist`・`apps/*/node_modules/.vite` など）も
   生成物として扱えるよう、設定ファイル（`LANES_CONF`）専用の `LANES_GENERATED_EXTRA_DIRS` を足した（既定は空で今までどおり作業ツリー直下だけ）。`*` は空でない 1 段の名前だけに
