@@ -78,6 +78,10 @@ GEMINI_EFFORT="${GEMINI_EFFORT-high}"
 # chk-run.sh が回す確認（lint = 書き方の検査 / typecheck = 型の検査 / build = 本番用の組み立て）。
 # 対象リポジトリに .lanes/check.sh があればそちらが優先。既定は空（# を外して自分のリポジトリの確認に書き換える）
 # LANES_CHECK_CMD="${LANES_CHECK_CMD:-pnpm lint && pnpm typecheck && pnpm build}"
+# モノレポでパッケージ配下の出力フォルダも生成物として扱うときに足すもの（スペース・改行区切りの相対パス。既定は空＝直下だけ）。
+# chk-run.sh（確認の記録）と cleanup-after-merge.sh（マージ後の後片付け）の両方に効き、git が無視しているファイルだけが対象になる。
+# * は 1 段の名前だけに使える（** や pkg-* のような部分一致は不可）。レーンの外から人が決める設定なので、環境変数からは読まずここに書いた値だけを使う
+# LANES_GENERATED_EXTRA_DIRS="packages/*/dist apps/*/dist packages/*/node_modules/.vite apps/*/node_modules/.vite"
 
 # ---- 画面 QA（QA = 品質確認）の対応表 ----
 # 改行区切りで「origin の URL に含まれる文字列|Preview（公開前の確認用）の URL|観点ファイルのパス」。既定は空（使わない）

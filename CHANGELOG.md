@@ -7,6 +7,36 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 ## [Unreleased]
 
 ### 足したこと / Added
+- `lanes/_common.sh`・`chk-run.sh`・`cleanup-after-merge.sh`: モノレポでパッケージ配下のビルド出力や道具のキャッシュ（`packages/*/dist`・`apps/*/node_modules/.vite` など）も
+  生成物として扱えるよう、設定ファイル（`LANES_CONF`）専用の `LANES_GENERATED_EXTRA_DIRS` を足した（既定は空で今までどおり作業ツリー直下だけ）。`*` は空でない 1 段の名前だけに
+  使え、`**`・部分一致・絶対パス・`.` / `..`・`.git` / `logs`・`*` だけの指定・配列は、`chk-run.sh`（`--query` も）と `cleanup-after-merge.sh` が exit 2 で止まり、`lanes-doctor.sh` が
+  理由を付けて NG にする（入口の起動前点検でも止まり、今回の `.done` に残る。直接呼んだランチャ・`lanes-status.sh` などは止まらない。正しければ `lanes-doctor.sh` が足す定義を `ok` の行に出す）。レーンの中から指紋の対象外を広げられないよう環境変数や作業ツリー内のファイルからは読まず（子にも渡さず）、足した定義も
+  `chk-run.sh` の入力の指紋に入るので設定を変えたら前の記録を使い回さない（このため、更新した直後の 1 回だけは前の記録を使わずに確認を回し直す）。対象は従来どおり git が無視している
+  ファイルだけで、`cleanup-after-merge.sh` でも直下の生成物と同じく退避（`node_modules/` などのキャッシュは削除）して進む（Issue #24）。
+  / `lanes/_common.sh`, `chk-run.sh`, and `cleanup-after-merge.sh`: added `LANES_GENERATED_EXTRA_DIRS` (read only from `LANES_CONF`; empty by default, keeping
+  top-level-only behavior) so monorepo package outputs and tool caches such as `packages/*/dist` and `apps/*/node_modules/.vite` can be treated as generated
+  files. `*` matches only a single non-empty path segment; `**`, partial wildcards, absolute paths, `.` / `..`, `.git` / `logs`, wildcard-only entries, and
+  arrays make `chk-run.sh` (including `--query`) and `cleanup-after-merge.sh` stop with exit 2, and `lanes-doctor.sh` reports them as NG (so the entry
+  pre-launch check also stops, recorded in that run's `.done`), while launchers invoked directly and `lanes-status.sh` keep working. When valid, `lanes-doctor.sh`
+  prints the added definitions as an `ok` line. Environment variables and files inside the worktree are ignored (and never exported to children) so a lane cannot widen fingerprint
+  exclusions, and the effective definition is included in the `chk-run.sh` input fingerprint so config changes invalidate prior records (so the first run after
+  upgrading re-runs the check once). Only Git-ignored files qualify, and `cleanup-after-merge.sh` archives or discards them just like top-level generated files (Issue #24).
+- `cleanup-after-merge.sh`・`after-develop-merge.sh`: squash マージ・rebase マージした作業枝も片付け・QA できるよう `--merged-commit <40桁SHA>` を足した（付けないときの動きは変わらない）。
+  渡された commit（rebase マージでは積み直された最後の commit。GitHub の PR の `mergeCommit`）が統合先の祖先であり、取り込み前の親に作業枝の先頭を取り込んだ木と一致することを
+  `git merge-tree --write-tree` で確かめたとき（複数 commit の rebase マージでは各段の木も照合）だけ、退避・scratch・worktree・ローカル枝・リモート枝（先端が同じ条件を満たすとき）を
+  片付ける。満たさなければ何も消さずに exit 5 で、止まった理由と片付け方を出す（照合には git 2.38 以上が要り、古い git では別の文言で止まる。作業枝に merge commit がある rebase マージ・
+  作業枝の commit が 101 個以上の枝は照合できないことがあり、差分が打ち消し合って 0 になる枝は必ず照合できないので、止まったときは手で片付ける形として案内する）。40 桁の 16 進でない値や実在する commit でない値は、
+  作業枝の先頭が統合先の祖先でも使い方の誤りとして exit 2。作業枝の先頭が統合先の祖先なら（通常のマージ）、実在する commit なら何を渡しても今までどおりマージ済み。`after-develop-merge.sh` は同じ判定（`_common.sh` の `lanes_merged_into`）で確かめてから、その commit で QA を回し、後片付けにも同じ値を渡す
+  （`--skip-qa`・`--main-checkout` / `--feature-head` とも使える）（Issue #21）。
+  / `cleanup-after-merge.sh` and `after-develop-merge.sh`: added `--merged-commit <40-hex SHA>` so squash-merged and rebase-merged feature branches can be
+  cleaned up and QA'd, without changing the behavior when it is omitted. Cleanup proceeds (archiving residue and removing scratch, worktree, local branch, and
+  remote branch when its tip also matches) only when the given commit (the final rebased commit for rebase merges; the PR's `mergeCommit` on GitHub) is an
+  ancestor of the integration branch and merging the branch tip onto its pre-merge parent via `git merge-tree --write-tree` produces the exact same tree
+  (verifying each rebased commit in multi-commit rebase merges). Mismatches stop with exit 5 without deleting anything and print why and how to clean up (the check needs Git 2.38 or later and older Git
+  stops with a distinct message; rebase merges whose branch contains merge commits and branches with 101 or more commits may not be verifiable, and branches whose changes cancel out
+  never are; when it stops, these are listed as shapes to clean up by hand). Non-40-hex or non-commit values stop with exit 2 even when the branch tip is an ancestor.
+  A branch tip that is already an ancestor (a regular merge) counts as merged whatever existing commit is passed. `after-develop-merge.sh` uses the same check
+  (`lanes_merged_into` in `_common.sh`), runs QA on that commit, and forwards the value to cleanup (also with `--skip-qa` and `--main-checkout` / `--feature-head`) (Issue #21).
 - `lanes-doctor.sh`: `detach-run.sh` が切り離しに使う `python3` を、`detach-run.sh` と同じ 2 つの決まった場所（`/Library/Developer/CommandLineTools/usr/bin/python3`・`/usr/bin/python3`）を
   同じ順で見て、ある場所を `ok` の行に出すようにした（動かしはしない）。どちらにも無ければ「`detach-run.sh`（`--tmux` も）は exit 2 で起動しない」と注意だけ出す
   （ランチャを直に起動するなら要らないので、失敗にはしない。`--quiet` の起動前点検も止めない）（Issue #27）。
@@ -15,6 +45,10 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   will exit with 2 (not a failure, since launching a launcher directly does not need it; `--quiet` pre-launch checks are not blocked) (Issue #27).
 
 ### 直したこと / Fixed
+- `lanes/_common.sh`（`lanes_die`）・`lanes-doctor.sh`: `ERROR:` の表示で、渡された値やパスに含まれる `\` を特殊文字として読み、
+  `a\b` などを崩して表示していた。値をそのまま出すようにした（止まり方・終了コードは変わらない）。
+  / `lanes/_common.sh` (`lanes_die`) and `lanes-doctor.sh`: `ERROR:` messages interpreted backslashes in passed values and paths, garbling
+  values such as `a\b`; they are now printed verbatim (how they stop and the exit codes are unchanged).
 - `lanes/_common.sh`（`lanes_parse_review`）: 重大度の印を角括弧なしで書いた指摘（`- **P1**: …`・`- **P1** …`・`- P1: …`・`### P1: …`・`` - `P1`: … ``・`- __P1__ …` など）が件数 0 になり、
   最終行が `VERDICT: CLEAN`（または完了証明つき Codex レビューで成功文がある本文）なら `CLEAN`（合格）に化けていた不具合と、round 3 以降の後回し票（`followups`）から同じ書き方の `P2`・`P3` が落ちていた不具合を直した（Issue #47）。
   箇条書き・番号・見出し（`#`〜`######`）と先頭の強調の開き（`*`・`_`）の後に角括弧なしの `P0`〜`P3`（または重大度そのものだけを、開きと同じ数のバッククォートで閉じる行内コード `` `P1` ``・``` ``P1`` ``` など）が続き、その直後が（対応する閉じ強調を挟んで）コロン `:`・`：` または太字の閉じ `**`・`__`（閉じ強調が `__` で終わり、直後に英数字が続く識別子は除く）である行も指摘として数え、
