@@ -131,7 +131,11 @@ json1="$logdir/$label.try1.json"; err1="$logdir/$label.try1.stderr.log"
 series="$(rvd_series "$label")"
 # 親の chk-run の記録を使えないときは、子を起動せずに止める（LANES_REVIEW_REQUIRE_CHECKS=1 のとき。run-claude-review.sh と同じ）
 if rvd_checks_block "$allow_missing"; then lanes_die "$RVD_CHECKS_BLOCK"; fi
-(( dry )) || lanes_mark_start "$logdir" "$label" gemini-review "$wt" "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+if (( dry )); then
+  lanes_logdir_require "$logdir"   # dry-run も、本物の起動と同じ logs/ の検査を通してから読み書きする（_common.sh）
+else
+  lanes_mark_start "$logdir" "$label" gemini-review "$wt" "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+fi
 lanes_require_tool gemini run-gemini-review.sh
 # 同じ道具でのレビューの禁止（入口の run-review.sh と同じ判定 rvd_impl_gemini）。直接呼ばれても、前回の結果の再利用・子の起動より前に止める
 # （再利用の記録・後回し票には触らない。今回の .done に EXIT:2 を残す）

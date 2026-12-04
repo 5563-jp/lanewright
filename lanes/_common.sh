@@ -32,13 +32,16 @@ lanes_restore_caller_auth_env() {
 # 外す前の環境に戻してコマンドを実行する（同じく子シェルの中で使う）
 lanes_with_caller_auth_env() { lanes_restore_caller_auth_env; "$@"; }
 
-lanes_die() { print -u2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2; }
+# 値（パスや渡された引数）に含まれる \ を特殊文字として読まないよう、print -r で出す
+lanes_die() { print -ru2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2; }
 
 # ---- 生成物（確認コマンドの型の生成・ビルド・テストが作る出力）の定義 ----
 # chk-run.sh（成功の記録の指紋）と cleanup-after-merge.sh（マージ後の後片付け）が同じ定義を使う。直すのはここ 1 か所だけ。
 # 対象は git が無視しているもの（追跡しているもの・無視されていない未追跡のものは、ここに当たっても入力のまま）のうち:
 #   LANES_GENERATED_DIRS     … 作業ツリー直下から見たこのフォルダの中（どの深さのファイルも）。/ を含むものは作業ツリー直下からのパス
-#                              （node_modules/.vite なら作業ツリー直下の node_modules の中のそのフォルダだけ。apps/web/node_modules/.vite は外）
+#                              （node_modules/.vite なら作業ツリー直下の node_modules の中のそのフォルダだけ。既定では apps/web/node_modules/.vite は外）。
+#                              モノレポでパッケージ配下の出力も生成物にするなら、キットの設定ファイル（LANES_CONF）に
+#                              LANES_GENERATED_EXTRA_DIRS="packages/*/dist apps/*/node_modules/.vite" のように * を 1 段ずつ使う相対パスを並べる（** は不可）
 #   LANES_GENERATED_SUFFIXES … この語尾のファイル（どの深さでも）
 #   LANES_GENERATED_FILES    … 作業ツリー直下のこの名前のファイルそのもの（語尾の一致ではない。sub/next-env.d.ts は外）
 # node_modules の中は、道具が自分のキャッシュを書くフォルダだけを並べる（パッケージの中身・package.json・.package-lock.json は入力のまま。
@@ -46,18 +49,170 @@ lanes_die() { print -u2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2;
 # キャッシュ）・.vite（Vite の依存の事前変換）・.cache（いろいろな道具のキャッシュの置き場）。
 # .cloudflare（Cloudflare Workers 向けのビルドの出力と型の生成）・.vinext（Next.js 互換の Vite の枠組みのキャッシュ）・next-env.d.ts
 # （Next.js 互換の枠組みが型の生成のたびに書き直す）は、Cloudflare Workers + vinext の構成の確認コマンドが毎回書くもの。
-# 名前に空白を入れない（chk-run.sh へスペース区切りで渡す）。設定キーではない（同じ名前の環境変数が持ち込まれても使わず、子にも渡さない）
-unset LANES_GENERATED_DIRS LANES_GENERATED_SUFFIXES LANES_GENERATED_FILES
+# 名前に空白を入れない（chk-run.sh へスペース区切りで渡す）。環境変数からは読まず、子にも渡さない（LANES_CONF に書いた値だけを使う）。
+# LANES_GENERATED_EXTRA_DIRS は、ここ（読み込みの時点）では値を取り出すだけにする。確かめて足すのは lanes_generated_load
+# （lanes_generated_def が呼ぶ）。読み込みの時点では止めない。誤りで止まるのは、生成物の定義を使う所（chk-run.sh・cleanup-after-merge.sh）と、
+# 設定を点検する lanes-doctor.sh（ランチャの起動前点検を含む）。lanes-status.sh などほかの入口は、この設定の誤りでは止まらない
+# （読み込みの時点で止めると、ランチャの「設定の誤りは .done に残す」仕組みを素通りさせてしまう）
+unset _lanes_gen_extra _lanes_gen_err
+typeset -g +x _lanes_gen_extra="" _lanes_gen_err=""
+typeset _lanes_gen_rc=0
+if [[ "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" == *export* ]]; then
+  # 呼び出し元の環境から持ち込まれた値は使わない。設定ファイルを、その値を外した子シェルで読み直す（${…:-既定} の書き方でも効かせない）
+  _lanes_gen_extra="$(
+    unset LANES_GENERATED_EXTRA_DIRS
+    if [[ -f "${LANES_CONF:-}" ]]; then source "$LANES_CONF" >/dev/null 2>&1 || exit 2; fi
+    [[ -z "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" || "${(t)LANES_GENERATED_EXTRA_DIRS}" == scalar* ]] || exit 3
+    print -r -- "${LANES_GENERATED_EXTRA_DIRS:-}"
+  )" || _lanes_gen_rc=$?
+  if (( _lanes_gen_rc == 3 )); then
+    _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS はスペース区切りの文字列で書く（配列は不可）"
+  elif (( _lanes_gen_rc != 0 )); then
+    # lanes.env が 1 回読めた設定ファイルを、ここで 2 回目に読んで失敗した（readonly の行など、2 回読むと失敗する書き方）。
+    # 環境変数を外せば読み直さないので直る
+    _lanes_gen_err="設定ファイルを読み直せない: $LANES_CONF（環境変数 LANES_GENERATED_EXTRA_DIRS の値を使わないよう、外して読み直したときに失敗した。readonly の行などは 2 回目の読み込みで失敗する。環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る）"
+  fi
+elif [[ -n "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" ]]; then
+  if [[ "${(t)LANES_GENERATED_EXTRA_DIRS}" != scalar* ]]; then
+    _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS はスペース区切りの文字列で書く（配列は不可）"
+  else
+    _lanes_gen_extra="$LANES_GENERATED_EXTRA_DIRS"
+  fi
+fi
+unset LANES_GENERATED_DIRS LANES_GENERATED_SUFFIXES LANES_GENERATED_FILES LANES_GENERATED_EXTRA_DIRS LANES_GENERATED_EXTRA _lanes_gen_rc
 typeset -ga LANES_GENERATED_DIRS=(dist build out .next .turbo coverage test-results playwright-report .cloudflare .vinext
   node_modules/.vitest-cache node_modules/.mf node_modules/.vite node_modules/.cache)
 typeset -ga LANES_GENERATED_SUFFIXES=(.tsbuildinfo)
 typeset -ga LANES_GENERATED_FILES=(next-env.d.ts)
+# 設定ファイルから読んで確かめた追加の定義（末尾の / を外した形・書いた順）。lanes-doctor.sh の表示用で、判定には使わない
+typeset -ga LANES_GENERATED_EXTRA=()
+# 設定ファイルの LANES_GENERATED_EXTRA_DIRS を確かめて LANES_GENERATED_DIRS に足す（足すのは 1 回だけ。2 回目からは何もしない）。
+# 受け付けるのは作業ツリー直下からの相対パスで、* は 1 段の名前全体だけ（packages/*/dist・apps/*/node_modules/.vite）。
+# ** ・部分一致（pkg-* ? [..] \）・絶対パス・空の段・. ・.. ・* だけの指定・先頭が .git か logs・制御文字は誤り。
+# 誤りなら何も足さずに ERROR を出して 2 を返す（呼び出し側が止まる）。読めた定義は LANES_GENERATED_EXTRA にも入れる
+lanes_generated_load() {
+  setopt localoptions noglob
+  local item p seg has_lit
+  local -a items segs add
+  if [[ -z "$_lanes_gen_err" && -n "$_lanes_gen_extra" ]]; then
+    if [[ "$_lanes_gen_extra" == *[$'\000'-$'\010'$'\013'$'\014'$'\016'-$'\037'$'\177']* ]]; then
+      _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS に制御文字がある"
+    fi
+    items=("${(@ps: :)${_lanes_gen_extra//[$'\t\r\n']/ }}")
+    items=("${(@)items:#}")
+    for item in "${items[@]}"; do
+      [[ -z "$_lanes_gen_err" ]] || break
+      if [[ "$item" == /* || "$item" == *//* ]]; then
+        _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS の値が不正: '$item'（作業ツリー直下からの相対パスで書く）"; break
+      fi
+      p="${item%/}"
+      segs=("${(@s:/:)p}")
+      if [[ "${segs[1]}" == ".git" || "${segs[1]}" == "logs" ]]; then
+        _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS に .git と logs は指定できない: '$item'"; break
+      fi
+      has_lit=0
+      for seg in "${segs[@]}"; do
+        if [[ -z "$seg" || "$seg" == "." || "$seg" == ".." ]]; then
+          _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS の値が不正: '$item'（. や .. は使えない）"; break 2
+        fi
+        if [[ "$seg" != "*" ]]; then
+          if [[ "$seg" == *[\*\?\[\]\\]* ]]; then
+            _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS の値が不正: '$item'（* は 1 段の名前だけに使い、** や部分一致は使えない）"; break 2
+          fi
+          has_lit=1
+        fi
+      done
+      if (( ! has_lit )); then
+        _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS の値が不正: '$item'（* だけの指定はできない）"; break
+      fi
+      add+=("$p")
+    done
+    if [[ -z "$_lanes_gen_err" ]]; then
+      for p in "${add[@]}"; do (( ${LANES_GENERATED_DIRS[(Ie)$p]} )) || LANES_GENERATED_DIRS+=("$p"); done
+      LANES_GENERATED_EXTRA=("${add[@]}")
+      _lanes_gen_extra=""
+    fi
+  fi
+  # 誤った値（a\b/dist など）の \ を特殊文字として読まないよう、print -r で出す
+  [[ -z "$_lanes_gen_err" ]] || { print -ru2 -- "ERROR: $_lanes_gen_err"; return 2; }
+  return 0
+}
 # 定義を chk-run.sh（bash と Python）へ渡す形で出す。1 行目 = LANES_GENERATED_DIRS、2 行目 = LANES_GENERATED_SUFFIXES、
-# 3 行目 = LANES_GENERATED_FILES（どれもスペース区切り）。渡し方もここ 1 か所（chk-run.sh とテストはこれを呼ぶ）
+# 3 行目 = LANES_GENERATED_FILES（どれもスペース区切り）。渡し方もここ 1 か所（chk-run.sh とテストはこれを呼ぶ）。
+# 設定ファイルの LANES_GENERATED_EXTRA_DIRS に誤りがあれば、何も出さずに 2 を返す
 lanes_generated_def() {
+  lanes_generated_load || return 2
   print -r -- "${LANES_GENERATED_DIRS[*]}"
   print -r -- "${LANES_GENERATED_SUFFIXES[*]}"
   print -r -- "${LANES_GENERATED_FILES[*]}"
+}
+
+# ---- マージ済みの判定（cleanup-after-merge.sh と after-develop-merge.sh が同じものを使う。直すのはここ 1 か所だけ）----
+# --merged-commit の値（マージ結果の commit。40 桁の 16 進）を確かめ、小文字に揃えて REPLY に入れる。違えば exit 2
+lanes_merged_commit_arg() {
+  [[ "${1:-}" =~ '^[0-9a-fA-F]{40}$' ]] || lanes_die "--merged-commit は 40 桁の 16 進の commit SHA で指定する: ${1:-}"
+  typeset -g REPLY="${1:l}"
+}
+# <リポ> <SHA>: その SHA がリポに実在する commit であること。注釈付き tag・tree・blob・不在は使い方の誤り（exit 2）。統合先を fetch した後に呼ぶ
+lanes_require_merged_commit() {
+  [[ "$(git -C "$1" cat-file -t "$2" 2>/dev/null || true)" == commit ]] || lanes_die "--merged-commit が実在する commit ではない: $2"
+}
+# <リポ> <統合先（commit か ref）> <対象 commit> [<マージ結果の commit M>]: 対象の中身が統合先に取り込まれているか（0 = 済み / 1 = 未マージ）。
+#   1. 対象が統合先の祖先なら済み（通常のマージ・fast-forward。M の有無に関わらない。M を渡さなければ、この判定だけ）
+#   2. M が統合先の祖先でなければ未マージ
+#   3. 1 段の取り込み（squash・1 commit の rebase）: P = M^1 の木が M の木と違い、git merge-tree で P に対象を取り込んだ木が M の木と一致
+#   4. 複数 commit の rebase: 作業枝の k 個（2〜100。マージ commit なし）が P = M~k の上に 1 つずつ積み直された形で、
+#      各段 i について P に作業枝の i 番目を取り込んだ木が、積み直した i 番目の木と一致（末尾から比べ、違えばすぐ抜ける）
+# 3・4 で済みにするときは「P は M の祖先・M は統合先の祖先・merge-tree(P, 対象) == M の木」が必ず成り立つ。競合なしでこの木になるのは、
+# 対象が足した変更が全部 M に入っているときだけ（統合先の先頭・後の commit・空 commit・別の PR・積み直し途中の commit を渡しても、
+# 中身が入っていなければ未マージ）。手で競合を別の内容に解いた squash・PR の上で足した別の commit など、木が一致しないものも未マージ（安全側）
+lanes_merged_into() {
+  local repo="$1" into="$2" target="$3" mc="${4:-}" m_tree p p_tree t mb k i
+  local -a f_commits m_commits
+  git -C "$repo" merge-base --is-ancestor "$target" "$into" 2>/dev/null && return 0
+  [[ -n "$mc" ]] || return 1
+  git -C "$repo" merge-base --is-ancestor "$mc" "$into" 2>/dev/null || return 1
+  m_tree="$(git -C "$repo" rev-parse --verify -q "${mc}^{tree}" 2>/dev/null)" || return 1
+  # 1 段の取り込み（対象が P・M の祖先なら 1 で済みになっているので、ここでは対象の変更が P に無い形だけが残る）
+  if p="$(git -C "$repo" rev-parse --verify -q "${mc}^1^{commit}" 2>/dev/null)" \
+    && p_tree="$(git -C "$repo" rev-parse --verify -q "${p}^{tree}" 2>/dev/null)" && [[ "$p_tree" != "$m_tree" ]] \
+    && t="$(git -C "$repo" merge-tree --write-tree --no-messages "$p" "$target" 2>/dev/null)" && [[ "$t" == "$m_tree" ]]; then
+    return 0
+  fi
+  # 複数 commit の rebase: 作業枝 mb..対象 の k 個が、1 つずつ P..M に積み直された形
+  mb="$(git -C "$repo" merge-base "$mc" "$target" 2>/dev/null)" || return 1
+  [[ -z "$(git -C "$repo" rev-list --merges "$mb..$target" 2>/dev/null)" ]] || return 1
+  f_commits=("${(@f)$(git -C "$repo" rev-list --reverse "$mb..$target" 2>/dev/null)}"); f_commits=("${(@)f_commits:#}")
+  k=${#f_commits}
+  (( k >= 2 && k <= 100 )) || return 1
+  p="$(git -C "$repo" rev-parse --verify -q "${mc}~${k}^{commit}" 2>/dev/null)" || return 1
+  git -C "$repo" merge-base --is-ancestor "$mb" "$p" 2>/dev/null || return 1
+  [[ -z "$(git -C "$repo" rev-list --merges "$p..$mc" 2>/dev/null)" ]] || return 1
+  p_tree="$(git -C "$repo" rev-parse --verify -q "${p}^{tree}" 2>/dev/null)" || return 1
+  [[ "$p_tree" != "$m_tree" ]] || return 1
+  m_commits=("${(@f)$(git -C "$repo" rev-list --reverse "$p..$mc" 2>/dev/null)}"); m_commits=("${(@)m_commits:#}")
+  (( ${#m_commits} == k )) || return 1
+  for (( i = k; i >= 1; i-- )); do
+    t="$(git -C "$repo" merge-tree --write-tree --no-messages "$p" "${f_commits[$i]}" 2>/dev/null)" || return 1
+    [[ "$t" == "$(git -C "$repo" rev-parse --verify -q "${m_commits[$i]}^{tree}" 2>/dev/null)" ]] || return 1
+  done
+  return 0
+}
+# <リポ> <M> <行頭>: --merged-commit を渡したのに lanes_merged_into で取り込みを確かめられなかったとき（exit 5 で止まるとき）の、
+# 止まった理由と片付け方を標準出力に出す（cleanup-after-merge.sh と after-develop-merge.sh が同じ文言を出す。判定は変えない）。
+# M は lanes_require_merged_commit で実在を確かめた後に渡す。git 2.38 より前は git merge-tree --write-tree が無く照合できないので、
+# M どうしの取り込みが通るかで先に見分け、別の文言にする。通るときに照合できない形（作業枝に merge commit がある rebase マージ・
+# 作業枝の commit が 101 個以上・差分が打ち消し合って 0 になる枝）は、間違った M を渡したときと見分けが付かないので、形を並べて案内する
+lanes_merged_evidence_hint() {
+  local repo="$1" mc="$2" pre="${3:-}"
+  if ! git -C "$repo" merge-tree --write-tree --no-messages "$mc" "$mc" >/dev/null 2>&1; then
+    print -r -- "${pre}この git では git merge-tree --write-tree が動かないので、--merged-commit ${mc[1,12]} での取り込みを確かめられない（squash・rebase マージの照合には git 2.38 以上が要る。git --version で確かめる）"
+    print -r -- "${pre}git を 2.38 以上に上げてから、もう一度実行する"
+    return 0
+  fi
+  print -r -- "${pre}--merged-commit ${mc[1,12]} で取り込みを確認できない（統合先に無いか、取り込んだ木が一致しない）"
+  print -r -- "${pre}マージ結果の commit（rebase マージなら積み直された最後の commit）を渡したか確かめる。次の形はこの照合では確かめられないので、"
+  print -r -- "${pre}作業枝の中身が統合先に入っていることを確かめてから手で片付ける（lanes/README.md 9 章）: rebase マージで作業枝に merge commit がある・作業枝の commit が 101 個以上・差分が打ち消し合って 0 になる枝"
 }
 
 # ---- Claude のレビュー・QA の読み取り専用の担保（外から上書きできない部分）----
@@ -613,18 +768,44 @@ findings = [0, 0, 0, 0]
 verdicts = []
 blocks = []
 block = None
+sev_pat = r"(?P<mark>\[P[0-3]\]|［P[0-3]］|【P[0-3]】|P[0-3])"
+# 行内コードは CommonMark と同じく、開きのバッククォートの並びと同じ長さの並び（直後に ` が続かないもの）だけを閉じとし、
+# 中身の前後に空白が 1 つずつあるときだけそれを外す。重大度の形は ` を含まないので、重大度（と空白 1 つ）の直後が開きと同じ長さの
+# 並びでなければ、中身にほかの文字や ` が混ざるか閉じが無いかのどちらかで、どちらも数えない（後ろを探し回らない）
+code_sev_re = re.compile(r"^(?P<tick>`+)(?P<pad> ?)" + sev_pat + r"(?P=pad)(?P=tick)(?!`)")
+plain_sev_re = re.compile(r"^" + sev_pat)
+wrap_re = re.compile(r"^[*_]*")
+alnum_re = re.compile(r"^[A-Za-z0-9]")
 # 合格の候補（CLEAN・PASS）は、元の行に空白とタブ以外の空白類（\v・\f・U+2028・U+2029 などの行区切り文字や、
 # 全角空白・ノーブレークスペースなど）があれば採用しない（「VERDICT:」と「CLEAN」の間・行頭・行末・飾りの前後と内側のどれでも、
 # 同じ 1 つの条件で外し、review 経路の空白規則と揃える）。ただし「候補があった」事実は元の行番号とともに残し（None）、
 # 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
 # 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
 for line, at in zip(lines, accepted_at):
-    # 箇条書き・番号・見出し（#〜######）を外した行頭が（行内の飾り *・_・` の後に）[P0]〜[P3]・［P0］〜［P3］・【P0】〜【P3】で
-    # 始まれば、直後の文字を問わず指摘として数える（件数と followups の塊を同じ 1 つの式で決め、見出しの指摘は塊を切らず新しく始める）。
+    # 箇条書き・番号・見出し（#〜######）を外した行頭から強調の開き（*・_）を 1 回だけ切り出し、続けて ` があれば、開きと同じ長さの
+    # バッククォートの並びで閉じるまでを行内コードとして文字どおりに扱う（中身がちょうど P0〜P3 または括弧つき重大度のときだけ採用し、
+    # `P2*`・`_P1`・`[P2]``field` などの型名や識別子は数えない）。
+    # 括弧つき（[P0]〜[P3]・［P0］〜［P3］・【P0】〜【P3】）はそのまま、角括弧なしの P0〜P3 は閉じ強調（*・_）を 1 回切り出した直後が
+    # コロン :・：（先頭に強調が無いときは閉じ強調も無し）か対応する太字の閉じ **・__ のときだけ数える。ただし閉じ強調が __ で終わり、
+    # その直後に英数字が続くもの（__P2__internal など）は識別子の続きとして数えない（__ と英数字の間に * があれば数える）
+    # （件数と followups の塊を同じ 1 か所の判定で決める）。
     content = re.sub(r"^(?:[-*+]|[0-9]+[.)]|#{1,6})\s+", "", line)
-    finding = re.match(r"^[*_`]*(\[P[0-3]\]|［P[0-3]］|【P[0-3]】)", content)
-    if finding:
-        level = int(finding[1][2])
+    lead = wrap_re.match(content)[0]
+    rest = content[len(lead):]
+    tag = (code_sev_re if rest.startswith("`") else plain_sev_re).match(rest)
+    level = None
+    if tag:
+        mark, tail = tag["mark"], rest[tag.end():]
+        if len(mark) > 2:
+            level = int(mark[2])
+        else:
+            close = wrap_re.match(tail)[0]
+            after = tail[len(close):]
+            if ((after[:1] in (":", "：") and (lead or not close))
+                    or ("**" in lead and "**" in close)
+                    or ("__" in lead and "__" in close and not (close.endswith("__") and alnum_re.match(after)))):
+                level = int(mark[1])
+    if level is not None:
         findings[level] += 1
         block = [level, [line]]
         blocks.append(block)
@@ -777,6 +958,95 @@ lanes_count_findings() { lanes_parse_review "$1" "$2"; }
 lanes_infer_verdict() { lanes_parse_review "$1" infer; }
 lanes_codex_verdict() { lanes_parse_review "$1" codex "${2:-}"; }
 
+# ---- 普通のファイルだけを読み書きする部品（FIFO で止まらない・リンクを辿って書かない）----
+# logs/・chk-run.sh の出力先・状態ファイル（.pid・scratch の .lane）は、子（エージェント・確認コマンド）や前の実行が、名前付きパイプ（FIFO）や
+# リンクに差し替えうる。シェルの > や sed で開くと、FIFO なら相手が現れるまで止まり、symlink ならその先を書き換える。そこで待たずに開き
+# （O_NONBLOCK）、開いた後の記述子で普通のファイルかを確かめてから使う（名前で確かめてから開くまでの隙を作らない。chk-run.sh の
+# 指紋づくり・台帳（lanes_records_claim）・detach-run.sh の起動ログと同じ形）。普通のファイルの読み書きには O_NONBLOCK は効かない。
+#   write <path>           … 標準入力を <path> に書く（> と同じく中身を置き換える。無ければ作る）
+#   write <path> <cmd...>  … <path> を標準出力と標準エラー（> file 2>&1 と同じ 1 つの開き口）にして <cmd> を exec する（終了コードは <cmd> のもの。
+#                            pid と開始時刻も同じなので、bash の $! や監督役の照合はそのまま使える）
+#   read <path>            … <path> の中身を標準出力へ出す
+# 書くとき: 親のフォルダも書く先の名前も symlink を辿らない。書く先が普通のファイルでない（FIFO・フォルダなど）か、ハードリンク（リンク数 2 以上）なら、
+#   開けたときも中身に触らず、理由を出して 2 で終わる（安全な側。標準入力から書く形では、入力を読み捨ててから終わる）。
+#   切り詰めは確かめた後（O_TRUNC で開くとハードリンクの先を先に消してしまう）。
+#   exec の前に SIGPIPE・SIGXFSZ を既定に戻す（Python は起動時にこれらを無視にし、無視は exec の後も残るため。subprocess と同じ 2 つ）。
+# 読むとき: symlink は今までの [[ -f ]] と同じく辿る。普通のファイルでなければ何も出さず 1 で終わる（呼び出し元の「無い・読めない」と同じ扱い）。
+# bash の chk-run.sh も、この文字列を受け取って使う（LANES_PROCESS_GUARD と同じ渡し方）
+# 呼び出し側は `{ … } | lanes_write_file <path>` を `||` で受けない: zsh は `||` の左のパイプの中（左の { } も）で set -e を効かせないので、
+# 左の途中のコマンド（前置きの cat など）が失敗しても止まらずに書いてしまう。そのままの形なら、左の途中の失敗も、部品が断った 2 も、
+# 今までの `{ … } > <path>` と同じく set -e（TRAPZERR）で止まる（断った理由は部品が出す）
+typeset -g LANES_REGULAR_IO='
+import errno, fcntl, os, signal, stat, sys
+op, path, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+if op == "read":
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                sys.exit(1)
+            data = f.read()
+    except OSError:
+        sys.exit(1)
+    sys.stdout.buffer.write(data)
+    sys.exit(0)
+if op != "write":
+    sys.exit(2)
+parent, name = os.path.split(path)
+try:
+    dfd = os.open(parent or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise OSError(errno.EINVAL, "普通のファイルではない")
+        fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
+        os.ftruncate(fd, 0)
+    except BaseException:
+        os.close(fd)
+        raise
+except OSError:
+    print("ERROR: 書き込み先が普通のファイルではない（FIFO・symlink・ハードリンク・フォルダなど。親のフォルダが symlink のときも）か、開けないので書かない: " + path, file=sys.stderr)
+    if not cmd:
+        # 書かない中身も読み捨ててから終わる（パイプの左（Python の結合など）が閉じたパイプへ書いて、壊れたパイプの例外を重ねて出さないように）
+        try:
+            while os.read(0, 1 << 16):
+                pass
+        except OSError:
+            pass
+    sys.exit(2)
+if not cmd:
+    with os.fdopen(fd, "wb") as f:
+        for chunk in iter(lambda: sys.stdin.buffer.read(1 << 16), b""):
+            f.write(chunk)
+    sys.exit(0)
+for sig in ("SIGPIPE", "SIGXFSZ"):
+    if hasattr(signal, sig):
+        signal.signal(getattr(signal, sig), signal.SIG_DFL)
+os.dup2(fd, 1)
+os.dup2(fd, 2)
+if fd > 2:
+    os.close(fd)
+try:
+    os.execvp(cmd[0], cmd)
+except OSError:
+    print("ERROR: コマンドを起動できない: " + cmd[0], file=sys.stderr)
+    sys.exit(127)
+'
+lanes_write_file() { "$LANES_PY" -I -c "$LANES_REGULAR_IO" write "$@"; }   # <path> [cmd...]
+lanes_state_read() { "$LANES_PY" -I -c "$LANES_REGULAR_IO" read "$1"; }    # <path> → 中身（普通のファイルでなければ 1）
+# 状態ファイルの中身（lanes_state_read の出力）から、<キー>= で始まる最初の行の値を出す（sed -n 's/^<キー>=//p' | head -1 と同じ）
+lanes_state_value() {   # <中身> <キー>
+  local line
+  for line in "${(@f)1}"; do
+    if [[ "$line" == "$2="* ]]; then print -r -- "${line#"$2="}"; return 0; fi
+  done
+  return 0
+}
+
 # ---- ランチャの記録の台帳（logs/.lanes-records）----
 # chk-run.sh は、ランチャの記録（logs/ の直下の .pid・ログ・証跡・起動ログなど）を入力の指紋から外す。レーンを起動するたびに増えるので、
 # 数えると「chk-run.sh の直後にレビューを起動する」だけで確認済みの記録と合わなくなるため。
@@ -872,19 +1142,21 @@ PY
 lanes_process_alive() {
   [[ "$(lanes_process_state "$1" "$2")" != dead ]]
 }
+# .pid の中身は、名前で確かめた後に FIFO へ差し替えられても止まらないよう、待たずに開いて 1 回だけ読む（lanes_state_read）。
+# 開いた物が普通のファイルでなければ、読めなかったとき（今までの sed が失敗したとき）と同じく中身を空として扱う
+# （pid が空 → lanes_pid_alive は同一性不明 = 生きている側、lanes_child_alive は子の記録なし）。[[ -f ]] は無いときの早道
 lanes_pid_alive() {
-  local f="$1" pid started
+  local f="$1" s
   [[ -f "$f" ]] || return 1
-  pid="$(sed -n 's/^pid=//p' "$f" | head -1)"
-  started="$(sed -n 's/^lstart=//p' "$f" | head -1)"
-  lanes_process_alive "$pid" "$started"
+  s="$(lanes_state_read "$f")" || s=""
+  lanes_process_alive "$(lanes_state_value "$s" pid)" "$(lanes_state_value "$s" lstart)"
 }
 lanes_child_alive() {
-  local f="$1" pid started
+  local f="$1" s pid
   [[ -f "$f" ]] || return 1
-  pid="$(sed -n 's/^child_pid=//p' "$f" | head -1)"
-  started="$(sed -n 's/^child_lstart=//p' "$f" | head -1)"
-  [[ -n "$pid" ]] && lanes_process_alive "$pid" "$started"
+  s="$(lanes_state_read "$f")" || s=""
+  pid="$(lanes_state_value "$s" child_pid)"
+  [[ -n "$pid" ]] && lanes_process_alive "$pid" "$(lanes_state_value "$s" child_lstart)"
 }
 
 # ランチャが子を起動した直後に呼ぶ。開始時刻はメモリにも保持する。
@@ -918,7 +1190,7 @@ except BaseException:
 # （python3 の入口が足した・書き換えた環境変数を子へ渡さない。受け取れなければ子を起動しない）。
 # supervise-state（chk-run.sh が直に呼ぶ）は、今までどおりこの python3 から見えた環境変数を渡す。
 LANES_PROCESS_GUARD='
-import json, os, pathlib, re, signal, subprocess, sys, time, uuid
+import json, os, pathlib, re, signal, stat, subprocess, sys, time, uuid
 
 def snapshot():
     p = subprocess.Popen(["ps", "-axo", "pid=,ppid=,pgid=,lstart=,stat="],
@@ -944,6 +1216,27 @@ def snapshot():
 def same(table, pid, start):
     row = table.get(pid)
     return row is not None and row[2] == start and not row[3].startswith("Z")
+
+def same_one(pid, start):
+    # 1 つの pid だけを問い合わせる（全プロセスの一覧を取らない。Issue #64）。True = 開始時刻の合う同じプロセスが生きている /
+    # False = 終わった（番号が空いた・別の開始時刻のプロセスに使い回された・ゾンビ）/ 例外 = 確かめられない。
+    # ps -p は、番号が無いときも失敗のときも 0 以外で終わるので、番号が空いたことは OS に直接聞く（ps の失敗を「終わった」と読まない）。
+    # pid 0 と負の数は、kill がプロセス集団への問い合わせになるので使わない
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass   # 別の利用者のプロセスが番号を使っている。開始時刻で見分ける
+    p = subprocess.run(["ps", "-o", "lstart=,stat=", "-p", str(pid)],
+                       capture_output=True, text=True, errors="replace", timeout=3,
+                       env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
+    fields = p.stdout.split()
+    if p.returncode or len(fields) != 6:
+        raise RuntimeError("プロセスを確かめられない")
+    return " ".join(fields[:5]) == start and not fields[5].startswith("Z")
 
 def caller_environ():
     # 呼び出し元のシェルの環境変数（lanes_start_child が fd 3 のパイプで渡す「名前=値」の NUL 区切り。最後に空の 1 件を置くので、
@@ -1057,17 +1350,27 @@ class Family:
         self.send(signal.SIGKILL)
         if child is not None:
             child.wait()
+        # 最後の判定は、毎回の所属の確認の結果をそのまま使う（直後にもう一度確かめない。間に待ちも信号も無く、同じ確認を繰り返すだけで
+        # ps が増えるので。Issue #64）。上限の時点でメンバーが残っていれば False（監督役は再試行して回収を確かめてから 3）
         deadline = time.monotonic() + 2
-        while self.collect() and time.monotonic() < deadline:
+        while self.collect():
+            if time.monotonic() >= deadline:
+                return False
             self.send(signal.SIGKILL)
             time.sleep(0.1)
-        return not self.collect()
+        return True
 
 def main():
     if sys.argv[1] == "owns-child":
         root, start = int(sys.argv[2]), " ".join(sys.argv[3].split())
         table = snapshot()
-        state = json.loads(pathlib.Path(sys.argv[4]).read_text())
+        # 状態ファイルは待たずに開き、開いた後の記述子で普通のファイルかを確かめる（FIFO に差し替えられていても止まらない。
+        # 普通のファイルでなければ、読めないときと同じく例外 → 回収を確認できない扱い）
+        fd = os.open(sys.argv[4], os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise OSError("普通のファイルではない")
+            state = json.loads(stream.read())
         if not same(table, root, start) or state.get("root") != root or state.get("phase") != "running":
             return 1
         # 監督役が内部で起動した ps をサーバー本体と数えない。
@@ -1095,12 +1398,15 @@ def main():
         # 監督役だけが、既に独立した孫の追跡情報も持っている。外側から KILL せず、開始時刻が合うと確かめてから TERM を 1 回送り、終わるのを待つ。
         # 待ちの上限は、平常時は 12 秒。監督役の停止 1 回は、TERM の猶予 5 秒・KILL の確認 2 秒と ps 20 回ほどなので、ps が遅い（機械が混んでいる）
         # ときは、その分だけ延ばす: 12 秒 + 40 × ここで測った ps 1 回の時間の最長（3 秒で頭打ち。どんなに遅くても 132 秒であきらめる。Issue #57）。
-        # ps が一時的に失敗しても、すぐにはあきらめない。上限の時点で、生きている・確かめられないなら 3（回収を確かめられない）
+        # ps が一時的に失敗しても、すぐにはあきらめない。上限の時点で、生きている・確かめられないなら 3（回収を確かめられない）。
+        # 0.1 秒ごとに聞くのは監督役 1 つだけ（全プロセスの一覧を取らない。番号が空けば ps も呼ばない。Issue #64）。
+        # ただし 1 つの pid の ps は、監督役が使う全プロセスの一覧の ps よりずっと軽く、それだけでは監督役の遅さを測れない。
+        # 上限に着いても終わらないときだけ、一覧を 1 回取って重さを測り（結果は使わない）、上限を延ばせるなら待ち続ける（着くたびに測り直す）
         began, slowest, signalled = time.monotonic(), 0.0, False
         while True:
             asked = time.monotonic()
             try:
-                alive = same(snapshot(), root, start)
+                alive = same_one(root, start)
             except Exception:
                 alive = None
             slowest = max(slowest, min(time.monotonic() - asked, 3.0))
@@ -1113,7 +1419,14 @@ def main():
                 except ProcessLookupError:
                     return 0
             if time.monotonic() - began >= 12 + 40 * slowest:
-                return 3
+                asked = time.monotonic()
+                try:
+                    snapshot()
+                except Exception:
+                    pass
+                slowest = max(slowest, min(time.monotonic() - asked, 3.0))
+                if time.monotonic() - began >= 12 + 40 * slowest:
+                    return 3
             time.sleep(0.1)
     if sys.argv[1] == "stop":
         root, start = int(sys.argv[2]), " ".join(sys.argv[3].split())
@@ -1266,12 +1579,14 @@ lanes_mark_start() {
   local pidfile="$logdir/$label.pid" donefile="$logdir/$label.done"
   # ここから先の誤りは自分で理由（実行中など）を出し、排他を取った後の失敗は TRAPEXIT が .done に残す
   unset LANES_EARLY_LABEL LANES_EARLY_LOGDIR
+  # 作る前に検査する（logs が symlink・FIFO・普通のファイルなら、mkdir の失敗（exit 1）ではなく理由を出して exit 2）。作った後にもう一度
+  # （作る間に差し替えられた分を拾う）
+  lanes_logdir_require "$logdir"
   mkdir -p "$logdir"
-  # logs/ が symlink だと、記録をリポの外へ書いてしまう。起動時に本物のフォルダか確かめ、その識別子（dev:inode）を覚える
-  [[ -d "$logdir" && ! -L "$logdir" ]] || lanes_die "logs/ が本物のフォルダではない（symlink など）→ 起動禁止: $logdir"
+  lanes_logdir_require "$logdir"
+  # 本物のフォルダと確かめた logs/ の識別子（dev:inode）を覚える（子の後に差し替えられていないかを比べる）
   typeset -g LANES_LOGDIR="$logdir" LANES_LOGDIR_ID="$(lanes_logdir_id "$logdir")"
   [[ -n "$LANES_LOGDIR_ID" ]] || lanes_die "logs/ の識別子を取れない: $logdir"
-  lanes_logdir_entries_ok "$logdir" || lanes_die "logs/ の中に symlink・ハードリンク・特殊ファイルがある（上に一覧）→ 起動禁止。中身を確かめてから消す: $logdir"
   # .lock を含め、この label の記録を書く前に台帳へ載せる（chk-run.sh が外すのは台帳に載っている持ち主の記録だけ）
   lanes_records_claim "$logdir" "${claims[@]}"
   # ファイルを消すと別 inode に別のロックを取れてしまうため、.lock は削除・回転しない。
@@ -1282,11 +1597,11 @@ lanes_mark_start() {
   typeset -g LANES_LOCK_FD
   zsystem flock -t 0 -f LANES_LOCK_FD "$logdir/$label.lock" || lanes_die "同じ label が実行中（排他ロック取得不可）: $label"
   if [[ -f "$pidfile" ]] && lanes_pid_alive "$pidfile"; then
-    lanes_die "同じ label が実行中（pid $(sed -n 's/^pid=//p' "$pidfile" | head -1)）。別 label にするか終了を待つ: $pidfile"
+    lanes_die "同じ label が実行中（pid $(lanes_state_value "$(lanes_state_read "$pidfile")" pid)）。別 label にするか終了を待つ: $pidfile"
   fi
   # ランチャが止まっていても前回の子（codex / claude）が生きていれば二重走行になるので拒否（.done の有無に関係なく）
   if lanes_child_alive "$pidfile"; then
-    lanes_die "前回の子 pid $(sed -n 's/^child_pid=//p' "$pidfile" | head -1) が生存または同一性不明。所有者と終了を確認してから再起動: $pidfile"
+    lanes_die "前回の子 pid $(lanes_state_value "$(lanes_state_read "$pidfile")" child_pid) が生存または同一性不明。所有者と終了を確認してから再起動: $pidfile"
   fi
   lanes_rotate_log "$pidfile"; lanes_rotate_log "$donefile"
   # .pid を書く前にグローバルを用意する（.pid が存在する時点からシグナルが来ても .done を書けるように）
@@ -1331,6 +1646,17 @@ with os.scandir(sys.argv[1]) as it:
             bad.append(e.name)
 for n in sorted(bad): print("  logs/" + n, file=sys.stderr)
 sys.exit(1 if bad else 0)' "$1"
+}
+
+# logs/ に何かを書く前の検査（本物の起動は lanes_mark_start が、dry-run と prepare-screen-qa.sh はそれぞれが書く前に呼ぶ）。
+# logs/ が symlink なら記録をリポの外へ書いてしまうので止める。中に symlink・ハードリンク・FIFO などの特殊ファイルがあれば止める
+# （ランチャは logs/<label>.* をパスのまま書き、後の読み込みもパスのまま開くので、外を指す物があれば外を書き換え、FIFO があれば止まる）。
+# logs/ が無ければ何もしない（作らない。作るのは呼び出し元）
+lanes_logdir_require() {   # <logdir>
+  local logdir="$1"
+  [[ -e "$logdir" || -L "$logdir" ]] || return 0
+  [[ -d "$logdir" && ! -L "$logdir" ]] || lanes_die "logs/ が本物のフォルダではない（symlink など）→ 起動禁止: $logdir"
+  lanes_logdir_entries_ok "$logdir" || lanes_die "logs/ の中に symlink・ハードリンク・特殊ファイルがある（上に一覧）→ 起動禁止。中身を確かめてから消す: $logdir"
 }
 
 # 子（エージェント・確認コマンド）が logs/ を symlink や別のフォルダに差し替えていないか、中に外を指すファイルを置いていないか。
@@ -1383,7 +1709,7 @@ lanes_kill_child() {
   [[ "${LANES_CHILD:-}" == <-> ]] || return 0
   local started="${LANES_CHILD_LSTART:-}"
   if [[ -z "$started" && -f "${LANES_PIDFILE:-}" ]]; then
-    started="$(sed -n 's/^child_lstart=//p' "$LANES_PIDFILE" | head -1)"
+    started="$(lanes_state_value "$(lanes_state_read "$LANES_PIDFILE")" child_lstart)"
   fi
   [[ -n "$started" ]] || { [[ "$(lanes_process_state "$LANES_CHILD" "")" == dead ]]; return $?; }
   local mode=stop
@@ -1436,9 +1762,10 @@ lanes_scratch_path() {
   base="$LANES_SCRATCH_ROOT/$(lanes_scratch_repo "$1")/$2"; d="$base"
   # 同じ label を別 worktree が使っていたら -2, -3 … にずらす（他レーンの scratch を消さない）。
   # .lane の無い既存のもの（LANES_SCRATCH_ROOT を広い場所にしたときの、レーンと関係ない同名のフォルダ・ファイル）も使わずにずらす。
-  # 使うと .lane を書き込み、後片付けがそのフォルダを消してしまう
+  # 使うと .lane を書き込み、後片付けがそのフォルダを消してしまう。
+  # .lane は子も書ける scratch の中にあるので、待たずに開いて読む（確かめた後に FIFO へ差し替わっても止まらない。読めなければ使わずにずらす）
   while [[ -e "$d" || -L "$d" ]] && ! [[ -d "$d" && ! -L "$d" && -f "$d/.lane" && ! -L "$d/.lane" \
-      && "$(sed -n 's/^worktree=//p' "$d/.lane" | head -1)" == "$top" ]]; do n=$(( n + 1 )); d="$base-$n"; done
+      && "$(lanes_state_value "$(lanes_state_read "$d/.lane")" worktree)" == "$top" ]]; do n=$(( n + 1 )); d="$base-$n"; done
   print -- "$d"
 }
 # <wt> <label> <lane>: scratch を作り、LANES_SCRATCH / TMPDIR を export。.pid にも scratch= を残す

@@ -5,8 +5,12 @@
 # 課題管理ツール（チケットの状態など）とは連携しない。必要なら手順書に沿って自分で足す。フルラウンド自動連鎖は作らない。
 #
 # 使い方:
-#   after-develop-merge.sh <feature-worktree> [--apply] [--skip-qa] [--no-deps] [--qa-prompt <path>] [--label <label>] [--repo owner/name] [--main-checkout <path> --feature-head <sha>]
+#   after-develop-merge.sh <feature-worktree> [--apply] [--skip-qa] [--no-deps] [--qa-prompt <path>] [--label <label>] [--repo owner/name] [--main-checkout <path> --feature-head <sha>] [--merged-commit <40桁SHA>]
 # --repo 省略時: origin URL から推定。不明なら PR を照会せず、取り込み履歴だけで QA へ進む。
+# --merged-commit: squash / rebase マージで feature の先頭が統合先の祖先にならないときに、マージ結果の commit（rebase マージなら
+#   積み直された最後の commit。GitHub の PR の mergeCommit）を渡す。取り込みの確かめは cleanup-after-merge.sh と同じ判定
+#   （_common.sh の lanes_merged_into）で、後片付けにもそのまま渡す。QA はその commit で回す。祖先なら（通常のマージ）今までどおり。
+#   渡さなければ、祖先でない feature は今までどおり未マージ（exit 5）
 #
 # 既定: dry-run（計画表示のみ。cleanup --apply しない / QA を exec しない）
 # --apply: 実行。QA 有効時は cleanup のあと run-qa.sh を起動（通常は exec。設定キー LANES_DETACH_QA=1 なら detach-run.sh で切り離して起動）
@@ -36,7 +40,7 @@ typeset -g AFTER_MERGE_DETACH_QA=0
 git check-ref-format --branch "$BASE_BRANCH" >/dev/null 2>&1 || lanes_die "LANES_BASE_BRANCH が枝名として不正: $BASE_BRANCH"
 
 REPO_SLUG="${LANES_REPO_SLUG:-}"
-USAGE='使い方: after-develop-merge.sh <feature-worktree> [--apply] [--skip-qa] [--no-deps] [--qa-prompt <path>] [--label <label>] [--repo owner/name] [--main-checkout <path> --feature-head <sha>]'
+USAGE='使い方: after-develop-merge.sh <feature-worktree> [--apply] [--skip-qa] [--no-deps] [--qa-prompt <path>] [--label <label>] [--repo owner/name] [--main-checkout <path> --feature-head <sha>] [--merged-commit <40桁SHA>]'
 
 APPLY=0
 SKIP_QA=0
@@ -46,12 +50,20 @@ LABEL=""
 FEATURE_WT=""
 MAIN_OVERRIDE=""
 HEAD_OVERRIDE=""
+MERGED_COMMIT=""
+MERGED_BY_EVIDENCE=0
 
 while (( $# > 0 )); do
   case "$1" in
     --main-checkout|--feature-head)
       (( $# >= 2 )) || lanes_die "$USAGE"
       if [[ "$1" == "--main-checkout" ]]; then MAIN_OVERRIDE="$2"; else HEAD_OVERRIDE="$2"; fi
+      shift 2
+      ;;
+    --merged-commit)
+      (( $# >= 2 )) || lanes_die "$USAGE"
+      [[ -z "$MERGED_COMMIT" ]] || lanes_die "--merged-commit が 2 回指定された"
+      lanes_merged_commit_arg "$2"; MERGED_COMMIT="$REPLY"
       shift 2
       ;;
     --apply) APPLY=1; shift ;;
@@ -138,6 +150,12 @@ _die_not_merged() {
   print -u2 -- "error: feature HEAD は origin/$BASE_BRANCH に未マージ。exit 5"
   print -u2 -- "  feature: $FEATURE_WT"
   print -u2 -- "  HEAD:    $FEATURE_HEAD"
+  if [[ -n "$MERGED_COMMIT" ]]; then
+    # 止まった理由と片付け方（cleanup-after-merge.sh と同じ文言。_common.sh の lanes_merged_evidence_hint）
+    lanes_merged_evidence_hint "$MAIN_CHECKOUT" "$MERGED_COMMIT" "  " >&2
+  else
+    print -u2 -- "  squash / rebase マージなら、マージ結果の commit を --merged-commit <40桁SHA> で渡す"
+  fi
   exit 5
 }
 
@@ -145,7 +163,14 @@ _verify_merged() {
   # FETCH_HEAD を直後に固定し、以後の fetch / 別レーンの更新で検証対象を変えない。
   git -C "$MAIN_CHECKOUT" fetch -q origin "refs/heads/$BASE_BRANCH" || lanes_die "origin/$BASE_BRANCH を取得できない"
   DEVELOP_SNAPSHOT="$(git -C "$MAIN_CHECKOUT" rev-parse FETCH_HEAD)"
-  git -C "$MAIN_CHECKOUT" merge-base --is-ancestor "$FEATURE_HEAD" "$DEVELOP_SNAPSHOT" || _die_not_merged
+  [[ -z "$MERGED_COMMIT" ]] || lanes_require_merged_commit "$MAIN_CHECKOUT" "$MERGED_COMMIT"
+  if ! git -C "$MAIN_CHECKOUT" merge-base --is-ancestor "$FEATURE_HEAD" "$DEVELOP_SNAPSHOT"; then
+    # 祖先でない（squash・rebase）。--merged-commit があれば cleanup-after-merge.sh と同じ判定（_common.sh の lanes_merged_into）で、
+    # feature の中身がその commit で取り込まれたことを確かめ、QA はその commit で回す。無ければ今までどおり未マージ（exit 5）
+    [[ -n "$MERGED_COMMIT" ]] && lanes_merged_into "$MAIN_CHECKOUT" "$DEVELOP_SNAPSHOT" "$FEATURE_HEAD" "$MERGED_COMMIT" || _die_not_merged
+    MERGE_SHA="$MERGED_COMMIT"; MERGED_BY_EVIDENCE=1
+    return 0
+  fi
   # その feature が最初に統合先の本線へ入った履歴を選ぶ。後続の PR を取り違えない。
   MERGE_SHA="$FEATURE_HEAD"
   local candidate first_parent
@@ -208,7 +233,16 @@ if len(candidates)==1:
 # 先端 1 commit 分にならないよう、取り込み前の統合先の位置を探して feature の全 commit 分を出す。
 _changed_files() {
   local base="" entry
-  if [[ "$MERGE_SHA" != "$FEATURE_HEAD" ]]; then
+  if (( MERGED_BY_EVIDENCE )); then
+    # squash・rebase の取り込み。M^1..M だと複数 commit の rebase では最後の 1 commit 分しか出ないので、feature の変更全体を出す
+    base="$(git -C "$MAIN_CHECKOUT" merge-base "$MERGE_SHA" "$FEATURE_HEAD" 2>/dev/null || true)"
+    if [[ -n "$base" ]]; then
+      CHANGED_FILES=("${(@f)$(git -C "$MAIN_CHECKOUT" diff --no-renames --name-only "$base" "$FEATURE_HEAD" 2>/dev/null || true)}")
+      CHANGED_FILES=("${(@)CHANGED_FILES:#}")
+      CHANGED_FILES_NOTE="squash / rebase の取り込み。feature の変更 \`${base[1,12]}..${FEATURE_HEAD[1,12]}\` の全体"
+      (( ${#CHANGED_FILES} )) && return 0
+    fi
+  elif [[ "$MERGE_SHA" != "$FEATURE_HEAD" ]]; then
     # 取り込み全体が確定しているので、差分が空でも単一 commit への格下げや注記はしない。
     CHANGED_FILES=("${(@f)$(git -C "$MAIN_CHECKOUT" diff --no-renames --name-only "$MERGE_SHA^1" "$MERGE_SHA" 2>/dev/null || true)}")
     CHANGED_FILES=("${(@)CHANGED_FILES:#}")
@@ -406,9 +440,15 @@ _sweep_finished_qa() {
 
 # ---- 実行 ----
 _verify_merged
-print -- "OK: feature HEAD は取得した $BASE_BRANCH の履歴に含まれる"
+if (( MERGED_BY_EVIDENCE )); then
+  print -- "OK: feature HEAD の中身は --merged-commit ${MERGED_COMMIT[1,12]} で取得した $BASE_BRANCH に取り込まれている（squash / rebase）"
+else
+  print -- "OK: feature HEAD は取得した $BASE_BRANCH の履歴に含まれる"
+fi
 CLEANUP_CMD=(zsh -f "$SCRIPT_DIR/cleanup-after-merge.sh" "$FEATURE_WT")
 (( ! APPLY )) || CLEANUP_CMD+=(--apply)
+# 後片付けにもそのまま渡す（cleanup-after-merge.sh は origin/<統合先> を取り直して同じ判定をもう一度かける）
+[[ -z "$MERGED_COMMIT" ]] || CLEANUP_CMD+=(--merged-commit "$MERGED_COMMIT")
 
 if (( ! SKIP_QA )); then
   _resolve_merged_pr

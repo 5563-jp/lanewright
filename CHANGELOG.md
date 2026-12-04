@@ -7,6 +7,36 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 ## [Unreleased]
 
 ### 足したこと / Added
+- `lanes/_common.sh`・`chk-run.sh`・`cleanup-after-merge.sh`: モノレポでパッケージ配下のビルド出力や道具のキャッシュ（`packages/*/dist`・`apps/*/node_modules/.vite` など）も
+  生成物として扱えるよう、設定ファイル（`LANES_CONF`）専用の `LANES_GENERATED_EXTRA_DIRS` を足した（既定は空で今までどおり作業ツリー直下だけ）。`*` は空でない 1 段の名前だけに
+  使え、`**`・部分一致・絶対パス・`.` / `..`・`.git` / `logs`・`*` だけの指定・配列は、`chk-run.sh`（`--query` も）と `cleanup-after-merge.sh` が exit 2 で止まり、`lanes-doctor.sh` が
+  理由を付けて NG にする（入口の起動前点検でも止まり、今回の `.done` に残る。直接呼んだランチャ・`lanes-status.sh` などは止まらない。正しければ `lanes-doctor.sh` が足す定義を `ok` の行に出す）。レーンの中から指紋の対象外を広げられないよう環境変数や作業ツリー内のファイルからは読まず（子にも渡さず）、足した定義も
+  `chk-run.sh` の入力の指紋に入るので設定を変えたら前の記録を使い回さない（このため、更新した直後の 1 回だけは前の記録を使わずに確認を回し直す）。対象は従来どおり git が無視している
+  ファイルだけで、`cleanup-after-merge.sh` でも直下の生成物と同じく退避（`node_modules/` などのキャッシュは削除）して進む（Issue #24）。
+  / `lanes/_common.sh`, `chk-run.sh`, and `cleanup-after-merge.sh`: added `LANES_GENERATED_EXTRA_DIRS` (read only from `LANES_CONF`; empty by default, keeping
+  top-level-only behavior) so monorepo package outputs and tool caches such as `packages/*/dist` and `apps/*/node_modules/.vite` can be treated as generated
+  files. `*` matches only a single non-empty path segment; `**`, partial wildcards, absolute paths, `.` / `..`, `.git` / `logs`, wildcard-only entries, and
+  arrays make `chk-run.sh` (including `--query`) and `cleanup-after-merge.sh` stop with exit 2, and `lanes-doctor.sh` reports them as NG (so the entry
+  pre-launch check also stops, recorded in that run's `.done`), while launchers invoked directly and `lanes-status.sh` keep working. When valid, `lanes-doctor.sh`
+  prints the added definitions as an `ok` line. Environment variables and files inside the worktree are ignored (and never exported to children) so a lane cannot widen fingerprint
+  exclusions, and the effective definition is included in the `chk-run.sh` input fingerprint so config changes invalidate prior records (so the first run after
+  upgrading re-runs the check once). Only Git-ignored files qualify, and `cleanup-after-merge.sh` archives or discards them just like top-level generated files (Issue #24).
+- `cleanup-after-merge.sh`・`after-develop-merge.sh`: squash マージ・rebase マージした作業枝も片付け・QA できるよう `--merged-commit <40桁SHA>` を足した（付けないときの動きは変わらない）。
+  渡された commit（rebase マージでは積み直された最後の commit。GitHub の PR の `mergeCommit`）が統合先の祖先であり、取り込み前の親に作業枝の先頭を取り込んだ木と一致することを
+  `git merge-tree --write-tree` で確かめたとき（複数 commit の rebase マージでは各段の木も照合）だけ、退避・scratch・worktree・ローカル枝・リモート枝（先端が同じ条件を満たすとき）を
+  片付ける。満たさなければ何も消さずに exit 5 で、止まった理由と片付け方を出す（照合には git 2.38 以上が要り、古い git では別の文言で止まる。作業枝に merge commit がある rebase マージ・
+  作業枝の commit が 101 個以上の枝は照合できないことがあり、差分が打ち消し合って 0 になる枝は必ず照合できないので、止まったときは手で片付ける形として案内する）。40 桁の 16 進でない値や実在する commit でない値は、
+  作業枝の先頭が統合先の祖先でも使い方の誤りとして exit 2。作業枝の先頭が統合先の祖先なら（通常のマージ）、実在する commit なら何を渡しても今までどおりマージ済み。`after-develop-merge.sh` は同じ判定（`_common.sh` の `lanes_merged_into`）で確かめてから、その commit で QA を回し、後片付けにも同じ値を渡す
+  （`--skip-qa`・`--main-checkout` / `--feature-head` とも使える）（Issue #21）。
+  / `cleanup-after-merge.sh` and `after-develop-merge.sh`: added `--merged-commit <40-hex SHA>` so squash-merged and rebase-merged feature branches can be
+  cleaned up and QA'd, without changing the behavior when it is omitted. Cleanup proceeds (archiving residue and removing scratch, worktree, local branch, and
+  remote branch when its tip also matches) only when the given commit (the final rebased commit for rebase merges; the PR's `mergeCommit` on GitHub) is an
+  ancestor of the integration branch and merging the branch tip onto its pre-merge parent via `git merge-tree --write-tree` produces the exact same tree
+  (verifying each rebased commit in multi-commit rebase merges). Mismatches stop with exit 5 without deleting anything and print why and how to clean up (the check needs Git 2.38 or later and older Git
+  stops with a distinct message; rebase merges whose branch contains merge commits and branches with 101 or more commits may not be verifiable, and branches whose changes cancel out
+  never are; when it stops, these are listed as shapes to clean up by hand). Non-40-hex or non-commit values stop with exit 2 even when the branch tip is an ancestor.
+  A branch tip that is already an ancestor (a regular merge) counts as merged whatever existing commit is passed. `after-develop-merge.sh` uses the same check
+  (`lanes_merged_into` in `_common.sh`), runs QA on that commit, and forwards the value to cleanup (also with `--skip-qa` and `--main-checkout` / `--feature-head`) (Issue #21).
 - `lanes-doctor.sh`: `detach-run.sh` が切り離しに使う `python3` を、`detach-run.sh` と同じ 2 つの決まった場所（`/Library/Developer/CommandLineTools/usr/bin/python3`・`/usr/bin/python3`）を
   同じ順で見て、ある場所を `ok` の行に出すようにした（動かしはしない）。どちらにも無ければ「`detach-run.sh`（`--tmux` も）は exit 2 で起動しない」と注意だけ出す
   （ランチャを直に起動するなら要らないので、失敗にはしない。`--quiet` の起動前点検も止めない）（Issue #27）。
@@ -15,6 +45,24 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   will exit with 2 (not a failure, since launching a launcher directly does not need it; `--quiet` pre-launch checks are not blocked) (Issue #27).
 
 ### 直したこと / Fixed
+- `lanes/_common.sh`（`lanes_die`）・`lanes-doctor.sh`: `ERROR:` の表示で、渡された値やパスに含まれる `\` を特殊文字として読み、
+  `a\b` などを崩して表示していた。値をそのまま出すようにした（止まり方・終了コードは変わらない）。
+  / `lanes/_common.sh` (`lanes_die`) and `lanes-doctor.sh`: `ERROR:` messages interpreted backslashes in passed values and paths, garbling
+  values such as `a\b`; they are now printed verbatim (how they stop and the exit codes are unchanged).
+- `lanes/_common.sh`（`lanes_parse_review`）: 重大度の印を角括弧なしで書いた指摘（`- **P1**: …`・`- **P1** …`・`- P1: …`・`### P1: …`・`` - `P1`: … ``・`- __P1__ …` など）が件数 0 になり、
+  最終行が `VERDICT: CLEAN`（または完了証明つき Codex レビューで成功文がある本文）なら `CLEAN`（合格）に化けていた不具合と、round 3 以降の後回し票（`followups`）から同じ書き方の `P2`・`P3` が落ちていた不具合を直した（Issue #47）。
+  箇条書き・番号・見出し（`#`〜`######`）と先頭の強調の開き（`*`・`_`）の後に角括弧なしの `P0`〜`P3`（または重大度そのものだけを、開きと同じ数のバッククォートで閉じる行内コード `` `P1` ``・``` ``P1`` ``` など）が続き、その直後が（対応する閉じ強調を挟んで）コロン `:`・`：` または太字の閉じ `**`・`__`（閉じ強調が `__` で終わり、直後に英数字が続く識別子は除く）である行も指摘として数え、
+  同じ 1 か所の判定で `followups` の塊も始めるようにした。今まで数えていた正しい指摘（角括弧つきの印。``` ``[P1]`` ``` のような二重のバッククォートで囲んだものも含む）は今までどおり数え、
+  `P1 の件数は 0 件`・`P0〜P3 の決まり`・見出し直下の `P2の本文` のような散文の説明行や、`P10:`・`P256:`・`__P2__internal:`・`` `P1_TOKEN`: ``・`` `P2*`: ``・`` `_P1`: `` のような型名や識別子、非対応の混在括弧、行頭に印を付けない前回の指摘の解消確認行の扱いも変わらない。
+  一方、行内コードの中に重大度以外の文字を含む型名（`` `[P2]*`: ``・``` `[P2]``field`: ``` など）や、閉じのバッククォートが無いもの（`` `[P1] … ``）は、前の版では角括弧つきの印として数えていたが、誤検出なので数えなくなる（件数が減る側の変化）。
+  これに伴い、round 3 以降は、`P0`・`P1` が 0 件で `NEEDS_FIX` の本文に新しく数える書き方の `P2`・`P3` があれば、必須検証の成功を条件に後回し票へ保存して `CLEAN`（`MERGE_WITH_FOLLOWUP`）になる（前回の本文の後回し `rvd_previous_followups` も同じ）。
+  `_common.sh` が `chk-run.sh` とレビュー再利用の条件に入るため、更新後は `chk-run.sh` を 1 回通し直し、前回 `CLEAN` の系列の最初のレビューは 1 回 full になる。
+  / In `lanes/_common.sh` (`lanes_parse_review`), findings written with unbracketed severity tags (such as `- **P1**: …`, `- **P1** …`, `- P1: …`, `### P1: …`, `` - `P1`: … ``, or `- __P1__ …`) were previously counted as 0—turning a trailing `VERDICT: CLEAN` (or a completion-proven Codex review with a success phrase) into a false `CLEAN` and dropping `P2`/`P3` items of those forms from round-3+ `followups` (Issue #47).
+  Lines starting (after optional list, number, or `#`-`######` heading markers and `*` or `_` emphasis openers) with unbracketed `P0`-`P3` (or an inline code span wrapping only the severity tag itself, closed by a backtick run of the same length as the opener, such as `` `P1` `` or ``` ``P1`` ```) immediately followed (across matching closing emphasis) by a colon (`:` / `：`) or bold closing (`**` or `__`, except identifiers where the closing emphasis ends in `__` directly followed by an alphanumeric character) are now counted as findings, and the same single check starts a new `followups` block.
+  Correct findings counted before (bracketed tags, including double-backtick spans such as ``` ``[P1]`` ```) are still counted, and prose explanations such as `P1 の件数は 0 件`, `P0〜P3 の決まり`, or `P2の本文` under a heading, type names or identifier prefixes such as `P10:`, `P256:`, `__P2__internal:`, `` `P1_TOKEN`: ``, `` `P2*`: ``, or `` `_P1`: ``, mismatched brackets, and resolved-finding lines without leading tags behave as before.
+  On the other hand, inline code spans containing anything besides the severity tag (such as `` `[P2]*`: `` or ``` `[P2]``field`: ```) and unclosed spans (such as `` `[P1] … ``) were previously counted as bracketed tags; they are false positives and are no longer counted (a downward change).
+  Consequently, in round 3 and later, a `NEEDS_FIX` review with zero `P0`/`P1` findings and newly counted unbracketed `P2`/`P3` findings is now saved to `followups` and promoted to `CLEAN` (`MERGE_WITH_FOLLOWUP`) once required checks succeed (and likewise in `rvd_previous_followups`).
+  Because `_common.sh` is part of the `chk-run.sh` fingerprint and review reuse key, re-run `chk-run.sh` once after updating and expect the first review on a previously `CLEAN` series to run in full.
 - `lanes/hooks/claude-stop-watch-guard.sh`: やりとりの記録から `lanes-watch.sh --until-wake` の起動を見分ける処理が、引用符を解釈する前に文字列を `;`・`&`・`|`・改行で分割し、前置きのコマンドも名前だけを飛ばしていたため、`;` などを含む引用パス・サブシェル `(...)` や波括弧 `{ ...; }` のグループ・コマンド先頭や途中のリダイレクト（Issue #1）、および `env -i`・`env -u VAR`・`exec -a`・`nice -n`・`nocorrect`・`zsh -o pipefail`・`zsh -fc` などの前置きコマンドやシェルのオプション付きの起動（Issue #2）を見落としていた不具合を直した。引用（単一・二重・`$'…'`・`\` エスケープ・行継続・`${…}` パラメータ展開・入れ子のコマンド置換）・コメント・リダイレクト・ヒアドキュメント（コマンド置換内を含む）を解釈してから区切りと括弧で分け、前置きコマンドとシェルの既知オプションおよび `-c`・コマンド置換・`eval`・`--until-wake`（省略形を含む）をたどるようにした。「起動なし」と言い切るのは確かに実行されない形だけにした（`grep` での調査・`echo`・`--check` や `--help` 付き・`command -v`・最後の状態で実行が無効なシェル（`zsh -fn`・`-o no_exec`。後ろの `+n` などで戻せば起動と見る）・引用した終わりの印のヒアドキュメント本文。引用していないヒアドキュメント本文の置換と、シェルが標準入力から読むヒアドキュメント・ヒアストリングの本文は拾う）。迷う書き方は止める安全側に倒す（関数を定義しただけの本体の起動・前置きやシェルの未知のオプション〔0 引数と 1 引数の両方を試す〕・終わりの印の行が見つからない `<<`〔`$((…))` の中の `<<` はヒアドキュメントと読まない〕）。
   / In `lanes/hooks/claude-stop-watch-guard.sh`, fixed false negatives where `lanes-watch.sh --until-wake` launches were missed when the path contained quoted `;`/`&`/`|`, when wrapped in `(...)` or `{ ...; }` groups or accompanied by redirections (Issue #1), or when preceded by wrapper/shell options such as `env -i`, `env -u VAR`, `exec -a`, `nice -n`, `nocorrect`, `zsh -o pipefail`, or `zsh -fc` (Issue #2). The hook now tokenizes shell quoting (single, double, `$'…'`, backslash escapes, line continuations, `${…}` parameter expansions, and nested command substitutions), comments, redirections, and here-documents (including inside command substitutions) before splitting on operators and parentheses, and parses wrapper/shell options as well as `-c`, command substitutions, `eval`, and `--until-wake` (including unambiguous abbreviations). Only forms that certainly do not run are treated as non-launches (`grep`, `echo`, calls with `--check` or `--help`, `command -v`, shells whose final option state disables execution such as `zsh -fn` / `-o no_exec`—a later `+n` re-enables it—and bodies of here-documents with a quoted delimiter); command substitutions in unquoted here-document bodies and here-document/here-string bodies read by a shell from standard input are checked. Ambiguous forms err on the safe side (launches inside a function body even if the function is only defined, unknown wrapper/shell options tried with both 0 and 1 arguments, and `<<` with no terminator line, while `<<` inside `$((…))` is not read as a here-document).
 - `lanes/lanes_watch.py`（`run_mark`・`finished_lanes`）: 合間の軽い確認で `.pid`（および `.done`）を読むとき、`os.path.islink` のあとに別の 1 回の `os.stat(..., follow_symlinks=False)` の結果だけで判定していたため、確認の途中で `.pid` や `.done` がシンボリックリンクなどへ置き換わるとリンク自身の更新時刻・ファイル番号を拾ったり、親の `logs/` がシンボリックリンクに差し替わった先を辿ったりしえた不具合（Issue #19）を直した。親フォルダを `O_DIRECTORY | O_NOFOLLOW` で開き、対象を `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` で開いた記述子の `fstat` と同じフォルダ上の `stat(..., follow_symlinks=False)`（および親フォルダ自身）が同じ通常のファイル（大きさ・更新時刻も同じ）であることを確かめ、リンク・特殊ファイル（FIFO など）・読み取り不可・差し替えの途中ではその回は数えないようにした。
@@ -142,6 +190,31 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   the test finishes, whether it passes or fails. Expected values are unchanged
   (under heavy load, a signalled launcher can still give up its 12-second stop wait and exit 3 (reaping unconfirmed); that is a supervisor design
   matter handled separately).
+- 書く先・読む先が FIFO（名前付きパイプ）だと止まっていた所を直した。dry-run の指示書（`<label>.dry-run.prompt.md`）、`prepare-screen-qa.sh` のプロンプトと meta、
+  `chk-run.sh` の `fetch.log`・`merge.log`・`check.log`・`check-state.json` は、シェルの `>` で開いていたので、名前で確かめた後（または確かめないまま）FIFO に
+  差し替えられると、読み手が現れるまで止まっていた。`.pid`・scratch の `.lane`・監督役の状態ファイルを読む所（`sed`・`open`）も、書き手が現れるまで止まっていた。
+  書く所は新しい部品 `_common.sh` の `lanes_write_file`（`LANES_REGULAR_IO`）を通し、待たずに開いた記述子で普通のファイル（リンク数 1）かを確かめてから書く
+  （FIFO・symlink・ハードリンク・フォルダ・親のフォルダの symlink なら書かずに止まる。普通のファイルは今までどおり同じファイルを置き換える）。読む所は待たずに開いて
+  確かめ、普通のファイルでなければ「読めない」として、今までの読めないときと同じ道を通る。`chk-run.sh` は、出力の名前に普通のファイルでない物かハードリンクが
+  前からあれば、何も回さずに exit 2 で止め、確認済みの記録（`passed.tsv`）が普通のファイルでないときも同じにした。`check.log` の出力の順番・終了コード・
+  確認コマンドの監督役の止め方は変えていない（Issue #6）。
+  / Fixed hangs on FIFOs (named pipes) at places that write or read. The dry-run prompt (`<label>.dry-run.prompt.md`), the prompt and meta of
+  `prepare-screen-qa.sh`, and `fetch.log`, `merge.log`, `check.log` and `check-state.json` of `chk-run.sh` were opened with the shell's `>`, so a
+  FIFO put in place after the name check (or with no check) blocked until a reader appeared. Reads of `.pid` files, the scratch `.lane` file and
+  the supervisor state file (`sed`, `open`) blocked until a writer appeared. Writes now go through a new part, `lanes_write_file` in `_common.sh`
+  (`LANES_REGULAR_IO`), which checks on a descriptor opened without waiting that the target is a regular file with one link before writing (it
+  refuses FIFOs, symlinks, hard links, directories and a symlinked parent directory; a regular file is still overwritten in place). Reads open
+  without waiting and check the type; anything other than a regular file counts as unreadable and takes the existing unreadable path.
+  `chk-run.sh` now exits with 2 before running anything when an output name already holds something other than a regular file, or a hard link,
+  and does the same when the check record (`passed.tsv`) is not a regular file. The output order of `check.log`, the exit code and the way the
+  check command's supervisor is stopped are unchanged (Issue #6).
+- テスト: `lanes/tests/test-fifo-writes.sh` を足した。書く部品と読む部品、状態ファイルを確かめた直後の差し替え、`chk-run.sh` の出力と記録、
+  `prepare-screen-qa.sh`、dry-run を持つ 6 つのランチャを、上限つきの待ち（時間切れなら子のプロセスグループごと止める）で確かめる。
+  `lanes/tests/test-gemini-review.sh` の dry-run の項目は、下の「変えたこと」に合わせ、リンクの指示書を置き換えずに exit 2 で断ることを確かめるようにした（Issue #6）。
+  / Tests: added `lanes/tests/test-fifo-writes.sh`. It checks the write and read parts, a swap right after a state file is checked, the outputs and
+  record of `chk-run.sh`, `prepare-screen-qa.sh`, and the six launchers that have a dry-run, all with bounded waits (on timeout the child's whole
+  process group is killed). The dry-run item in `lanes/tests/test-gemini-review.sh` now expects a linked prompt to be refused with exit 2 instead
+  of replaced, matching the change below (Issue #6).
 - テスト: `tests/test-selftest-guard.sh` を直接回したとき、わざと赤にした `selftest.sh` の作業フォルダ（`st.*`）が呼び出し元の `TMPDIR` に、偽テスト 3 本の引数なし `mktemp -d` のフォルダが一時領域（macOS では利用者の一時領域）に残っていたのを、どちらもこのテスト自身の一時フォルダの下に置き、通ったときは終わりに消え、赤のときはテストの一時フォルダごと残して FAIL の行に場所を出すようにし（子の `zsh` の `TMPPREFIX` も `export` して同じ一時フォルダの下に閉じ込める）、偽テスト 3 本の一時フォルダが差し替え先の下にあること・子の `zsh` に `TMPPREFIX` が届くこと・前後で呼び出し元の `TMPDIR` の数が増えないこと（と `TMPDIR` 差し替えを外した写しではその数比べで赤になる対照）の確かめを足した（Issue #58）。
   / Tests: running `tests/test-selftest-guard.sh` directly no longer leaves intentionally failed `selftest.sh` working directories (`st.*`) in the caller's `TMPDIR` or no-argument `mktemp -d` directories from the three fake tests in the system/user temporary directory; both now stay under the test's own temporary directory and are removed when the test passes (kept, with the path shown in the FAIL line, when it fails) (`TMPPREFIX` is also exported so child `zsh` processes keep their temporary files there), and the test now checks that the three fake tests' directories live under the redirected path, that child `zsh` processes receive `TMPPREFIX`, and that the caller's `TMPDIR` gains no entries (with a negative check on a copy without the `TMPDIR` redirection) (Issue #58).
 - `_common.sh` の監督役（`lanes_start_child`。AI の CLI を起動するところ）: 子に、監督役の `python3` から見えた環境変数を渡していた。Mac の `python3` は
@@ -177,6 +250,17 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   `lanes/tests/test-common-process.sh` gains a case that reaps three TERM-ignoring grandchildren and exits with 143 when each `ps` call takes 1 second,
   and a case that ends with 3 at the cap while the supervisor's `ps` keeps failing (the fake `ps` of the existing "per-process `ps` failure for a
   just-detached grandchild" case now matches the batched form (a list of process IDs); what it checks is unchanged) (Issue #57).
+- テスト: `tests/test-selftest-guard.sh` の「キットの `.git` が無い場所を指している」場面が、git の答えを `fatal: not a git repository` と決め打ちで
+  確かめていたため、この場面で別の文言を返す git（例: `fatal: gitfile does not point to a valid repository: …`）が `PATH` の先にあると、`selftest.sh` に
+  問題が無くても赤になっていた。`selftest.sh` と同じ条件で同じ git を呼び、その答えの最初の行が `git の答え: ` のあとに途中で切れずに出ていることを
+  確かめるようにした（答えが空なら赤）。あわせて、`kit_answer` を直す前の形（行を配列に入れずに切り出す）に戻した写しでは赤になることの対照を足した
+  （その git がこの場面で 2 行以上答えるときは、1 行だけの答えの場面を作れないので、対照だけ `LANES_PARTIAL` で省く）（Issue #73）。
+  / Tests: the "kit `.git` points to a missing location" case in `tests/test-selftest-guard.sh` expected the literal `fatal: not a git repository`,
+  so it failed with a Git that words this case differently (for example `fatal: gitfile does not point to a valid repository: …`) first on `PATH`,
+  even though `selftest.sh` was fine. It now calls the same Git under the same conditions as `selftest.sh` and checks that the first line of that
+  answer appears in full after `git の答え: ` (an empty answer fails). A control case now checks that a copy whose `kit_answer` is reverted to the
+  old form (slicing without putting the lines into an array) fails (if that Git answers this case with two or more lines, the one-line case cannot
+  be built, so only the control is skipped with `LANES_PARTIAL`) (Issue #73).
 
 ### 変えたこと / Changed
 - `lanes/hooks/claude-stop-watch-guard.sh`・`lanes/lanes_watch.py`: Stop フックが「このセッションが司令塔として見張りを使っている」を決めるのに、やりとりの記録のコマンドの文字をシェルの文法を真似て読むのをやめ、
@@ -197,11 +281,47 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   (with `LANES_COMMANDER=claude` such a watcher prints a one-line note on stderr; it never goes to stdout and is skipped when stderr is closed). A watcher started inside tmux may inherit another session's ID from the environment
   tmux was first started with, so start the watcher with the Bash tool's background execution. **After updating the kit, re-arm the running watcher once** (a watcher running the old code
   writes no mark, so the hook stays silent until it is re-armed).
+- dry-run（`run-claude.sh`・`run-gemini.sh`・`run-codex-review.sh`・`run-claude-review.sh`・`run-gemini-review.sh`・`run-qa.sh` の `--dry-run`）と
+  `prepare-screen-qa.sh` は、書く前に本物の起動と同じ `logs/` の検査を通すようにした。`logs/` が symlink のとき・`logs/` の中に symlink・ハードリンク・
+  FIFO などがあるときは、今までは書いていた場面でも、書かずに exit 2 で止まる（`<label>.dry-run.prompt.md` がリンクのときも、置き換えずに止まる。
+  `run-gemini-review.sh` は今までリンクを新しいファイルに置き換えていた）。`logs` の名前そのものが FIFO・普通のファイル・行き先の無い symlink のときは、
+  本物の起動と `prepare-screen-qa.sh` も、`logs` を作る `mkdir` の失敗（exit 1）ではなく、検査の理由を出して exit 2 で止まる。`prepare-screen-qa.sh` は
+  `logs` のリンクを展開せずに扱うようにし、検査の後に作業ツリーの外を指すリンクへ差し替えられても、その先へ台帳・プロンプト・meta を書かない。
+  止まったら、出た一覧の中身を確かめてから消す。`lanes/README.md` の 1 章・7 章・10 章・13 章・
+  15 章（テストの表）・16 章（落とし穴のメモ）に書いた（Issue #6）。
+  / The dry-run of `run-claude.sh`, `run-gemini.sh`, `run-codex-review.sh`, `run-claude-review.sh`, `run-gemini-review.sh` and `run-qa.sh`, and
+  `prepare-screen-qa.sh`, now pass the same `logs/` check as a real launch before writing. When `logs/` is a symlink, or `logs/` contains a
+  symlink, a hard link, a FIFO or similar, they now exit with 2 without writing, even in cases where they used to write (a linked
+  `<label>.dry-run.prompt.md` is also refused rather than replaced; `run-gemini-review.sh` used to replace it with a new file). When the name
+  `logs` itself is a FIFO, a regular file or a dangling symlink, a real launch and `prepare-screen-qa.sh` now also exit with 2 and give the
+  check's reason, instead of failing in the `mkdir` that creates `logs` (exit 1). `prepare-screen-qa.sh` no longer resolves a `logs` symlink,
+  so if `logs` is replaced with a link pointing outside the worktree after the check, it does not write the ledger, prompt or meta there.
+  If this happens, check the listed entries before removing them. Documented in `lanes/README.md` (chapters 1, 7, 10 and 13, the test table
+  in chapter 15 and the pitfall notes in chapter 16) (Issue #6).
 - 説明: `lanes/README.md` の 12 章（`detach-run.sh`）の起動例を `zsh -f` にそろえ（スクリプトより先に利用者の `.zshenv` を動かさない）、`parameters` という名前の
   環境変数があると `detach-run.sh` が exit 2 で止まること（zsh の特別な表と同じ名前。キットのランチャもこの表を読む）と、端末を起動ログにできることを書いた（Issue #27・#31）。
   / Docs: the launch example in chapter 12 of `lanes/README.md` (`detach-run.sh`) now uses `zsh -f` (so the user's `.zshenv` does not run first),
   and the chapter now notes that an environment variable named `parameters` makes `detach-run.sh` exit with 2 (it shadows zsh's special table,
   which the kit's launchers also read) and that a terminal can be used as the launch log (Issues #27, #31).
+- `_common.sh` の監督役: 止めたランチャが監督役の回収を待つ間、0.1 秒ごとに全プロセスの一覧（`ps -axo`）を取っていたのを、監督役 1 つだけを聞く形にした
+  （監督役が終わった後は `ps` も呼ばない）。番号が空いたかは OS に直接聞き、`ps` の失敗を「終わった」と読まない（確かめられないまま上限に着けば、今までどおり 3）。
+  1 つの番号だけを聞く `ps` は全プロセスの一覧の `ps` より 10 倍ほど軽く、その時間だけでは監督役（一覧を何度も取る）の遅さを測れないので、上限に着いても
+  終わらないときだけ一覧を 1 回取って重さを測り、延ばせるなら待ち続ける（平常の停止では一覧を取らない）。開始時刻の照合・TERM を 1 回だけ送ること・
+  待ちの上限の式（12 秒 + 40 × `ps` 1 回の最長。最長 132 秒）は変えていない。あわせて、監督役の停止の最後で同じ所属の確認が続けて 2 回あったのを 1 回に
+  まとめ、停止 1 回あたりの `ps` を 1〜2 回減らした。`lanes/tests/test-common-process.sh` に、外側が平常の待ちの間に全プロセスの一覧を取らないこと・
+  一覧だけが 1 回 2 秒かかっても止めたランチャが 143 で終わること・外側の `ps` が失敗し続けると上限で 3 になること・監督役の止め方でも開始時刻が
+  合わなければ TERM を送らないこと・停止の最後にメンバーが残れば回収未確認になることを足した（Issue #64）。
+  / The supervisor in `_common.sh`: while a stopped launcher waits for the supervisor to finish reaping, it no longer lists every process (`ps -axo`)
+  every 0.1 seconds; it asks about the supervisor alone (and runs no `ps` once the supervisor is gone). Whether the process ID is gone is asked of the
+  OS directly, so a failed `ps` is not read as "finished" (reaching the cap while unconfirmed still means 3). Because a single-process `ps` is about
+  ten times lighter than the full listing the supervisor keeps taking, its time alone cannot gauge how slow the supervisor is; only when the cap is
+  reached and the supervisor is still there does the outer side take one listing to measure its cost and keep waiting if the cap can be extended
+  (a normal stop takes no listing). Start-time matching, sending TERM only once, and the cap formula (12 seconds + 40 × the slowest `ps` call, at most
+  132 seconds) are unchanged. The membership check that ran twice in a row at the end of the supervisor's stop is now done once, saving one or two
+  `ps` calls per stop. `lanes/tests/test-common-process.sh` gains cases checking that the outer side takes no full listing during the normal wait,
+  that a stopped launcher still ends with 143 when only the full listing takes 2 seconds per call, that a persistently failing outer `ps` ends with 3
+  at the cap, that the supervisor stop path also sends no TERM when the start time does not match, and that a member left at the end of a stop is
+  reported as reaping unconfirmed (Issue #64).
 
 ## [0.1.16] - テストを手元の設定から切り離し、レビューの判定の数え落としと合格への化けを直す / Isolate tests from local settings and stop review verdicts from miscounting or turning into false passes
 

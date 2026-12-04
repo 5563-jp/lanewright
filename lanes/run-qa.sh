@@ -42,6 +42,7 @@ final="$logdir/$label.prompt.md"; evidence="$logdir/$label.evidence.md"
 # dry-run は .pid / .done / ログを触らず、結合結果だけ <label>.dry-run.prompt.md に書く
 if (( dry )); then
   final="$logdir/$label.dry-run.prompt.md"
+  lanes_logdir_require "$logdir"   # dry-run も、本物の起動と同じ logs/ の検査を通してから書く（_common.sh）
 else
   lanes_mark_start "$logdir" "$label" qa "$wt"
   for f in "$log" "$json" "$err" "$evidence" "$final"; do lanes_rotate_log "$f"; done
@@ -66,15 +67,16 @@ scratch_path="$(lanes_scratch_path "$wt" "$label")"
 (( dry )) || scratch_path="$LANES_SCRATCH"
 scratch_rule="$(lanes_scratch_rule "$scratch_path")"
 
-# テンプレ + 案件固有プロンプトを結合して、実際に渡した全文を残す
-python3 - "$template" "$prompt" "$final" "$wt" "$branch" "$head" "$base" "$mode" "$(lanes_now)" "$scratch_rule" "$scratch_path" <<'PY'
+# テンプレ + 案件固有プロンプトを結合して、実際に渡した全文を残す。結合した全文は標準出力に出し、書くのは lanes_write_file
+# （待たずに開いて普通のファイルか確かめてから書く。dry-run の書き先が FIFO・リンクに差し替えられても止まらない・辿らない。断れば 2 で終わり、set -e で止まる）
+python3 - "$template" "$prompt" "$wt" "$branch" "$head" "$base" "$mode" "$(lanes_now)" "$scratch_rule" "$scratch_path" <<'PY' | lanes_write_file "$final"
 import sys, pathlib
-tpl, case, out, wt, branch, head, base, mode, date = sys.argv[1:10]
+tpl, case, wt, branch, head, base, mode, date, rule, scratch = sys.argv[1:11]
 t = pathlib.Path(tpl).read_text(encoding="utf-8")
-for k, v in {"WORKTREE": wt, "BRANCH": branch, "HEAD": head, "BASE": base or "(なし)", "MODE": mode, "DATE": date, "SCRATCH": sys.argv[11]}.items():
+for k, v in {"WORKTREE": wt, "BRANCH": branch, "HEAD": head, "BASE": base or "(なし)", "MODE": mode, "DATE": date, "SCRATCH": scratch}.items():
     t = t.replace("{{" + k + "}}", v)
 c = pathlib.Path(case).read_text(encoding="utf-8")
-pathlib.Path(out).write_text(sys.argv[10] + "\n\n" + t.rstrip() + "\n\n---\n\n# 案件固有の指示（司令塔が記入）\n\n" + c.rstrip() + "\n", encoding="utf-8")
+sys.stdout.buffer.write((rule + "\n\n" + t.rstrip() + "\n\n---\n\n# 案件固有の指示（司令塔が記入）\n\n" + c.rstrip() + "\n").encode("utf-8"))
 PY
 
 # 読み取り専用の担保: --tools で内蔵ツール集合を絞り、編集系とサブエージェント起動は明示拒否。

@@ -22,7 +22,8 @@
 #     外側の別のリポを見ている）は、比べずに「変化なし」と言わず、テストを始めずに理由と直し方を出して exit 2 になること。
 #     所有者が違っても git の共通設定の safe.directory で許せば進んで本当に比べ（書き換える偽テストは赤）、読める外側のリポの下に置いたキットは
 #     外側を比べて進むこと（所有者違いは GIT_TEST_ASSUME_DIFFERENT_OWNER=1 で模擬。見ない git では LANES_PARTIAL で省く）。
-#     キットの .git が無い場所を指すファイルでも止まり、git の 1 行だけの答えを途中で切らずに出すこと
+#     キットの .git が無い場所を指すファイルでも止まり、git の 1 行だけの答えを途中で切らずに出すこと（期待値は git の文言を決め打ちせず、
+#     同じ条件で呼んだ同じ git の答え。kit_answer を行を配列に入れずに切り出す形に戻した写しでは赤になる）
 #   - .git がどこにも無いキット（git の管理外）は止めずに回すが、最後の行は「変化なし」ではなく、前後を比べていないと出すこと
 #     （上のフォルダに .git がある端末ではその場面を作れないので LANES_PARTIAL で省く）
 #   - リポ全体は読めても一部（キットの中のファイル・索引・hooks のフォルダ・packed-refs）を読めないときは、比べずに「変化なし」と言わず、テストを始めずに読めない種類と理由と
@@ -361,13 +362,38 @@ else
     || { print -r -- "$OUT" >&2; fail "共通設定の safe.directory で許した所有者違いの作業ツリーで、キットに書く偽テストを赤にしない（rc=$ST_RC）"; }
   pass "所有者が違っても git の共通設定の safe.directory で許せば進み、前後を本当に比べる（書き換える偽テストは赤）"
 fi
-# キットの .git が、無い場所を指すファイル（本体を動かした worktree など）: git の答えが 1 行だけでも、途中で切らずに全部出す
-rsync -a --exclude .git "$copy/" "$outer/vendor/kit3/"
-print -r -- "gitdir: $T/no-such-gitdir" > "$outer/vendor/kit3/.git"
-expect_unreadable "$outer/vendor/kit3/selftest.sh" "キットの .git が無い場所を指している"
-[[ "${OUT:l}" == *"git の答え: fatal: not a git repository"* ]] \
-  || { print -r -- "$OUT" >&2; fail "git の 1 行だけの答えを途中で切った（行を配列にせずに切り出すと、文字の切り出しになる）"; }
-pass "git の 1 行だけの答えも、途中で切らずに出す"
+# キットの .git が、無い場所を指すファイル（本体を動かした worktree など）: git の答えが 1 行だけでも、途中で切らずに全部出す。
+# git の文言は版で違う（「not a git repository」「gitfile does not point to a valid repository」など）ので決め打ちしない。
+# selftest.sh と同じ条件（st_home と同じ作り物の HOME・XDG_CONFIG_HOME なし。selftest.sh が外す GIT_CEILING_DIRECTORIES も外す。
+# PATH・GIT_CONFIG_NOSYSTEM=1・ロケールはそのまま引き継ぐ）で同じ git を同じ形で呼び、答えの最初の空でない行（kit_answer が最初に出す行）を期待値にする
+kit3="$outer/vendor/kit3"
+rsync -a --exclude .git "$copy/" "$kit3/"
+print -r -- "gitdir: $T/no-such-gitdir" > "$kit3/.git"
+kit3_why="$(/usr/bin/env -u XDG_CONFIG_HOME -u GIT_CEILING_DIRECTORIES HOME="$T/fh" git -C "${kit3:A}" rev-parse --show-toplevel 2>&1 >/dev/null)" || true
+kit3_lines=("${(@f)kit3_why}")
+kit3_nonempty=("${(@)kit3_lines:#}")
+kit3_want="${kit3_nonempty[1]-}"
+[[ -n "$kit3_want" ]] || fail "キットの .git が無い場所を指す場面で git の答えが空で、selftest.sh の出力と比べる期待値を作れない"
+expect_unreadable "$kit3/selftest.sh" "キットの .git が無い場所を指している"
+[[ "$OUT" == *"git の答え: $kit3_want"* ]] \
+  || { print -r -- "$OUT" >&2; fail "git の 1 行だけの答えを途中で切った（行を配列にせずに切り出すと、文字の切り出しになる。期待した行: $kit3_want）"; }
+pass "git の 1 行だけの答えも、途中で切らずに出す（期待値は同じ git の答え）"
+# 対照: kit_answer を直す前の形（行を配列に入れずに切り出す）に戻した写しでは、上の確かめが成り立たない（1 行だけの答えが文字で切れる）。
+# 直す前の形は生の行（空の行も数える）で切り出すので、この git の答えが 2 行以上だと 1 行目は切れず、この場面を作れない（そのときは省く）
+if (( ${#kit3_lines} != 1 )); then
+  partial_reasons+=("この git は .git が無い場所を指す場面で ${#kit3_lines} 行答えるので、1 行だけの答えを切る形との見分け（対照）を省略")
+else
+  cut_from='  lines=("${(@f)2}")'$'\n''  for kl in "${(@)lines[1,$3]}"; do'
+  cut_to='  for kl in "${(@)${(@f)2}[1,$3]}"; do'
+  st_src="$(< "$kit3/selftest.sh")"
+  print -r -- "${st_src/"$cut_from"/$cut_to}" > "$kit3/selftest-cut.sh"
+  [[ "$st_src" == *"$cut_from"* && "$(< "$kit3/selftest-cut.sh")" != *"$cut_from"* ]] && zsh -fn "$kit3/selftest-cut.sh" \
+    || fail "kit_answer を直す前の形に戻した写しを正しく作れていない（用意が誤り。selftest.sh の kit_answer の形が変わった）"
+  st_home "$T/fh" "$kit3/selftest-cut.sh" tests/test-zz-ran.sh
+  (( ST_RC == 2 )) && [[ "$OUT" == *"git の答え: "* && "$OUT" != *"git の答え: $kit3_want"* ]] \
+    || { print -r -- "$OUT" >&2; fail "kit_answer を直す前の形に戻した写しで、git の答えの確かめが赤にならない（rc=$ST_RC）"; }
+  pass "kit_answer を直す前の形（行を配列に入れずに切り出す）に戻した写しでは、git の答えが途中で切れて確かめが赤になる"
+fi
 rm -rf -- "$outer"
 
 # ---- 比べていないのに「変化なし」と言わない残りの場面（Issue #51） ----

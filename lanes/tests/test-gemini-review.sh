@@ -529,10 +529,13 @@ has "$T/out" '--mode plan'; has "$T/out" '--sandbox'
 pass "--dry-run は agy を起動せず、.pid / .done を作らず、結合したプロンプトだけ残す"
 print -r -- '守る中身' > "$T/victim.txt"
 ln -s "$T/victim.txt" "$L/dry2.dry-run.prompt.md"
-STUB_AGY_RESPONSE="$CLEAN" grv 0 dry2 --dry-run
+STUB_AGY_RESPONSE="$CLEAN" grv 2 dry2 --dry-run
+has "$T/out" 'logs/dry2.dry-run.prompt.md'
 [[ "$(<"$T/victim.txt")" == '守る中身' ]] || fail "dry-run が既存のリンクの先を上書きした"
-[[ -f "$L/dry2.dry-run.prompt.md" && ! -L "$L/dry2.dry-run.prompt.md" ]] || fail "dry-run がリンクを新しいファイルに置き換えていない"
-pass "--dry-run でも、既存の .dry-run.prompt.md がリンクならその先を書かず、新しいファイルに置き換える"
+[[ -L "$L/dry2.dry-run.prompt.md" ]] || fail "dry-run が既存のリンクを消した・置き換えた（本物の起動と同じく、断って残す）"
+[[ "$(calls)" == 0 ]] || fail "断った dry-run で agy を起動した"
+rm -f -- "$L/dry2.dry-run.prompt.md"
+pass "--dry-run でも、本物の起動と同じ logs/ の検査を通す（既存の .dry-run.prompt.md がリンクなら、その先を書かず、置き換えもせずに exit 2）"
 
 # ---- 8. 判定の守り（必須検証・記録の原本・再利用の条件・子の git・作者の照合）----
 newrepo guard; L="$wt/logs"

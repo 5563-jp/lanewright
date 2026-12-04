@@ -20,6 +20,11 @@ zsh <kit>/lanes/after-develop-merge.sh <feature-worktree> --apply
 
 - **実行場所の注意**: 必ず本体 checkout（リポジトリの主作業フォルダ）か `$HOME` に `cd` してから呼ぶ（`<feature-worktree>`（Git で別フォルダに展開した作業ツリー）に `cd` したまま実行すると、後片付けでカレントディレクトリごと消えて以降のコマンドが `ENOENT`（ファイル・フォルダ不在エラー）になる）。
 - **削除済み worktree の場合**: `gh pr merge --delete-branch` 等で `<feature-worktree>` が既に消えている場合は、`--main-checkout <path> --feature-head <40桁SHA>`（SHA：コミットを一意に識別する番号）を渡して起動する。
+- **squash マージ・rebase マージの場合**: squash マージ（複数のコミットを 1 つにまとめて取り込む方式）・rebase マージ（コミットを統合先の先端へ積み直して取り込む方式）では、作業枝の HEAD（ブランチ先端のコミット）が統合先の祖先にならないため、そのままでは安全側で `EXIT:5`（未マージ扱い）になる。マージ結果の 40 桁 SHA（`gh pr view <PR> --json mergeCommit --jq .mergeCommit.oid` 等で取得。rebase マージでは積み直された最後の commit）を `--merged-commit` で渡す:
+  ```zsh
+  zsh <kit>/lanes/after-develop-merge.sh <feature-worktree> --apply --merged-commit <40桁SHA>
+  ```
+  feature の中身がその commit に取り込まれたことを `cleanup-after-merge.sh` と同じ判定で確かめ、QA はその commit で回し、後片付けにも同じ値を渡す。取り込みを確かめられなければ何も消さずに `EXIT:5` で、止まった理由と片付け方を出す（照合には git 2.38 以上が要る。rebase マージで作業枝に merge commit がある・作業枝の commit が 101 個以上の枝は照合できないことがあり、差分が打ち消し合って 0 になる枝は必ず照合できない。止まったら `<kit>/lanes/README.md` 9 章の手順で手で片付ける）。後片付けだけなら `--skip-qa` を足す（`cleanup-after-merge.sh <feature-worktree> --merged-commit <40桁SHA> --apply` と同じ）。通常のマージ（統合先の祖先になる）では、実在する commit なら何を渡しても動きは変わらないので、PR の `mergeCommit`（統合先を取得すれば実在する commit）は毎回渡してよい（40 桁でない値や、実在する commit でない値（存在しない SHA・注釈付きタグなど）は、祖先でも使い方の誤りとして `EXIT:2`）。
 - **内部の動き**:
   1. 取り込み履歴（merge SHA：マージ結果を一意に識別する番号）と対応 PR を固定し、前回終了済みの QA worktree があれば先に cleanup（後片付け）へ流す。
   2. 専用 worktree（`$LANES_SCRATCH_ROOT/<repo>/<label>-checkout`）を作成し、本体 checkout の `.env*` を複製・照合して依存パッケージをロックファイルから入れ直す（`--no-deps` で省略可。準備に失敗した場合は `<feature-worktree>` を残して `EXIT:1` で止まる）。
