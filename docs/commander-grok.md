@@ -7,7 +7,7 @@ Bot が Mac のシェルに入れる（Mac 上でコマンドを実行できる�
 人が寝ていても、Bot の定期実行（ルーティン）が動く限りレーンが前へ進みます。
 
 `LANES_COMMANDER=grok` のときの意味:
-（この設定は運用の印です。キットの動きとして変わるのは、`lanes-doctor.sh` の「司令塔」の表示（監視の回し方の案内）と、`LANES_COMMANDER=claude` で `lanes-watch.sh` を `--until-wake` なしで起動したときの注意の 1 行だけで、ランチャや判定の動きは変わりません）
+（この設定は運用の印です。キットの動きとして変わるのは、`lanes-doctor.sh` の「司令塔」の表示（監視の回し方の案内）と、`LANES_COMMANDER=claude` で `lanes-watch.sh` を `--until-wake` なしで起動したときの注意の 1 行と、`--until-wake` の見張りがセッションの印を書けなかったときの注意の 1 行（どちらも標準エラー。印は [commander-claude.md](commander-claude.md) の Stop フックの節）だけで、ランチャや判定の動きは変わりません）
 - 監視の通知・`WAKE:` を受けて動くのは外の Bot。Mac のデスクトップアプリのセッションが起きている必要はない。
 - 画面 QA（ブラウザでの見た目の確認）は Bot が受け持つ（`prepare-screen-qa.sh` が観点の雛形を作る）。
 

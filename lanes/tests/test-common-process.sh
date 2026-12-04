@@ -6,7 +6,7 @@ source "$(cd "$(dirname "$0")" && pwd -P)/_git-isolate.sh"; lanes_test_conf_isol
 LANES_TEST_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 export LANES_TEST_DIR
 python3 - <<'PY'
-import fcntl, os, pathlib, signal, subprocess, sys, tempfile, time
+import fcntl, os, pathlib, select, signal, subprocess, sys, tempfile, time
 
 lanes = pathlib.Path(os.environ["LANES_TEST_DIR"])
 scratch = os.environ.get("LANES_SCRATCH") or os.environ["TMPDIR"]
@@ -121,6 +121,11 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
         children.append(unrelated)
         rc, _, _ = run(f'LANES_CHILD={unrelated.pid}; LANES_CHILD_LSTART="異なる開始時刻"; lanes_kill_child')
         check(rc == 0 and unrelated.poll() is None, "開始時刻が不一致なら TERM・KILL を送らない")
+        # 監督役（lanes_start_child で起動したもの）の止め方（stop-supervisor）でも同じ。外側は監督役 1 つだけを聞くので、その問い合わせでも
+        # 開始時刻を照合する（同じ形の別の時刻を渡す。Issue #64）
+        rc, _, _ = run(f'LANES_CHILD={unrelated.pid}; LANES_MANAGED_CHILD_PID={unrelated.pid}; '
+                       'LANES_CHILD_LSTART="Thu Jan  1 00:00:00 2026"; lanes_kill_child')
+        check(rc == 0 and unrelated.poll() is None, "監督役の止め方でも、開始時刻が不一致なら TERM を送らない")
         for label, fields in [('legacy', f'pid={unrelated.pid}\n'),
                               ('legacychild', f'pid=0\nchild_pid={unrelated.pid}\n')]:
             (repo / f'logs/{label}.pid').write_text(fields)
@@ -342,6 +347,172 @@ with tempfile.TemporaryDirectory(prefix="common-process-", dir=scratch) as tmp:
             blind.unlink(missing_ok=True)
         check(wait_for(lambda: not alive(grand_pid), REAP_WAIT), '障害が消えれば、残った監督役が孫を回収する')
         p.communicate(timeout=REAP_WAIT)
+
+        # 停止を待つ外側の見張りは、監督役 1 つだけを聞く（0.1 秒ごとに全プロセスの一覧を取らない。Issue #64）。
+        # 偽の ps は、印 outer-rec がある間の呼び出しを、時刻・呼んだプロセスの集団の番号・引数で記録する。監督役の集団（監督役は自分の集団の先頭）の
+        # 外からの呼び出し（＝外側の見張り）が、止め始めてから平常の上限（12 秒）までは、全部「-p で監督役の番号 1 つに絞った問い合わせ」で、
+        # 全部を並べる旗（-A・-e・-ax など）が無いこと（12 秒を過ぎても終わらないときに一覧で ps の重さを測り直すのは正しい動き）
+        recbin = root / 'rec-bin'; recbin.mkdir()
+        (recbin / 'ps').write_text('#!' + sys.executable + '\n'
+                                   'import os,sys,time\n'
+                                   'root=os.environ["TEST_ROOT"]\n'
+                                   'if os.path.exists(os.path.join(root,"outer-rec")):\n'
+                                   ' try: g=os.getpgid(os.getppid())\n'
+                                   ' except OSError: g=-1\n'
+                                   ' with open(os.path.join(root,"outer-rec.log"),"a") as f: f.write("\\t".join([str(time.time()),str(g),*sys.argv[1:]])+"\\n")\n'
+                                   'os.execv("/bin/ps",["ps",*sys.argv[1:]])\n')
+        (recbin / 'ps').chmod(0o755)
+        marker, supfile = root / 'outer.grand', root / 'outer.sup'
+        p = start('PATH="$TEST_ROOT/rec-bin:$PATH"; '
+                  'lanes_mark_start "$TEST_REPO/logs" outer test "$TEST_REPO"; '
+                  'lanes_start_child python3 "$TEST_ROOT/fake.py" "$TEST_ROOT/grand.py" "$TEST_ROOT/outer.grand" wait; '
+                  'print -r -- "$LANES_CHILD" > "$TEST_ROOT/outer.sup"; '
+                  'rc=0; wait "$LANES_CHILD" || rc=$?; LANES_CHILD=""; '
+                  'lanes_mark_done "$rc" "VERDICT: CLEAN"; exit "$rc"')
+        check(wait_for(lambda: written(marker) and written(supfile), REAP_WAIT), '外側の見張りを記録する場面の孫を起動')
+        sup, grand_pid = int(supfile.read_text()), int(marker.read_text())
+        (root / 'outer-rec').touch()
+        stopped_at = time.time()
+        try:
+            p.terminate()
+            rc = p.wait(timeout=STOP_WAIT)
+        finally:
+            (root / 'outer-rec').unlink(missing_ok=True)
+        check(rc == 143 and not alive(grand_pid), '外側の見張りを記録する場面でも、止めたランチャは孫を回収して 143 で終わる' +
+              ("" if rc == 143 else f"（期待 143・実際 {rc}・{done_note('outer')}）"))
+        def narrowed(args):
+            # -p で監督役の番号 1 つに絞り、全部を並べる旗（-A・-a・-e・-x を含む、値を取らない旗のまとまり）が無い呼び方
+            i = args.index('-p') if '-p' in args else -1
+            return (i >= 0 and args[i + 1:i + 2] == [str(sup)] and
+                    not any(a[:1] == '-' and a[1:].isalpha() and set(a[1:]) & set('AaEeXx') for a in args))
+        calls = [line.split('\t') for line in (root / 'outer-rec.log').read_text().splitlines()]
+        outer = [(float(c[0]) - stopped_at, c[2:]) for c in calls if c[1] != str(sup)]
+        wide = [' '.join(c) for at, c in outer if at < 12 and not narrowed(c)]
+        ok = any(narrowed(c) for _, c in outer) and not wide
+        check(ok, '停止を待つ外側の見張りは、平常の待ちの間は全プロセスの一覧を取らず、監督役 1 つだけを聞く' +
+              ("" if ok else f"（外側の呼び出し {len(outer)} 回・一覧を取った呼び方: {sorted(set(wide))[:3]}）"))
+        p.communicate(timeout=REAP_WAIT)
+
+        # 全プロセスの一覧だけが遅い（1 つの pid の問い合わせは速い）機械でも、止めたランチャは監督役の回収を確かめて終わる（Issue #64）。
+        # 監督役の停止は一覧を何度も取るので遅くなるが、外側が 1 つの pid の ps の時間だけで上限を決めると、12 秒ほどで切れて 3 になる
+        # （#57 の症状が戻る）。外側は上限に着いたときに一覧の重さを測り直して待ちを延ばす。偽の ps は、-p の無い呼び出しだけに 2 秒の遅れを入れる
+        listbin = root / 'list-slow-bin'; listbin.mkdir()
+        (listbin / 'ps').write_text('#!/bin/sh\ncase " $* " in *" -p "*) ;; *) sleep 2 ;; esac\nexec /bin/ps "$@"\n')
+        (listbin / 'ps').chmod(0o755)
+        markers = [root / f'listslow.grand{i}' for i in range(3)]
+        p = start('PATH="$TEST_ROOT/list-slow-bin:$PATH"; '
+                  'lanes_mark_start "$TEST_REPO/logs" listslow test "$TEST_REPO"; '
+                  'lanes_start_child python3 "$TEST_ROOT/many.py" "$TEST_ROOT/grand.py" "$TEST_ROOT/listslow.grand"; '
+                  'rc=0; wait "$LANES_CHILD" || rc=$?; LANES_CHILD=""; '
+                  'lanes_mark_done "$rc" "VERDICT: CLEAN"; exit "$rc"')
+        check(wait_for(lambda: all(written(m) for m in markers), REAP_WAIT), '一覧だけが遅いときの孫 3 本を起動')
+        grand_pids = [int(m.read_text()) for m in markers]
+        stopped_at = time.monotonic()
+        p.terminate()
+        rc = p.wait(timeout=STOP_WAIT)
+        took = time.monotonic() - stopped_at
+        check(rc == 143 and not any(alive(pid) for pid in grand_pids),
+              '全プロセスの一覧だけが 1 回 2 秒かかっても、止めたランチャは孫 3 本の回収を確かめて 143 で終わる' +
+              ("" if rc == 143 else f"（期待 143・実際 {rc}・{took:.1f} 秒・{done_note('listslow')}）"))
+        p.communicate(timeout=REAP_WAIT)
+
+        # 外側の見張りの ps が失敗し続ける（監督役は生きている）ときは、監督役が終わったと取り違えず、待ちの上限で 3 と理由を残して終わる（Issue #64）。
+        # ps -p は、番号が無いときも失敗のときも 0 以外で終わるので、失敗を「終わった」と読むと、生きている監督役と子を残したまま 0 で抜けてしまう。
+        # 偽の ps は、印 outer-fault（中身は監督役の番号）がある間、監督役の集団の外からの呼び出しだけを失敗させる（監督役は見回りを続けられる）
+        ofaultbin = root / 'ofault-bin'; ofaultbin.mkdir()
+        (ofaultbin / 'ps').write_text('#!' + sys.executable + '\n'
+                                      'import os,sys\n'
+                                      'f=os.path.join(os.environ["TEST_ROOT"],"outer-fault")\n'
+                                      'if os.path.exists(f):\n'
+                                      ' try: g=os.getpgid(os.getppid())\n'
+                                      ' except OSError: g=-1\n'
+                                      ' if str(g)!=open(f).read().strip(): sys.exit(1)\n'
+                                      'os.execv("/bin/ps",["ps",*sys.argv[1:]])\n')
+        (ofaultbin / 'ps').chmod(0o755)
+        (root / 'hold.py').write_text('import os,pathlib,sys\n'
+                                      'pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n' + hold_code)
+        marker, supfile = root / 'ofault.child', root / 'ofault.sup'
+        p = start('PATH="$TEST_ROOT/ofault-bin:$PATH"; '
+                  'lanes_mark_start "$TEST_REPO/logs" ofault test "$TEST_REPO"; '
+                  'lanes_start_child python3 "$TEST_ROOT/hold.py" "$TEST_ROOT/ofault.child"; '
+                  'print -r -- "$LANES_CHILD" > "$TEST_ROOT/ofault.sup"; '
+                  'rc=0; wait "$LANES_CHILD" || rc=$?; LANES_CHILD=""; '
+                  'lanes_mark_done "$rc" "VERDICT: CLEAN"; exit "$rc"')
+        check(wait_for(lambda: written(marker) and written(supfile), REAP_WAIT), '外側の ps が失敗する場面の子を起動')
+        sup, child_pid = int(supfile.read_text()), int(marker.read_text())
+        (root / 'outer-fault').write_text(str(sup))
+        try:
+            p.terminate()
+            rc = p.wait(timeout=STOP_WAIT)
+            check(rc == 3 and "子の回収未確認" in done_note('ofault'),
+                  '外側の見張りの ps が失敗し続けるときは、監督役が終わったと取り違えず、上限で 3 と理由を残す' +
+                  ("" if rc == 3 else f"（期待 3・実際 {rc}・{done_note('ofault')}）"))
+            check(alive(sup) and alive(child_pid), '外側が監督役を確かめられない間は、TERM を送らない（監督役も子も生きたまま）')
+        finally:
+            (root / 'outer-fault').unlink(missing_ok=True)
+        # 後片付け: 残った監督役を止めると、子を回収して終わる
+        if alive(sup):
+            os.kill(sup, signal.SIGTERM)
+        check(wait_for(lambda: not alive(child_pid) and not alive(sup), REAP_WAIT), '残った監督役に TERM を送ると、子を回収して終わる')
+        p.communicate(timeout=REAP_WAIT)
+
+        # 監督役の停止の最後の判定（直後のもう 1 回の確認を、毎回の確認 1 つにまとめた。Issue #64）は、メンバーが残っていれば
+        # 今までどおり「回収未確認」になる。偽の ps は、印 phantom（中身は番号）がある間、監督役（自分の集団の先頭）にだけ、その集団の
+        # 「消えないメンバー」を 1 行見せる。番号は OS が配らないもの（macOS は 99999、Linux は pid_max）にして、監督役が TERM・KILL を送っても
+        # どのプロセスにも届かないようにする。子が自分で終わると、監督役の停止は回収を確かめられず、印を消すと再試行で回収を確かめて 3 で終わる
+        phantom = 99999 if sys.platform == 'darwin' else None
+        if phantom is None and os.path.exists('/proc/sys/kernel/pid_max'):
+            phantom = int(pathlib.Path('/proc/sys/kernel/pid_max').read_text())
+        if phantom is not None:
+            try:
+                os.kill(phantom, 0)
+                phantom = None   # 使われている番号なら、この場面を飛ばす（本物のプロセスに信号を送らない）
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                phantom = None
+        if phantom is None:
+            print('skip 消えないメンバーの場面（OS が配らない番号を決められない）', flush=True)
+        else:
+            phbin = root / 'phantom-bin'; phbin.mkdir()
+            (phbin / 'ps').write_text('#!' + sys.executable + '\n'
+                                      'import os,subprocess,sys\n'
+                                      'a=sys.argv[1:]; f=os.path.join(os.environ["TEST_ROOT"],"phantom"); pp=os.getppid()\n'
+                                      'if os.path.exists(f) and os.getpgid(pp)==pp and a[:1]==["-axo"]:\n'
+                                      ' q=subprocess.Popen(["/bin/ps",*a],stdout=subprocess.PIPE,text=True); out,_=q.communicate()\n'
+                                      ' if q.returncode: sys.exit(q.returncode)\n'
+                                      ' ph=open(f).read().strip()\n'
+                                      ' rows=[l for l in out.splitlines() if l.split()[:1]!=[str(q.pid)]]\n'   # 自分が起動した本物の ps の行は見せない
+                                      ' if not any(l.split()[:1]==[ph] for l in rows): rows.append(ph+" "+str(pp)+" "+str(pp)+" Thu Jan  1 00:00:00 2026 S")\n'
+                                      ' print("\\n".join(rows)); sys.exit(0)\n'
+                                      'os.execv("/bin/ps",["ps",*a])\n')
+            (phbin / 'ps').chmod(0o755)
+            (root / 'phantom').write_text(str(phantom))
+            marker = root / 'phantom.grand'
+            p = start('PATH="$TEST_ROOT/phantom-bin:$PATH"; '
+                      'lanes_mark_start "$TEST_REPO/logs" phantom test "$TEST_REPO"; '
+                      'lanes_start_child python3 "$TEST_ROOT/fake.py" "$TEST_ROOT/grand.py" "$TEST_ROOT/phantom.grand" exit; '
+                      'rc=0; wait "$LANES_CHILD" || rc=$?; LANES_CHILD=""; '
+                      'lanes_mark_done "$rc" "VERDICT: CLEAN"; exit "$rc"')
+            try:
+                check(wait_for(lambda: written(marker), REAP_WAIT), '消えないメンバーの場面の孫を起動')
+                grand_pid = int(marker.read_text())
+                # 監督役の「回収未確認」の知らせ（ランチャの標準エラーへ出る）を待つ
+                err, end = b'', time.monotonic() + REAP_WAIT
+                while '子の回収未確認'.encode() not in err and time.monotonic() < end:
+                    if select.select([p.stderr], [], [], 0.5)[0]:
+                        chunk = os.read(p.stderr.fileno(), 4096)
+                        if not chunk:
+                            break
+                        err += chunk
+                check('子の回収未確認'.encode() in err, '停止の最後にメンバーが残れば、監督役は回収未確認として再確認を続ける')
+            finally:
+                (root / 'phantom').unlink(missing_ok=True)
+            rc = p.wait(timeout=REAP_WAIT)
+            check(rc == 3 and "EXIT:3" in (repo / "logs/phantom.done").read_text() and not alive(grand_pid),
+                  '回収を確かめられなかった停止は、後で回収を確かめても 3 で終わる' +
+                  ("" if rc == 3 else f"（期待 3・実際 {rc}・{done_note('phantom')}）"))
+            p.communicate(timeout=REAP_WAIT)
 
         # 子（AI の CLI・確認コマンド）は、ランチャのシェルと同じ環境変数で動く（Issue #9）。
         # 監督役の python3 が、本物の前に環境変数を書き換える入口（pyenv の shims・Xcode の /usr/bin/python3 など）を通っても、
