@@ -440,9 +440,13 @@ _sweep_finished_qa() {
       if [[ "$lb" =~ '^(.+)\.prev-[0-9]{8}-[0-9]{6}(-[0-9]+)?$' && ( -e "$qpath/logs/${match[1]}.done" || -e "$qpath/logs/${match[1]}.pid" ) ]]; then
         lb="${match[1]}"
       fi
+      [[ "$lb" =~ '^[A-Za-z0-9][A-Za-z0-9._-]*$' ]] || lb="?"
       labels+=("$lb")
     done
     for lb in "${(@o)labels}"; do
+      if [[ "$lb" == "?" ]]; then
+        summaries+=("?"); alerts+=("?"); continue
+      fi
       done_body="$(lanes_state_read "$qpath/logs/$lb.done")" || done_body=""
       ex=""; vd=""
       for dline in "${(@f)done_body}"; do

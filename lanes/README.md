@@ -412,7 +412,7 @@ zsh lanes/after-develop-merge.sh <feature-worktree> --apply [--qa-prompt <path>]
 ```
 既定は dry-run（計画の表示だけ）。`--apply` で次を順に行います。
 1. `origin/$LANES_BASE_BRANCH` を取得した直後に、feature が最初に取り込まれた merge SHA と対応 PR を固定する
-2. 同じリポの終わった QA worktree（`$LANES_SCRATCH_ROOT/<repo>/*-checkout` で、全 `.pid` に新しい `.done` があり、ランチャも子も生きていない）を `cleanup-after-merge.sh --apply` で片付ける（止まったものは警告して残す）
+2. 同じリポの終わった QA worktree（`$LANES_SCRATCH_ROOT/<repo>/*-checkout` で、全 `.pid` に新しい `.done` があり、ランチャも子も生きていない）を `cleanup-after-merge.sh --apply` で片付ける（止まったものは警告して残す）。片付ける QA の判定（label ごとの `EXIT` と `VERDICT`）を片付けの行に出す。`要対応:` の行が出たら、その QA の結果が未対応なら、退避先のログを見て `NEEDS_FIX` のときの流れ（直し→レビュー→再 QA）へ進める
 3. 固定した履歴で QA 専用の worktree（`$LANES_SCRATCH_ROOT/<repo>/<label>-checkout`）を作る。本体の未保存変更や先の履歴を混ぜないため
 4. 依存を QA worktree の中で入れ直す（本体の `node_modules` は共有しない）。`package-lock.json` → `npm ci` / `pnpm-lock.yaml` → `pnpm install --frozen-lockfile` / `yarn.lock` → `yarn install --frozen-lockfile`。対象はルートと `apps/*`・`packages/*`。ログは `logs/qa-deps-*.log`。`--no-deps` で省略
 5. 本体 checkout の未追跡の `.env*` を同じ相対パスへ複製し、`cmp` で同一を確かめる（中身は表示せず件数だけ）。ソースマップ送信用の鍵ファイルなど、ビルド時だけの鍵は複製しない
