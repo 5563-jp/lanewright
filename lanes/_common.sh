@@ -32,13 +32,16 @@ lanes_restore_caller_auth_env() {
 # 外す前の環境に戻してコマンドを実行する（同じく子シェルの中で使う）
 lanes_with_caller_auth_env() { lanes_restore_caller_auth_env; "$@"; }
 
-lanes_die() { print -u2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2; }
+# 値（パスや渡された引数）に含まれる \ を特殊文字として読まないよう、print -r で出す
+lanes_die() { print -ru2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2; }
 
 # ---- 生成物（確認コマンドの型の生成・ビルド・テストが作る出力）の定義 ----
 # chk-run.sh（成功の記録の指紋）と cleanup-after-merge.sh（マージ後の後片付け）が同じ定義を使う。直すのはここ 1 か所だけ。
 # 対象は git が無視しているもの（追跡しているもの・無視されていない未追跡のものは、ここに当たっても入力のまま）のうち:
 #   LANES_GENERATED_DIRS     … 作業ツリー直下から見たこのフォルダの中（どの深さのファイルも）。/ を含むものは作業ツリー直下からのパス
-#                              （node_modules/.vite なら作業ツリー直下の node_modules の中のそのフォルダだけ。apps/web/node_modules/.vite は外）
+#                              （node_modules/.vite なら作業ツリー直下の node_modules の中のそのフォルダだけ。既定では apps/web/node_modules/.vite は外）。
+#                              モノレポでパッケージ配下の出力も生成物にするなら、キットの設定ファイル（LANES_CONF）に
+#                              LANES_GENERATED_EXTRA_DIRS="packages/*/dist apps/*/node_modules/.vite" のように * を 1 段ずつ使う相対パスを並べる（** は不可）
 #   LANES_GENERATED_SUFFIXES … この語尾のファイル（どの深さでも）
 #   LANES_GENERATED_FILES    … 作業ツリー直下のこの名前のファイルそのもの（語尾の一致ではない。sub/next-env.d.ts は外）
 # node_modules の中は、道具が自分のキャッシュを書くフォルダだけを並べる（パッケージの中身・package.json・.package-lock.json は入力のまま。
@@ -46,18 +49,170 @@ lanes_die() { print -u2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2;
 # キャッシュ）・.vite（Vite の依存の事前変換）・.cache（いろいろな道具のキャッシュの置き場）。
 # .cloudflare（Cloudflare Workers 向けのビルドの出力と型の生成）・.vinext（Next.js 互換の Vite の枠組みのキャッシュ）・next-env.d.ts
 # （Next.js 互換の枠組みが型の生成のたびに書き直す）は、Cloudflare Workers + vinext の構成の確認コマンドが毎回書くもの。
-# 名前に空白を入れない（chk-run.sh へスペース区切りで渡す）。設定キーではない（同じ名前の環境変数が持ち込まれても使わず、子にも渡さない）
-unset LANES_GENERATED_DIRS LANES_GENERATED_SUFFIXES LANES_GENERATED_FILES
+# 名前に空白を入れない（chk-run.sh へスペース区切りで渡す）。環境変数からは読まず、子にも渡さない（LANES_CONF に書いた値だけを使う）。
+# LANES_GENERATED_EXTRA_DIRS は、ここ（読み込みの時点）では値を取り出すだけにする。確かめて足すのは lanes_generated_load
+# （lanes_generated_def が呼ぶ）。読み込みの時点では止めない。誤りで止まるのは、生成物の定義を使う所（chk-run.sh・cleanup-after-merge.sh）と、
+# 設定を点検する lanes-doctor.sh（ランチャの起動前点検を含む）。lanes-status.sh などほかの入口は、この設定の誤りでは止まらない
+# （読み込みの時点で止めると、ランチャの「設定の誤りは .done に残す」仕組みを素通りさせてしまう）
+unset _lanes_gen_extra _lanes_gen_err
+typeset -g +x _lanes_gen_extra="" _lanes_gen_err=""
+typeset _lanes_gen_rc=0
+if [[ "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" == *export* ]]; then
+  # 呼び出し元の環境から持ち込まれた値は使わない。設定ファイルを、その値を外した子シェルで読み直す（${…:-既定} の書き方でも効かせない）
+  _lanes_gen_extra="$(
+    unset LANES_GENERATED_EXTRA_DIRS
+    if [[ -f "${LANES_CONF:-}" ]]; then source "$LANES_CONF" >/dev/null 2>&1 || exit 2; fi
+    [[ -z "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" || "${(t)LANES_GENERATED_EXTRA_DIRS}" == scalar* ]] || exit 3
+    print -r -- "${LANES_GENERATED_EXTRA_DIRS:-}"
+  )" || _lanes_gen_rc=$?
+  if (( _lanes_gen_rc == 3 )); then
+    _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS はスペース区切りの文字列で書く（配列は不可）"
+  elif (( _lanes_gen_rc != 0 )); then
+    # lanes.env が 1 回読めた設定ファイルを、ここで 2 回目に読んで失敗した（readonly の行など、2 回読むと失敗する書き方）。
+    # 環境変数を外せば読み直さないので直る
+    _lanes_gen_err="設定ファイルを読み直せない: $LANES_CONF（環境変数 LANES_GENERATED_EXTRA_DIRS の値を使わないよう、外して読み直したときに失敗した。readonly の行などは 2 回目の読み込みで失敗する。環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る）"
+  fi
+elif [[ -n "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" ]]; then
+  if [[ "${(t)LANES_GENERATED_EXTRA_DIRS}" != scalar* ]]; then
+    _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS はスペース区切りの文字列で書く（配列は不可）"
+  else
+    _lanes_gen_extra="$LANES_GENERATED_EXTRA_DIRS"
+  fi
+fi
+unset LANES_GENERATED_DIRS LANES_GENERATED_SUFFIXES LANES_GENERATED_FILES LANES_GENERATED_EXTRA_DIRS LANES_GENERATED_EXTRA _lanes_gen_rc
 typeset -ga LANES_GENERATED_DIRS=(dist build out .next .turbo coverage test-results playwright-report .cloudflare .vinext
   node_modules/.vitest-cache node_modules/.mf node_modules/.vite node_modules/.cache)
 typeset -ga LANES_GENERATED_SUFFIXES=(.tsbuildinfo)
 typeset -ga LANES_GENERATED_FILES=(next-env.d.ts)
+# 設定ファイルから読んで確かめた追加の定義（末尾の / を外した形・書いた順）。lanes-doctor.sh の表示用で、判定には使わない
+typeset -ga LANES_GENERATED_EXTRA=()
+# 設定ファイルの LANES_GENERATED_EXTRA_DIRS を確かめて LANES_GENERATED_DIRS に足す（足すのは 1 回だけ。2 回目からは何もしない）。
+# 受け付けるのは作業ツリー直下からの相対パスで、* は 1 段の名前全体だけ（packages/*/dist・apps/*/node_modules/.vite）。
+# ** ・部分一致（pkg-* ? [..] \）・絶対パス・空の段・. ・.. ・* だけの指定・先頭が .git か logs・制御文字は誤り。
+# 誤りなら何も足さずに ERROR を出して 2 を返す（呼び出し側が止まる）。読めた定義は LANES_GENERATED_EXTRA にも入れる
+lanes_generated_load() {
+  setopt localoptions noglob
+  local item p seg has_lit
+  local -a items segs add
+  if [[ -z "$_lanes_gen_err" && -n "$_lanes_gen_extra" ]]; then
+    if [[ "$_lanes_gen_extra" == *[$'\000'-$'\010'$'\013'$'\014'$'\016'-$'\037'$'\177']* ]]; then
+      _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS に制御文字がある"
+    fi
+    items=("${(@ps: :)${_lanes_gen_extra//[$'\t\r\n']/ }}")
+    items=("${(@)items:#}")
+    for item in "${items[@]}"; do
+      [[ -z "$_lanes_gen_err" ]] || break
+      if [[ "$item" == /* || "$item" == *//* ]]; then
+        _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS の値が不正: '$item'（作業ツリー直下からの相対パスで書く）"; break
+      fi
+      p="${item%/}"
+      segs=("${(@s:/:)p}")
+      if [[ "${segs[1]}" == ".git" || "${segs[1]}" == "logs" ]]; then
+        _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS に .git と logs は指定できない: '$item'"; break
+      fi
+      has_lit=0
+      for seg in "${segs[@]}"; do
+        if [[ -z "$seg" || "$seg" == "." || "$seg" == ".." ]]; then
+          _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS の値が不正: '$item'（. や .. は使えない）"; break 2
+        fi
+        if [[ "$seg" != "*" ]]; then
+          if [[ "$seg" == *[\*\?\[\]\\]* ]]; then
+            _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS の値が不正: '$item'（* は 1 段の名前だけに使い、** や部分一致は使えない）"; break 2
+          fi
+          has_lit=1
+        fi
+      done
+      if (( ! has_lit )); then
+        _lanes_gen_err="LANES_GENERATED_EXTRA_DIRS の値が不正: '$item'（* だけの指定はできない）"; break
+      fi
+      add+=("$p")
+    done
+    if [[ -z "$_lanes_gen_err" ]]; then
+      for p in "${add[@]}"; do (( ${LANES_GENERATED_DIRS[(Ie)$p]} )) || LANES_GENERATED_DIRS+=("$p"); done
+      LANES_GENERATED_EXTRA=("${add[@]}")
+      _lanes_gen_extra=""
+    fi
+  fi
+  # 誤った値（a\b/dist など）の \ を特殊文字として読まないよう、print -r で出す
+  [[ -z "$_lanes_gen_err" ]] || { print -ru2 -- "ERROR: $_lanes_gen_err"; return 2; }
+  return 0
+}
 # 定義を chk-run.sh（bash と Python）へ渡す形で出す。1 行目 = LANES_GENERATED_DIRS、2 行目 = LANES_GENERATED_SUFFIXES、
-# 3 行目 = LANES_GENERATED_FILES（どれもスペース区切り）。渡し方もここ 1 か所（chk-run.sh とテストはこれを呼ぶ）
+# 3 行目 = LANES_GENERATED_FILES（どれもスペース区切り）。渡し方もここ 1 か所（chk-run.sh とテストはこれを呼ぶ）。
+# 設定ファイルの LANES_GENERATED_EXTRA_DIRS に誤りがあれば、何も出さずに 2 を返す
 lanes_generated_def() {
+  lanes_generated_load || return 2
   print -r -- "${LANES_GENERATED_DIRS[*]}"
   print -r -- "${LANES_GENERATED_SUFFIXES[*]}"
   print -r -- "${LANES_GENERATED_FILES[*]}"
+}
+
+# ---- マージ済みの判定（cleanup-after-merge.sh と after-develop-merge.sh が同じものを使う。直すのはここ 1 か所だけ）----
+# --merged-commit の値（マージ結果の commit。40 桁の 16 進）を確かめ、小文字に揃えて REPLY に入れる。違えば exit 2
+lanes_merged_commit_arg() {
+  [[ "${1:-}" =~ '^[0-9a-fA-F]{40}$' ]] || lanes_die "--merged-commit は 40 桁の 16 進の commit SHA で指定する: ${1:-}"
+  typeset -g REPLY="${1:l}"
+}
+# <リポ> <SHA>: その SHA がリポに実在する commit であること。注釈付き tag・tree・blob・不在は使い方の誤り（exit 2）。統合先を fetch した後に呼ぶ
+lanes_require_merged_commit() {
+  [[ "$(git -C "$1" cat-file -t "$2" 2>/dev/null || true)" == commit ]] || lanes_die "--merged-commit が実在する commit ではない: $2"
+}
+# <リポ> <統合先（commit か ref）> <対象 commit> [<マージ結果の commit M>]: 対象の中身が統合先に取り込まれているか（0 = 済み / 1 = 未マージ）。
+#   1. 対象が統合先の祖先なら済み（通常のマージ・fast-forward。M の有無に関わらない。M を渡さなければ、この判定だけ）
+#   2. M が統合先の祖先でなければ未マージ
+#   3. 1 段の取り込み（squash・1 commit の rebase）: P = M^1 の木が M の木と違い、git merge-tree で P に対象を取り込んだ木が M の木と一致
+#   4. 複数 commit の rebase: 作業枝の k 個（2〜100。マージ commit なし）が P = M~k の上に 1 つずつ積み直された形で、
+#      各段 i について P に作業枝の i 番目を取り込んだ木が、積み直した i 番目の木と一致（末尾から比べ、違えばすぐ抜ける）
+# 3・4 で済みにするときは「P は M の祖先・M は統合先の祖先・merge-tree(P, 対象) == M の木」が必ず成り立つ。競合なしでこの木になるのは、
+# 対象が足した変更が全部 M に入っているときだけ（統合先の先頭・後の commit・空 commit・別の PR・積み直し途中の commit を渡しても、
+# 中身が入っていなければ未マージ）。手で競合を別の内容に解いた squash・PR の上で足した別の commit など、木が一致しないものも未マージ（安全側）
+lanes_merged_into() {
+  local repo="$1" into="$2" target="$3" mc="${4:-}" m_tree p p_tree t mb k i
+  local -a f_commits m_commits
+  git -C "$repo" merge-base --is-ancestor "$target" "$into" 2>/dev/null && return 0
+  [[ -n "$mc" ]] || return 1
+  git -C "$repo" merge-base --is-ancestor "$mc" "$into" 2>/dev/null || return 1
+  m_tree="$(git -C "$repo" rev-parse --verify -q "${mc}^{tree}" 2>/dev/null)" || return 1
+  # 1 段の取り込み（対象が P・M の祖先なら 1 で済みになっているので、ここでは対象の変更が P に無い形だけが残る）
+  if p="$(git -C "$repo" rev-parse --verify -q "${mc}^1^{commit}" 2>/dev/null)" \
+    && p_tree="$(git -C "$repo" rev-parse --verify -q "${p}^{tree}" 2>/dev/null)" && [[ "$p_tree" != "$m_tree" ]] \
+    && t="$(git -C "$repo" merge-tree --write-tree --no-messages "$p" "$target" 2>/dev/null)" && [[ "$t" == "$m_tree" ]]; then
+    return 0
+  fi
+  # 複数 commit の rebase: 作業枝 mb..対象 の k 個が、1 つずつ P..M に積み直された形
+  mb="$(git -C "$repo" merge-base "$mc" "$target" 2>/dev/null)" || return 1
+  [[ -z "$(git -C "$repo" rev-list --merges "$mb..$target" 2>/dev/null)" ]] || return 1
+  f_commits=("${(@f)$(git -C "$repo" rev-list --reverse "$mb..$target" 2>/dev/null)}"); f_commits=("${(@)f_commits:#}")
+  k=${#f_commits}
+  (( k >= 2 && k <= 100 )) || return 1
+  p="$(git -C "$repo" rev-parse --verify -q "${mc}~${k}^{commit}" 2>/dev/null)" || return 1
+  git -C "$repo" merge-base --is-ancestor "$mb" "$p" 2>/dev/null || return 1
+  [[ -z "$(git -C "$repo" rev-list --merges "$p..$mc" 2>/dev/null)" ]] || return 1
+  p_tree="$(git -C "$repo" rev-parse --verify -q "${p}^{tree}" 2>/dev/null)" || return 1
+  [[ "$p_tree" != "$m_tree" ]] || return 1
+  m_commits=("${(@f)$(git -C "$repo" rev-list --reverse "$p..$mc" 2>/dev/null)}"); m_commits=("${(@)m_commits:#}")
+  (( ${#m_commits} == k )) || return 1
+  for (( i = k; i >= 1; i-- )); do
+    t="$(git -C "$repo" merge-tree --write-tree --no-messages "$p" "${f_commits[$i]}" 2>/dev/null)" || return 1
+    [[ "$t" == "$(git -C "$repo" rev-parse --verify -q "${m_commits[$i]}^{tree}" 2>/dev/null)" ]] || return 1
+  done
+  return 0
+}
+# <リポ> <M> <行頭>: --merged-commit を渡したのに lanes_merged_into で取り込みを確かめられなかったとき（exit 5 で止まるとき）の、
+# 止まった理由と片付け方を標準出力に出す（cleanup-after-merge.sh と after-develop-merge.sh が同じ文言を出す。判定は変えない）。
+# M は lanes_require_merged_commit で実在を確かめた後に渡す。git 2.38 より前は git merge-tree --write-tree が無く照合できないので、
+# M どうしの取り込みが通るかで先に見分け、別の文言にする。通るときに照合できない形（作業枝に merge commit がある rebase マージ・
+# 作業枝の commit が 101 個以上・差分が打ち消し合って 0 になる枝）は、間違った M を渡したときと見分けが付かないので、形を並べて案内する
+lanes_merged_evidence_hint() {
+  local repo="$1" mc="$2" pre="${3:-}"
+  if ! git -C "$repo" merge-tree --write-tree --no-messages "$mc" "$mc" >/dev/null 2>&1; then
+    print -r -- "${pre}この git では git merge-tree --write-tree が動かないので、--merged-commit ${mc[1,12]} での取り込みを確かめられない（squash・rebase マージの照合には git 2.38 以上が要る。git --version で確かめる）"
+    print -r -- "${pre}git を 2.38 以上に上げてから、もう一度実行する"
+    return 0
+  fi
+  print -r -- "${pre}--merged-commit ${mc[1,12]} で取り込みを確認できない（統合先に無いか、取り込んだ木が一致しない）"
+  print -r -- "${pre}マージ結果の commit（rebase マージなら積み直された最後の commit）を渡したか確かめる。次の形はこの照合では確かめられないので、"
+  print -r -- "${pre}作業枝の中身が統合先に入っていることを確かめてから手で片付ける（lanes/README.md 9 章）: rebase マージで作業枝に merge commit がある・作業枝の commit が 101 個以上・差分が打ち消し合って 0 になる枝"
 }
 
 # ---- Claude のレビュー・QA の読み取り専用の担保（外から上書きできない部分）----

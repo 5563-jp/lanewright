@@ -28,7 +28,7 @@ while (( $# )); do
   case "$1" in
     --quiet) quiet=1; shift ;;
     -h|--help) print -r -- "$usage"; exit 0 ;;
-    -*) print -u2 -- "ERROR: 不明なオプション: $1 / $usage"; exit 2 ;;
+    -*) print -ru2 -- "ERROR: 不明なオプション: $1 / $usage"; exit 2 ;;
     *)
       [[ -z "$worktree" ]] || { print -u2 -- "ERROR: 作業ツリーは 1 つだけ渡す / $usage"; exit 2; }
       worktree="$1"; shift ;;
@@ -76,6 +76,23 @@ typeset +x LANES_DEFER_CONFIG_ERROR=1
 source "$LANES_DIR/lanes.env"
 [[ -z "${LANES_CONFIG_ERROR:-}" ]] || ng "設定の誤り: $LANES_CONFIG_ERROR（誤った値は既定に戻して残りを点検した。直してから再実行する）"
 if [[ -f "$LANES_CONF" ]]; then ok "設定ファイル: $LANES_CONF"; else note "設定ファイルが無い（既定値で動く）: $LANES_CONF"; fi
+# 生成物の追加（LANES_GENERATED_EXTRA_DIRS）の書き方。chk-run.sh と同じく、子の zsh で _common.sh を読んで lanes_generated_load を呼ぶ
+# （確かめは _common.sh の 1 か所。ほかの設定の誤りは上で並べたので、子では保留して読む）。設定が無ければ何も出さない。
+# _common.sh を読めない（python3 が無いなど）ときも出さない（その原因の NG が並ぶ）
+if (( have_python )); then
+  gen_rc=0
+  gen_out="$(LANES_DIR="$LANES_DIR" zsh -fc '
+    typeset +x LANES_DEFER_CONFIG_ERROR=1
+    source "$LANES_DIR/_common.sh" >/dev/null 2>&1 || exit 3
+    lanes_generated_load 2>&1 || exit 2
+    print -r -- "${LANES_GENERATED_EXTRA[*]}"
+  ')" || gen_rc=$?
+  if (( gen_rc == 2 )); then
+    ng "生成物の追加（LANES_GENERATED_EXTRA_DIRS）の誤り: ${gen_out#ERROR: }（chk-run.sh と cleanup-after-merge.sh が exit 2 で止まる）"
+  elif (( gen_rc == 0 )) && [[ -n "$gen_out" ]]; then
+    ok "生成物の追加（LANES_GENERATED_EXTRA_DIRS）: $gen_out"
+  fi
+fi
 # 司令塔（LANES_COMMANDER）は運用の印。ランチャや判定の動きは変えず、監視の回し方の案内だけを変える
 case "$LANES_COMMANDER" in
   grok) ok "司令塔: grok（外の Bot。5 分ごとのルーティンで lanes-monitor.sh を回すか、lanes-watch.sh を detach-run.sh で 1 本だけ常駐させる。docs/commander-grok.md）" ;;
