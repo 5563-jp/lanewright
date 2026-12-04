@@ -546,17 +546,47 @@ followup_case '対照-行内コード途中の二重区切りは保存なし' 1 
   "- \`[P2]\`\`field\`: 説明${nl}VERDICT: NEEDS_FIX"
 followup_case '行内コード二重区切りのP2保存とP1で終了' 0 "- \`\`[P2]\`\` 指摘A" \
   "- \`\`[P2]\`\` 指摘A${nl}- \`\`P1\`\`: Handle errors${nl}VERDICT: NEEDS_FIX"
-# __ の識別子として外すのは、閉じ強調が __ で終わり直後に英数字が続くときだけ（__ と英数字の間に * があれば数える）
+# __ の識別子として外すのは、閉じ強調が _ だけでできていて（__・___）直後に英数字が続くときだけ（閉じ強調に * が入る形は数える。Issue #71）
 severity_case '太字アンダ+斜体閉じP1'        NEEDS_FIX '0 1 0 0' "- *__P1__*Handle errors${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '太字アンダ閉じ直後斜体P1'     NEEDS_FIX '0 1 0 0' "- __P1__*Handle errors*${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue71-太字アンダ閉じ+斜体アンダ見出しP1' NEEDS_FIX '0 1 0 0' "- __P1__*__Handle errors__*${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue71-斜体太字アンダ閉じ+アンダ見出しP1' NEEDS_FIX '0 1 0 0' "- *__P1__*__Handle errors__${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue71-アンダ内斜体閉じ直結P1' NEEDS_FIX '0 1 0 0' "- __*P1*__Handle errors${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case 'P2の後の太字アンダ+斜体閉じP1' NEEDS_FIX '0 1 1 0' "- [P2] 先の指摘${nl}- *__P1__*Handle errors${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case 'P2の後の太字アンダ閉じ直後斜体P1' NEEDS_FIX '0 1 1 0' "- [P2] 先の指摘${nl}- __P1__*Handle errors*${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue71-P2の後の太字アンダ+斜体アンダ見出しP1' NEEDS_FIX '0 1 1 0' "- [P2] 先の指摘${nl}- __P1__*__Handle errors__*${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue71-P2の後の斜体太字アンダ+アンダ見出しP1' NEEDS_FIX '0 1 1 0' "- [P2] 先の指摘${nl}- *__P1__*__Handle errors__${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '太字斜体アンダの境界P1'       NEEDS_FIX '0 2 0 0' "- ___P1___ 太字斜体${nl}- __P1__${nl}次行に本文${nl}${skip_line}${nl}VERDICT: CLEAN"
-severity_case '対照-太字アンダ識別子の続き' CLEAN   '0 0 0 0' "- ___P1___internal${nl}- __*P1*__internal${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-太字アンダ識別子の続き' CLEAN   '0 0 0 0' "- ___P1___internal${nl}- *__P1__internal*${nl}- __P2__internal *bold*${nl}${skip_line}${nl}VERDICT: CLEAN"
 followup_case 'P2直後の太字アンダ+斜体閉じP1を混ぜない' 0 "- [P2] 先の指摘" \
   "- [P2] 先の指摘${nl}- *__P1__*Handle errors${nl}VERDICT: NEEDS_FIX"
 followup_case 'P2直後の太字アンダ閉じ直後斜体P1を混ぜない' 0 "- [P2] 先の指摘" \
   "- [P2] 先の指摘${nl}- __P1__*Handle errors*${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue71-P2直後の太字アンダ+斜体アンダ見出しP1を混ぜない' 0 "- [P2] 先の指摘" \
+  "- [P2] 先の指摘${nl}- __P1__*__Handle errors__*${nl}  P1の補足${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue71-P2直後の斜体太字アンダ+アンダ見出しP1を混ぜない' 0 "- [P2] 先の指摘" \
+  "- [P2] 先の指摘${nl}- *__P1__*__Handle errors__${nl}  P1の補足${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue71-太字アンダ+斜体アンダ見出しP2の保存' 0 "- __P2__*__Sort order__*${nl}2行目の補足" \
+  "- __P2__*__Sort order__*${nl}  2行目の補足${nl}- __P1__*__Handle errors__*${nl}VERDICT: NEEDS_FIX"
+# Issue #72: 角括弧内の番号付き重大度（[P3-1]・［P1-2］・【P2-1】 など、- の後に半角数字）を数え、followups の塊も始める
+severity_case 'issue72-半角番号P3太字'       CLEAN     '0 0 0 1' "- [P3-1] **軽微な指摘**${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue72-半角番号P3連番4件'    CLEAN     '0 0 0 4' "- [P3-1] 指摘1${nl}- [P3-2] 指摘2${nl}- [P3-3] 指摘3${nl}- [P3-4] 指摘4${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue72-半角番号P1コロン'     NEEDS_FIX '0 1 0 0' "- [P1-2]: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue72-全角角括弧番号P1'     NEEDS_FIX '0 1 0 0' "- ［P1-2］ 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue72-隅付き括弧番号P2'     NEEDS_FIX '0 0 1 0' "- 【P2-1】 再試行の上限なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue72-2桁番号P2'            NEEDS_FIX '0 0 1 0' "- [P2-10]（ブロックする）再試行の上限なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue72-太字と番号リストP0'   NEEDS_FIX '1 0 0 0' "1. **[P0-01]** 権限検査の欠落${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue72-見出し番号P1'         NEEDS_FIX '0 1 0 0' "### [P1-3] 見出しの番号付き指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case 'issue72-行内コード番号P2P1'   NEEDS_FIX '0 1 1 0' "- \`[P2-1]\`: 行内コードの指摘${nl}- \`\`［P1-2］\`\` 二重区切りの指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-issue72-対象外の番号形'  CLEAN     '0 0 0 0' "- [P10] 2桁重大度${nl}- [P256] 鍵長${nl}- [P4-1] 範囲外重大度${nl}- [P1-x] 英字枝番${nl}- [P1-] 数字欠落${nl}- [P1-1a] 数字と英字${nl}- [P1-1-2] 二段番号${nl}- [P1_TOKEN] トークン名${nl}- [P1_1] アンダースコア区切り${nl}- [P1.1] ドット区切り${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-issue72-全角混在角括弧外' CLEAN    '0 0 0 0' "- ［P1-２］ 全角数字${nl}- ［P1ー2］ 長音${nl}- ［P1−2］ 全角マイナス${nl}- ［P1-2】 左右非対応${nl}- [P1-2］ 半角全角混在${nl}- 【P2-1] 隅付き半角混在${nl}- P1-2: 角括弧なし番号${nl}- **P2-1**: 太字角括弧なし番号${nl}- \`[P2-1]*\`: 型名${nl}- \`[P1-2] 閉じ無し${nl}- 前回 [P2-1] 並び順: 解消済み${nl}${skip_line}${nl}VERDICT: CLEAN"
+followup_case 'issue72-番号付きP3単体の保存' 0 "- [P3-1] **軽微な指摘**${nl}2行目の補足" \
+  "- [P3-1] **軽微な指摘**${nl}  2行目の補足${nl}VERDICT: CLEAN"
+followup_case 'issue72-番号付きP2P3の保存と番号付きP1での終端' 0 \
+  "- 【P2-1】 再試行の上限なし${nl}補足A${nl}${nl}### ［P3-2］ 表記揺れ${nl}補足B" \
+  "- 【P2-1】 再試行の上限なし${nl}  補足A${nl}### ［P3-2］ 表記揺れ${nl}  補足B${nl}- [P1-2]: 重大な指摘${nl}  P1の補足${nl}## まとめ${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
+followup_case '対照-issue72-対象外の番号形は保存なし' 1 '' \
+  "- [P20] 2桁重大度${nl}- [P2-x] 英字枝番${nl}- [P2_TOKEN] トークン名${nl}- P2-1: 角括弧なし番号${nl}VERDICT: NEEDS_FIX"
 # 長い区切り線（* 5000 個など）で行の長さに比例する時間で終わること（旧式の総当たりでは 20 秒以上かかり超過する一方、線形時間なら数ミリ秒で終わる）
 "$LANES_PY" -I -c 'import pathlib, sys
 lines = ["*" * 5000, "_" * 5000] + ["*" * 50000] * 10 + ["- __P2" + "_" * 30000 + "a"] * 5 + ["VERDICT: CLEAN"]

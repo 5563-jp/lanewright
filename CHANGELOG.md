@@ -15,6 +15,16 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
   will exit with 2 (not a failure, since launching a launcher directly does not need it; `--quiet` pre-launch checks are not blocked) (Issue #27).
 
 ### 直したこと / Fixed
+- `lanes/_common.sh`（`lanes_parse_review`）: 角括弧なしの重大度を閉じた `__` の直後に `*` と別の `__` が続く書き方（`- __P1__*__Handle errors__*`・`- *__P1__*__Handle errors__` など）を識別子と誤認して数え落としていた不具合（Issue #71）と、
+  角括弧の中が重大度と番号（`-` の後に半角数字）の形（`[P3-1]`・`[P2-10]`・`［P1-2］`・`【P2-1】` など）を数えていなかった不具合（Issue #72）を直した。
+  `__` で囲んだ角括弧なし重大度を識別子として外すのは、閉じの強調が `_` だけでできていて（`__`・`___`）直後に英数字が続くときだけにし（`- __P2__internal:`・`- ___P1___internal` は今までどおり外し、閉じ強調に `*` が混じる `- __*P1*__…` などは数える側に変わる）、
+  括弧つき重大度（半角・全角・隅付き括弧、および行内コード囲み）は `P0`〜`P3` の直後に `-数字` が付いた形も同じ 1 か所の判定で件数と `followups` の塊の両方に反映するようにした（`[P10]`・`[P1-x]`・`[P1_TOKEN]`・左右非対応の括弧・角括弧なしの番号付きは今までどおり数えない）。
+  これに伴い、round 3 以降は、`P0`・`P1` が 0 件で `NEEDS_FIX` の本文に新しく数える書き方の `P2`・`P3` があれば、必須検証の成功を条件に後回し票へ保存して `CLEAN`（`MERGE_WITH_FOLLOWUP`）になる（前回の本文の後回し `rvd_previous_followups` も同じ）。`_common.sh` が `chk-run.sh` とレビュー再利用の条件に入るため、更新後は `chk-run.sh` を 1 回通し直し、前回 `CLEAN` の系列の最初のレビューは 1 回 full になる。
+  / In `lanes/_common.sh` (`lanes_parse_review`), fixed two false negatives where unbracketed `__`-wrapped severity tags followed by `*` and another `__` (such as `- __P1__*__Handle errors__*` or `- *__P1__*__Handle errors__`) were misclassified as identifiers and skipped (Issue #71),
+  and where numbered bracketed severity tags with `-` plus ASCII digits (such as `[P3-1]`, `[P2-10]`, `［P1-2］`, or `【P2-1】`) were not counted (Issue #72).
+  Identifier exclusion for `__`-wrapped unbracketed tags now applies only when the closing emphasis consists solely of `_` (`__`, `___`, etc.) directly followed by an alphanumeric character (`- __P2__internal:` and `- ___P1___internal` remain excluded, while forms mixing `*` in the closing emphasis such as `- __*P1*__…` are now counted),
+  and bracketed tags (half-width, full-width, and lenticular brackets, including inline code spans) now accept an optional `-<digits>` suffix in the same single check for both finding counts and `followups` blocks (`[P10]`, `[P1-x]`, `[P1_TOKEN]`, mismatched brackets, and unbracketed numbered forms remain uncounted).
+  Consequently, in round 3 and later, a `NEEDS_FIX` review with zero `P0`/`P1` findings and newly counted `P2`/`P3` findings is now saved to `followups` and promoted to `CLEAN` (`MERGE_WITH_FOLLOWUP`) once required checks succeed (and likewise in `rvd_previous_followups`). Because `_common.sh` is part of the `chk-run.sh` fingerprint and review reuse key, re-run `chk-run.sh` once after updating and expect the first review on a previously `CLEAN` series to run in full.
 - `lanes/_common.sh`（`lanes_parse_review`）: 重大度の印を角括弧なしで書いた指摘（`- **P1**: …`・`- **P1** …`・`- P1: …`・`### P1: …`・`` - `P1`: … ``・`- __P1__ …` など）が件数 0 になり、
   最終行が `VERDICT: CLEAN`（または完了証明つき Codex レビューで成功文がある本文）なら `CLEAN`（合格）に化けていた不具合と、round 3 以降の後回し票（`followups`）から同じ書き方の `P2`・`P3` が落ちていた不具合を直した（Issue #47）。
   箇条書き・番号・見出し（`#`〜`######`）と先頭の強調の開き（`*`・`_`）の後に角括弧なしの `P0`〜`P3`（または重大度そのものだけを、開きと同じ数のバッククォートで閉じる行内コード `` `P1` ``・``` ``P1`` ``` など）が続き、その直後が（対応する閉じ強調を挟んで）コロン `:`・`：` または太字の閉じ `**`・`__`（閉じ強調が `__` で終わり、直後に英数字が続く識別子は除く）である行も指摘として数え、
