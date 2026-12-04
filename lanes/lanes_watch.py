@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import subprocess
@@ -20,6 +21,13 @@ STALE_SECONDS = 15 * 60
 # --until-wake が終わるときの最後の行。1 行目（WAKE: / 打ち切り）の読み取りには混ざらない。
 # 終わった時点で見張りは止まっているので、司令塔は次工程を判断する前にかけ直す
 REARM = "RE-ARM: 監視は止まった。次工程を判断する前に lanes-watch.sh --until-wake をバックグラウンドでかけ直す"
+# Stop フック（hooks/claude-stop-watch-guard.sh）が「このセッションが見張りを起動した」と見分ける印。
+# --until-wake の見張りは、Claude Code が Bash ツールのコマンドに渡すセッションの番号（Stop フックに渡る session_id と同じ値）を
+# 心拍の記録の "session" に書く。形が違う値は書かない（フックの側も同じ形だけを比べる）
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+NO_SESSION_NOTE = (f"注意: セッションの印（環境変数 {SESSION_ENV}）が無いので、この見張りが止まっても Stop フックは知らせない。"
+                   "Claude Code の Bash ツールのバックグラウンド実行で起動し直す（docs/commander-claude.md）")
 
 
 def positive(value):
@@ -56,9 +64,17 @@ def identity(pid):
     return None
 
 
-def write_heartbeat(path, started, result):
+def launch_session():
+    """この見張りを起動したセッションの番号（印）。無い・形が違うときは None（印を書かない）"""
+    value = os.environ.get(SESSION_ENV, "")
+    return value if SESSION_RE.fullmatch(value) else None
+
+
+def write_heartbeat(path, started, result, session=None):
     data = {"epoch": time.time(), "time": datetime.datetime.now().astimezone().isoformat(),
             "pid": os.getpid(), "lstart": started, "result": result.splitlines()[0][:500]}
+    if session:
+        data["session"] = session
     temporary = None
     try:
         # 読み手が途中までの JSON を拾わないように、同じ場所で置き換える。
@@ -237,11 +253,20 @@ def watch(args, heartbeat, monitor):
     if not started:
         print("ERROR: watch の開始時刻を確認できない", file=sys.stderr)
         return 2
+    # 印は --until-wake の見張りだけが書く（常駐の見張りが動き始めると、前の印は記録ごと置き換わって消える）
+    session = launch_session() if args.until_wake else None
+    # 標準エラーを閉じた起動（2>&-）では sys.stderr が None になり、print は標準出力へ書く（WAKE: の 1 行目を崩す）ので出さない。
+    # 番号 2 へ直接は書かない（空いた番号 2 は、後から開いたファイル〔main の .lock・random が開いたまま持つ /dev/urandom など〕が受け取っている）
+    if args.until_wake and session is None and os.environ.get("LANES_COMMANDER") == "claude" and sys.stderr is not None:
+        try:
+            print(NO_SESSION_NOTE, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass   # 注意を出せなくても、見張りの動きは変えない
     deadline = time.monotonic() + args.max_hours * 3600
     try:
         for signum in STOP_SIGNALS:
             signal.signal(signum, stop)
-        write_heartbeat(heartbeat, started, "RUNNING 初回監視中")
+        write_heartbeat(heartbeat, started, "RUNNING 初回監視中", session=session)
         while time.monotonic() < deadline:
             tick = time.monotonic()
             baseline = finished_baseline(args.quick_interval)
@@ -260,12 +285,12 @@ def watch(args, heartbeat, monitor):
             first = output.splitlines()[0] if output else ""
             if rc or not (first == "QUIET" or first.startswith("WAKE:")):
                 first = "WAKE: lanes-monitor の実行失敗（親が確認）"
-                write_heartbeat(heartbeat, started, first)
+                write_heartbeat(heartbeat, started, first, session=session)
                 print(first, flush=True)
                 if args.until_wake:
                     print(REARM, flush=True)
                 return 2
-            write_heartbeat(heartbeat, started, first)
+            write_heartbeat(heartbeat, started, first, session=session)
             if not args.until_wake or first.startswith("WAKE:"):
                 print(output.rstrip(), flush=True)
             if args.until_wake and first.startswith("WAKE:"):
@@ -273,14 +298,14 @@ def watch(args, heartbeat, monitor):
                 return 0
             wait_next(min(deadline, tick + args.interval), baseline, args.quick_interval)
         result = "打ち切り: --max-hours の監視時間を超えたため終了（親が次工程を判断）"
-        write_heartbeat(heartbeat, started, result)
+        write_heartbeat(heartbeat, started, result, session=session)
         print(result, flush=True)
         if args.until_wake:
             print(REARM, flush=True)
         return 0
     except Stopped as stopped:
         ignore_stop_signals()
-        write_heartbeat(heartbeat, started, "停止: シグナルを受信")
+        write_heartbeat(heartbeat, started, "停止: シグナルを受信", session=session)
         return 128 + stopped.signum
     finally:
         ignore_stop_signals()
