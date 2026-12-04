@@ -60,6 +60,8 @@ eq delta-note    "$(rvd_delta_note . "${h1:0:12}" 3 | grep -c 'round 3 以降')"
 eq unresolved-format "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" | grep -c '箇条書き・引用・表・コードブロック・行内コード・太字にしない')" 1
 # 解消を確かめた行に重大度の印を付けると今回の指摘として数えられ、本文が CLEAN でも NEEDS_FIX になる。書き方を指示に入れる
 eq unresolved-tags "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" | grep -c '解消を確かめた行の頭には、重大度の印（\[P0\]〜\[P3\]）を書かない')" 1
+# round 3 以降の後回し案内には、今回が元から CLEAN または今回の印付きの P2/P3 を保存して CLEAN にした場合だけ通る条件と、印無し NEEDS_FIX は止まる旨を入れる（Issue #66）
+eq unresolved-r3-defer-cond "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" 3 | grep -cE '今回の判定が元から CLEAN、または今回の印付きの P2/P3 を保存して CLEAN にした場合だけ.*今回の指摘に重大度の印を付けずに NEEDS_FIX にすると止まる')" 1
 eq prev-failed-pair "$(rvd_prev_verdict logs rev-wap83 3)" "VERDICT: NEEDS_FIX"
 eq gate-conflict-p1 "$(rvd_gate 3 'VERDICT: CLEAN' 0 1)" STOP_P0P1
 # 周回の上限（既定 5）: 超えた周で CLEAN でなければ ESCALATE（人に返す）。上限以内・CLEAN はそのまま
