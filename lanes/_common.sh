@@ -810,13 +810,16 @@ for line, at in zip(lines, accepted_at):
                 level = int(mark[1])
     if level is not None:
         findings[level] += 1
-        block = [level, [line]]
-        blocks.append(block)
-    elif block is not None:
-        if re.match(r"^(?:[-*+]\s+)?(?:VERDICT:|#{1,6}\s|----)", line):
-            block = None
+        if block is not None:
+            block[1] = at
+        if level >= 2:
+            block = [at, len(raw_lines)]
+            blocks.append(block)
         else:
-            block[1].append(line)
+            block = None
+    elif block is not None and re.match(r"^(?:[-*+]\s+)?(?:VERDICT:|#{1,6}\s|----)", line):
+        block[1] = at
+        block = None
     # 番号付きリストの判定例は採用しない。従来の箇条書き・太字・行内コードは許可する。
     candidate = re.sub(r"^[-*+]\s+", "", line)
     for wrapper in ("**", "`"):
@@ -830,9 +833,24 @@ if re.fullmatch(r"P[0-3]", mode):
     print(findings[int(mode[1])])
     sys.exit(0)
 if mode == "followups":
-    saved = ["\n".join(body) for level, body in blocks if level >= 2]
-    if not saved:
+    # 塊の始まりと終わりは判定と同じ行番号で決め、中身は元の行（字下げ・入れ子・コードの囲み・引用・表・途中の空行）をそのまま写す。
+    # 1 行目は従来どおり前後の空白類を外し、1 行目が 1〜3 桁字下げされていればその分だけ塊全体を左へ寄せる（末尾の空行は落とす）。
+    if not blocks:
         sys.exit(1)
+    def dedent(s, drop):
+        if not drop:
+            return s
+        if s.startswith(" " * drop):
+            return s[drop:]
+        i = len(s) - len(s.lstrip(" \t"))
+        return " " * max(0, indent_width(s[:i]) - drop) + s[i:]
+    saved = []
+    for start, end in blocks:
+        drop = indent_width(raw_lines[start])
+        body = [raw_lines[start].strip()] + [dedent(s, drop) for s in raw_lines[start + 1:end]]
+        while len(body) > 1 and not body[-1].strip():
+            body.pop()
+        saved.append("\n".join(body))
     print("\n\n".join(saved))
     sys.exit(0)
 text = "\n".join(lines)

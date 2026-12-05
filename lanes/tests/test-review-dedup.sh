@@ -56,6 +56,43 @@ print -- "本文\n- [P2] **a** — x\n- [P3] b\n- [P1] c" > logs/r.log
 rvd_write_followups logs/r.log logs/rev-wap83.followups.md 3 abc rev-wap83-r3
 eq followups-n   "$(grep -c '^- \[P[23]\]' logs/rev-wap83.followups.md)" 2
 eq followups-p1  "$(grep -c '\[P1\]' logs/rev-wap83.followups.md)" 0
+cat <<'EOF_R93' > logs/r93.log
+- [P2] **境界の値で取り違える**
+  - **場所:**
+    - `src/render.ts:77-92`
+    - `src/render.ts:123-125`
+  - **影響:**
+    - 古い値が残る。
+  - **直し方:**
+    1. 数え方をそろえる。
+    ```ts
+    const n = count(html)
+    ```
+
+- [P3] **README の書き足し**
+  - **場所:** `README.md:42`
+
+VERDICT: NEEDS_FIX
+EOF_R93
+rvd_write_followups logs/r93.log logs/rev-93.followups.md 3 def rev-93-r3
+want_r93="$(cat <<'EOF_R93_WANT'
+- [P2] **境界の値で取り違える**
+  - **場所:**
+    - `src/render.ts:77-92`
+    - `src/render.ts:123-125`
+  - **影響:**
+    - 古い値が残る。
+  - **直し方:**
+    1. 数え方をそろえる。
+    ```ts
+    const n = count(html)
+    ```
+
+- [P3] **README の書き足し**
+  - **場所:** `README.md:42`
+EOF_R93_WANT
+)"
+eq followups-raw-nesting "$(tail -n +4 logs/rev-93.followups.md)" "$want_r93"
 eq delta-note    "$(rvd_delta_note . "${h1:0:12}" 3 | grep -c 'round 3 以降')" 1
 eq unresolved-format "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" | grep -c '箇条書き・引用・表・コードブロック・行内コード・太字にしない')" 1
 # 解消を確かめた行に重大度の印を付けると今回の指摘として数えられ、本文が CLEAN でも NEEDS_FIX になる。書き方を指示に入れる
