@@ -687,24 +687,21 @@ followup_case 'issue93-終端の後ろの囲みと字下げは入らない' 0 \
 followup_case 'issue93-空白とタブ混在の兄弟項目が同じ幅にそろう' 0 \
   "- [P2] 2字下げの指摘${nl}  - 空白4個${nl}  - 空白2とタブ${nl}  - 空白1とタブ${nl}  - タブ1個${nl}      - 空白8個${nl}      - 空白4とタブ${nl}      - タブ2個${nl}${nl}- [P3] 字下げなしの指摘${nl}${tab}- タブのまま${nl}    - 空白4個のまま" \
   "  - [P2] 2字下げの指摘${nl}    - 空白4個${nl}  ${tab}- 空白2とタブ${nl} ${tab}- 空白1とタブ${nl}${tab}- タブ1個${nl}        - 空白8個${nl}    ${tab}- 空白4とタブ${nl}${tab}${tab}- タブ2個${nl}- [P3] 字下げなしの指摘${nl}${tab}- タブのまま${nl}    - 空白4個のまま${nl}VERDICT: NEEDS_FIX"
-followup_case 'issue93-閉じないコード囲みは末尾で閉じる' 0 \
-  "- [P2] 途中で切れた指摘${nl}\`\`\`ts${nl}const x = 1${nl}\`\`\`" \
-  "- [P2] 途中で切れた指摘${nl}\`\`\`ts${nl}const x = 1${nl}   ${nl}${tab}"
-followup_case 'issue93-入れ子と4連チルダの閉じない囲みも字下げをそろえて閉じる' 0 \
-  "- [P2] 2字下げの指摘${nl}  - 直し方:${nl}    ~~~~sh${nl}    echo hi${nl}    ~~~~" \
-  "  - [P2] 2字下げの指摘${nl}    - 直し方:${nl}      ~~~~sh${nl}      echo hi"
-followup_case 'issue93-閉じた囲みは維持し最後の閉じない囲みだけ閉じる' 0 \
-  "- [P2] 1つ目の指摘${nl}  \`\`\`ts${nl}  const a = 1${nl}  \`\`\`${nl}${nl}- [P3] 2つ目の指摘${nl}  \`\`\`\`md${nl}  \`\`\`ts${nl}  const b = 2${nl}  \`\`\`\`" \
-  "- [P2] 1つ目の指摘${nl}  \`\`\`ts${nl}  const a = 1${nl}  \`\`\`${nl}- [P3] 2つ目の指摘${nl}  \`\`\`\`md${nl}  \`\`\`ts${nl}  const b = 2"
-followup_case 'issue93-塊外の閉じない囲みや行内コードには閉じ行を足さない' 0 \
-  "- [P2] 軽微な指摘${nl}  - 補足" \
-  "- [P2] 軽微な指摘${nl}  - 補足${nl}- [P1] 重大な指摘${nl}\`\`\`ts${nl}const x = 1"
-followup_case 'issue93-行内3連コードと全角空白先頭には閉じ行を足さない' 0 \
-  "- [P2] 行内コードの説明${nl}  \`\`\`foo\`\`\`" \
-  "- [P2] 行内コードの説明${nl}  \`\`\`foo\`\`\`"
-followup_case 'issue93-全角空白先頭の囲み風行には閉じ行を足さない' 0 \
-  "- [P2] 全角空白先頭${nl}${u3000}\`\`\`ts" \
-  "- [P2] 全角空白先頭${nl}${u3000}\`\`\`ts"
+followup_case 'issue93-閉じた囲み内の4字下げフェンス例に余計な行を足さない' 0 \
+  "- [P2] フェンス例を含む指摘${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}\`\`\`" \
+  "- [P2] フェンス例を含む指摘${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}\`\`\`"
+followup_case 'issue93-HTMLコメント内の囲み記号に余計な行を足さない' 0 \
+  "- [P2] HTMLコメントを含む指摘${nl}<!--${nl}\`\`\`${nl}-->" \
+  "- [P2] HTMLコメントを含む指摘${nl}<!--${nl}\`\`\`${nl}-->"
+followup_case 'issue93-閉じないコード囲みも閉じ行を補わず元の行を写す' 0 \
+  "- [P2] 途中で切れた2字下げ指摘${nl}  ~~~~sh${nl}  echo hi" \
+  "  - [P2] 途中で切れた2字下げ指摘${nl}    ~~~~sh${nl}    echo hi${nl}   ${nl}${tab}"
+followup_case 'issue93-2字下げ指摘のMakefileコード例で先頭タブを保つ' 0 \
+  "- [P2] Makefile の例${nl}\`\`\`makefile${nl}all:${nl}${tab}@echo ok${nl}${tab}@echo one${nl}${tab}@echo zero${nl} ${tab}@echo three${nl}\`\`\`" \
+  "  - [P2] Makefile の例${nl}  \`\`\`makefile${nl}  all:${nl}  ${tab}@echo ok${nl} ${tab}@echo one${nl}${tab}@echo zero${nl}   ${tab}@echo three${nl}  \`\`\`${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue93-入れ子フェンス内のタブ保持と囲み記号行の幅合わせ' 0 \
+  "- [P2] 入れ子フェンスと囲み外の混在${nl}  \`\`\`\`md${nl}  ${tab}\`\`\`makefile${nl}  all:${nl}  ${tab}@echo nested${nl}  ${tab}\`\`\`${nl}  \`\`\`\`${nl}  - 外の項目" \
+  "  - [P2] 入れ子フェンスと囲み外の混在${nl}${tab}\`\`\`\`md${nl}    ${tab}\`\`\`makefile${nl}    all:${nl}    ${tab}@echo nested${nl}    ${tab}\`\`\`${nl}    \`\`\`\`${nl}  ${tab}- 外の項目${nl}VERDICT: NEEDS_FIX"
 # 長い区切り線（* 5000 個など）で行の長さに比例する時間で終わること（旧式の総当たりでは 20 秒以上かかり超過する一方、線形時間なら数ミリ秒で終わる）
 "$LANES_PY" -I -c 'import pathlib, sys
 lines = ["*" * 5000, "_" * 5000] + ["*" * 50000] * 10 + ["- __P2" + "_" * 30000 + "a"] * 5 + ["- [P2" + " " * 25000 + "a" * 25000, "- [P2・" + "a" * 30000] + ["VERDICT: CLEAN"]

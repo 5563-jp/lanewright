@@ -741,18 +741,23 @@ def indent_width(line):
         else:
             break
     return w
-lines, validation_lines, accepted_at, fence, width, fence_at = [], [], [], None, 0, None
+lines, validation_lines, accepted_at, in_fence, fence, width = [], [], [], set(), None, 0
 for i, line in enumerate(raw_lines):
     stripped = line.strip()
     marker = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
     if marker:
         token, suffix = marker.groups()
         if fence is None:
-            fence, width, fence_at = token[0], len(token), i
+            fence, width = token[0], len(token)
         elif token[0] == fence and len(token) >= width and not suffix.strip():
             fence = None
+        else:
+            in_fence.add(i)
         continue
-    if fence is not None or indent_width(line) >= 4 or stripped.startswith(">"):
+    if fence is not None:
+        in_fence.add(i)
+        continue
+    if indent_width(line) >= 4 or stripped.startswith(">"):
         continue
     if stripped.startswith("|"):
         # 表の判定文字列は採用しないが、テンプレ指定の検証結果表は不足の判定に使う。
@@ -834,13 +839,16 @@ if re.fullmatch(r"P[0-3]", mode):
     sys.exit(0)
 if mode == "followups":
     # 塊の始まりと終わりは判定と同じ行番号で決め、中身は元の行（字下げ・入れ子・コードの囲み・引用・表・途中の空行）をそのまま写す。
-    # 1 行目は従来どおり前後の空白類を外し、1 行目が 1〜3 桁字下げされていれば 2 行目以降の先頭幅が max(0, 元の幅 - drop) にそろうよう左へ寄せる。
-    # 写す塊の中でコードの囲みが閉じないまま本文が終わっているときは、同じ票へ続く次の回の見出しが囲みに入らないよう末尾に閉じ行を補う。
+    # 1 行目は従来どおり前後の空白類を外し、1 行目が 1〜3 桁字下げされていれば、コードの囲みの中は先頭から最大 drop 個の空白だけを外して
+    # タブ等を保ち、それ以外の行は先頭幅が max(0, 元の幅 - drop) にそろうよう左へ寄せる。
     if not blocks:
         sys.exit(1)
-    def dedent(s, drop):
+    def dedent(i, drop):
+        s = raw_lines[i]
         if not drop:
             return s
+        if i in in_fence:
+            return s[len(s[:drop]) - len(s[:drop].lstrip(" ")):]
         want = max(0, indent_width(s) - drop)
         if s.startswith(" " * drop) and indent_width(s[drop:]) == want:
             return s[drop:]
@@ -848,14 +856,9 @@ if mode == "followups":
     saved = []
     for start, end in blocks:
         drop = indent_width(raw_lines[start])
-        body = [raw_lines[start].strip()] + [dedent(s, drop) for s in raw_lines[start + 1:end]]
+        body = [raw_lines[start].strip()] + [dedent(i, drop) for i in range(start + 1, end)]
         while len(body) > 1 and not body[-1].strip():
             body.pop()
-        if fence is not None and start < fence_at < end:
-            open_line = dedent(raw_lines[fence_at], drop)
-            rest = open_line.lstrip(" \t")
-            if rest.startswith(fence * width) and not (fence == "`" and "`" in rest[width:]):
-                body.append(open_line[:len(open_line) - len(rest)] + fence * width)
         saved.append("\n".join(body))
     print("\n\n".join(saved))
     sys.exit(0)
