@@ -845,7 +845,8 @@ if mode == "followups":
     #   なるようにする（drop=0 と囲みの中の行は変えない）。
     #   コードの囲みの中はその開きの字下げ幅までを外側、その先をコード自身として分けて外側だけを max(0, 外側の幅 - drop) にそろえる。
     # - 判定側ではその塊の終わりで囲みが閉じているのに、票に書く行（切り詰め・左寄せ・末尾空行除去の後）の上で開きより 4 桁以上深い閉じ記号を
-    #   閉じに数えない数え方で開いたままなら、その開き行と同じ字下げ・同じ記号と長さの閉じ行を 1 行足す。
+    #   閉じに数えない数え方（箇条書き指摘では、項目の中で開いた囲みはその項目の本文開始桁より浅い空でない行で項目ごと閉じたと数える）で
+    #   開いたままなら、その開き行と同じ字下げ・同じ記号と長さの閉じ行を 1 行足す。
     if not blocks:
         sys.exit(1)
     bullet_re = re.compile(r"^([ \t]*)([-*+]|[0-9]+[.)])([ \t]+)(.*)$")
@@ -913,16 +914,24 @@ if mode == "followups":
         while len(body) > 1 and not body[-1].strip():
             body.pop()
         if cut < len(raw_lines) or fence is None:
-            dfence, dwidth, dindent, dlead = None, 0, 0, ""
-            for ln in body[1:]:
+            body_col = None if item_col is None else item_col - drop
+            dfence, dwidth, dindent, dlead, dshallow = None, 0, 0, "", False
+            for k, ln in enumerate(body[1:], 1):
+                w = indent_width(ln)
                 mk = re.match(r"^(`{3,}|~{3,})(.*)$", ln.strip())
-                if mk:
-                    tok, suf = mk.groups()
-                    if dfence is None:
-                        dfence, dwidth, dindent, dlead = tok[0], len(tok), indent_width(ln), re.match(r"[ \t]*", ln)[0]
-                    elif tok[0] == dfence and len(tok) >= dwidth and not suf.strip() and indent_width(ln) < dindent + 4:
-                        dfence = None
-            if dfence is not None:
+                if dfence is not None:
+                    if mk and mk[1][0] == dfence and len(mk[1]) >= dwidth and not mk[2].strip():
+                        if w < dindent + 4 or dshallow:
+                            dfence = None
+                        continue
+                    if body_col is not None and dindent >= body_col and ln.strip(" \t") and w < body_col:
+                        if (start + k) not in in_fence:
+                            dfence = None
+                        else:
+                            dshallow = True
+                if dfence is None and mk:
+                    dfence, dwidth, dindent, dlead, dshallow = mk[1][0], len(mk[1]), w, re.match(r"[ \t]*", ln)[0], False
+            if dfence is not None and not dshallow:
                 body.append(dlead + dfence * dwidth)
         saved.append("\n".join(body))
     print("\n\n".join(saved))

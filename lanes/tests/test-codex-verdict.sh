@@ -741,6 +741,18 @@ followup_case 'issue95-2-1字下げ指摘で行頭開きと4空白閉じは左�
 followup_case 'issue95-2-3字下げ指摘で行頭開きと6空白閉じは左寄せ後3空白で閉じるので何も足さない' 0 \
   "- [P2] 例${nl}\`\`\`md${nl}例:${nl}   \`\`\`" \
   "   - [P2] 例${nl}\`\`\`md${nl}例:${nl}      \`\`\`${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-2-項目内の囲みが空行なしのCHECKSで項目ごと終わる形は何も足さない' 0 \
+  "- [P2] 例${nl}  \`\`\`md${nl}  例:${nl}      \`\`\`${nl}CHECKS: typecheck=PASS lint=PASS unit=PASS" \
+  "- [P2] 例${nl}  \`\`\`md${nl}  例:${nl}      \`\`\`${nl}CHECKS: typecheck=PASS lint=PASS unit=PASS${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-2-項目内の囲みが空行なしの行頭段落で項目ごと終わる形は何も足さない' 0 \
+  "- [P2] 例${nl}  \`\`\`md${nl}  例:${nl}      \`\`\`${nl}直し方: こうする" \
+  "- [P2] 例${nl}  \`\`\`md${nl}  例:${nl}      \`\`\`${nl}直し方: こうする${nl}${nl}CHECKS: typecheck=PASS lint=PASS unit=PASS${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-2-項目内の囲みが浅い開きで終わって新しい未閉鎖囲みが始まる形は新しい閉じ行を足す' 0 \
+  "- [P2] 例${nl}  \`\`\`md${nl}  例:${nl}      \`\`\`${nl}\`\`\`ts${nl}const a = 1${nl}    \`\`\`${nl}\`\`\`" \
+  "- [P2] 例${nl}  \`\`\`md${nl}  例:${nl}      \`\`\`${nl}\`\`\`ts${nl}const a = 1${nl}    \`\`\`${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-2-項目内の未閉鎖囲みの中に浅い行があり深い閉じ記号で終わる形は何も足さない' 0 \
+  "- [P2] 例${nl}  \`\`\`md${nl}浅い行${nl}      \`\`\`" \
+  "- [P2] 例${nl}  \`\`\`md${nl}浅い行${nl}      \`\`\`${nl}VERDICT: NEEDS_FIX"
 # Issue #95 (3): 箇条書き指摘では空行の後に項目本文の桁より浅い行が来たら手前で止め、見出し形・非箇条書き形・空行なし・項目内の表や段落は保つ
 issue95_3_body="- [P2] 最後の指摘
   - 子の補足
