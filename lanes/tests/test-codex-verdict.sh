@@ -711,13 +711,16 @@ followup_case 'issue93-囲み内の開き幅をまたぐ先頭タブの分離' 0
 followup_case 'issue93-浅い開きと複数囲みの境界' 0 \
   "- [P2] 浅い開きと複数囲みの境界${nl}\`\`\`py${nl}  z = 0${nl}\`\`\`${nl}\`\`\`py${nl}  a = 1${nl}   b = 2${nl}\`\`\`${nl}   \`\`\`py${nl} c = 3${nl}d = 4${nl}${nl}   ${tab}e = 5${nl}   \`\`\`" \
   "   - [P2] 浅い開きと複数囲みの境界${nl}\`\`\`py${nl}  z = 0${nl}\`\`\`${nl} \`\`\`py${nl}   a = 1${nl}${tab}b = 2${nl} \`\`\`${nl}      \`\`\`py${nl}    c = 3${nl}  d = 4${nl}${nl}      ${tab}e = 5${nl}      \`\`\`${nl}VERDICT: NEEDS_FIX"
-# Issue #95 (1): 字下げされた箇条書き指摘と囲み外の箇条書き行で、記号直後のタブを元の本文の桁幅の空白にしてから左へ寄せる（drop=0 と囲み内は不変）
+# Issue #95 (1): 字下げされた箇条書き指摘と囲み外の箇条書き行で、記号直後のタブを元の本文の桁幅の空白にしてから左へ寄せる（drop=0・囲み内・項目本文+4以上の字下げコードは不変）
 followup_case 'issue95-1-1字下げ箇条書き記号直後タブとPython囲み' 0 \
   "-  [P2] 例${nl}    \`\`\`python${nl}    x = 1${nl}   x += 1${nl}    \`\`\`" \
   " -${tab}[P2] 例${nl}     \`\`\`python${nl}     x = 1${nl}${tab}x += 1${nl}     \`\`\`${nl}VERDICT: NEEDS_FIX"
 followup_case 'issue95-1-子項目と番号付き記号直後タブと対照の囲み内・drop0' 0 \
   "-  [P2] 親の指摘${nl}  -    子のハイフン${nl}  *    子のアスタ${nl}  +    子のプラス${nl}  10.  子の番号ドット${nl}  2)   子の番号括弧${nl}    \`\`\`sh${nl}    -${tab}in_fence_tab${nl}    \`\`\`${nl}${nl}-${tab}[P3] drop0はそのまま${nl}  -${tab}drop0の子もそのまま" \
   " -${tab}[P2] 親の指摘  ${nl}   -${tab}子のハイフン${nl}   *${tab}子のアスタ${nl}   +${tab}子のプラス${nl}   10.${tab}子の番号ドット${nl}   2)${tab}子の番号括弧${nl}     \`\`\`sh${nl}     -${tab}in_fence_tab${nl}     \`\`\`${nl}-${tab}[P3] drop0はそのまま${nl}  -${tab}drop0の子もそのまま${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-1-囲みを使わない字下げコードのタブ保持と対照の子項目タブ展開' 0 \
+  "- [P2] 差分の例${nl}  -    子の項目は空白に直る${nl}${nl}        -${tab}old${nl}        +${tab}new" \
+  " - [P2] 差分の例${nl}   -${tab}子の項目は空白に直る${nl}${nl}         -${tab}old${nl}         +${tab}new${nl}VERDICT: NEEDS_FIX"
 # Issue #95 (2): 判定では閉じたと数えるが表示では閉じていない囲み（開きより 4 桁以上深い閉じ記号のみ）に閉じ行を 1 行補う
 followup_case 'issue95-2-4空白の閉じ記号のみで本物の閉じ行が無い囲みを閉じる' 0 \
   "- [P2] 例${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}\`\`\`" \
@@ -732,6 +735,12 @@ parse_case review 'VERDICT: NONE' "- [P2] r2の例${nl}\`\`\`md${nl}例:${nl}   
 followup_case 'issue95-2-対照-普通に閉じた囲みは何も足さない' 0 \
   "- [P2] 普通の囲み${nl}  \`\`\`ts${nl}  const ok = true${nl}  \`\`\`" \
   "- [P2] 普通の囲み${nl}  \`\`\`ts${nl}  const ok = true${nl}  \`\`\`${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-2-1字下げ指摘で行頭開きと4空白閉じは左寄せ後3空白で閉じるので何も足さない' 0 \
+  "- [P2] 例${nl}\`\`\`md${nl}例:${nl}   \`\`\`${nl}${skip_line}" \
+  " - [P2] 例${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-2-3字下げ指摘で行頭開きと6空白閉じは左寄せ後3空白で閉じるので何も足さない' 0 \
+  "- [P2] 例${nl}\`\`\`md${nl}例:${nl}   \`\`\`" \
+  "   - [P2] 例${nl}\`\`\`md${nl}例:${nl}      \`\`\`${nl}VERDICT: NEEDS_FIX"
 # Issue #95 (3): 箇条書き指摘では空行の後に項目本文の桁より浅い行が来たら手前で止め、見出し形・非箇条書き形・空行なし・項目内の表や段落は保つ
 issue95_3_body="- [P2] 最後の指摘
   - 子の補足
