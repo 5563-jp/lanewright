@@ -286,8 +286,8 @@ sevsum="P0:${sev[P0]} P1:${sev[P1]} P2:${sev[P2]} P3:${sev[P3]}"
 [[ "$verdict" == 'VERDICT: NONE' ]] || (( rc != 0 || sev[P0] + sev[P1] == 0 )) || verdict="VERDICT: NEEDS_FIX"
 gate="$(rvd_gate "$round" "$verdict" "${sev[P0]}" "${sev[P1]}")"
 raw_verdict="$verdict"; followups=""
-# P3 だけなら元から CLEAN でも、残件は必ず保存する。
-if (( round >= 3 && sev[P2] + sev[P3] > 0 )); then
+# round 3 以降の P2/P3 は、元から CLEAN（P3 だけ）でも残件を必ず後回し票に保存する（run-claude-review.sh・run-gemini-review.sh と同じ）
+if (( round >= 3 && sev[P2] + sev[P3] > 0 )) && [[ "$verdict" != 'VERDICT: NONE' ]]; then
   followups="$logdir/$series.followups.md"
   if ! rvd_write_followups "$log" "$followups" "$round" "$head_after" "$label"; then
     rc=3; verdict="VERDICT: NONE"; gate=FIX

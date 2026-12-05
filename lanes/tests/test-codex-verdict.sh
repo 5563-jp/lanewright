@@ -446,11 +446,11 @@ cx_got="$(lanes_codex_verdict "$T/cx-succ.md" "$T/cx-succ.proof.json")"
 if [[ "$cx_got" == 'VERDICT: NEEDS_FIX' ]]; then pass=$(( pass + 1 )); print -- "ok   codex-proof-success-override → $cx_got"
 else fail=$(( fail + 1 )); print -- "FAIL codex-proof-success-override → $cx_got（期待 VERDICT: NEEDS_FIX）"; fi
 # followups: [P2]（…）・[P3]（…）や行内飾り・見出し・全角括弧の本文が保存され、指摘でない見出し・----・VERDICT:・後続の P1 で塊が切れる
-followup_case 'p2-全角括弧' 0 "- [P2]（ブロックする）一覧の並び順が戻る${nl}2行目の補足" \
+followup_case 'p2-全角括弧' 0 "- [P2]（ブロックする）一覧の並び順が戻る${nl}  2行目の補足" \
   "- [P2]（ブロックする）一覧の並び順が戻る${nl}  2行目の補足${nl}VERDICT: NEEDS_FIX"
 followup_case 'p3-全角括弧' 0 "- [P3]（ブロックしない）変数名の表記揺れ" \
   "- [P3]（ブロックしない）変数名の表記揺れ${nl}VERDICT: CLEAN"
-followup_case 'p2-p3-複合と終端' 0 "- **[P2]**（ブロックする）指摘A${nl}補足A${nl}${nl}- \`[P3]\`：指摘B" \
+followup_case 'p2-p3-複合と終端' 0 "- **[P2]**（ブロックする）指摘A${nl}  補足A${nl}${nl}- \`[P3]\`：指摘B" \
   "- **[P2]**（ブロックする）指摘A${nl}  補足A${nl}## まとめ${nl}ここは入らない${nl}- \`[P3]\`：指摘B${nl}----${nl}ここも入らない${nl}VERDICT: NEEDS_FIX"
 followup_case 'p2直後の空白なしp1を混ぜない' 0 "- [P2] 軽微な指摘" \
   "- [P2] 軽微な指摘${nl}- [P1]（ブロックする）重大な指摘${nl}VERDICT: NEEDS_FIX"
@@ -458,7 +458,7 @@ followup_case '見出し指摘で新塊を開始し非指摘見出しで終了' 
   "### [P2]（ブロックする）一覧の並び順が戻る${nl}再現手順の説明${nl}- 補足の箇条書き${nl}${nl}### 【P3】（ブロックしない）変数名の表記揺れ${nl}軽微な補足" \
   "### [P2]（ブロックする）一覧の並び順が戻る${nl}再現手順の説明${nl}- 補足の箇条書き${nl}### 【P3】（ブロックしない）変数名の表記揺れ${nl}軽微な補足${nl}## まとめ${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
 followup_case '全角括弧と見出しの連続塊' 0 \
-  "- ［P2］（ブロックする）指摘A${nl}補足A${nl}${nl}#### **[P2]** 指摘B${nl}補足B${nl}${nl}- 【P3】：指摘C" \
+  "- ［P2］（ブロックする）指摘A${nl}  補足A${nl}${nl}#### **[P2]** 指摘B${nl}  補足B${nl}${nl}- 【P3】：指摘C" \
   "- ［P2］（ブロックする）指摘A${nl}  補足A${nl}#### **[P2]** 指摘B${nl}  補足B${nl}- 【P3】：指摘C${nl}----${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
 followup_case '見出しP2直後の見出しP1を混ぜない' 0 \
   "### [P2] 軽微な指摘${nl}P2の本文" \
@@ -476,7 +476,7 @@ severity_case '対照-非対応の混在括弧'   CLEAN     '0 0 0 0' "- ［P1�
 severity_case '対照-コード引用表は除外' CLEAN     '0 0 0 0' "${fence}${nl}- [P1]（コード内）${nl}${fence}${nl}    - [P1]（4空白字下げ）${nl}> - [P1]（引用）${nl}| - \`[P1]\`（表） | 値 |${nl}${skip_line}${nl}VERDICT: CLEAN"
 followup_case '対照-解消確認のみは保存なし' 1 '' \
   "前回 P2「並び順」: 解消済み${nl}VERDICT: CLEAN"
-followup_case '対照-従来の半角全角行末' 0 "- [P2] 半角空白の指摘${nl}補足1${nl}${nl}- [P3]${u3000}全角空白の指摘${nl}${nl}- [P2]${nl}次行の指摘" \
+followup_case '対照-従来の半角全角行末' 0 "- [P2] 半角空白の指摘${nl}  補足1${nl}${nl}- [P3]${u3000}全角空白の指摘${nl}${nl}- [P2]${nl}  次行の指摘" \
   "- [P2] 半角空白の指摘${nl}  補足1${nl}- [P3]${u3000}全角空白の指摘${nl}- [P2]${nl}  次行の指摘${nl}VERDICT: NEEDS_FIX"
 # Issue #47: 角括弧なしの重大度表記（直後がコロン :・： か太字の閉じ **・__）でも数え落とさず、followups にも同じ式で残す。
 severity_case 'issue47-太字+半角コロン'     NEEDS_FIX '0 1 0 0' "- **P1**: 入力値の検証漏れ${nl}${skip_line}${nl}VERDICT: CLEAN"
@@ -512,7 +512,7 @@ severity_case '対照-散文の説明行は非該当'   CLEAN     '0 0 0 0' "P1 
 severity_case '対照-英数字識別子は非該当'   CLEAN     '0 0 0 0' "- P10: パーセンタイルの集計を確認${nl}- P256: 署名の検証は適切${nl}- \`P256\`: 鍵の検証を確認${nl}- **P2P**: 通信は使わない${nl}- \`P1_TOKEN\`: 環境変数から読まない${nl}- \`P1__internal\`: 内部変数${nl}- p1: 小文字は対象外${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-角括弧なし解消確認行'   CLEAN     '0 0 0 0' "前回 **P1**「入力値の検証」: 解消済み${nl}- 前回 P2: 解消済み${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-非対応混在括弧+コロン'  CLEAN     '0 0 0 0' "- ［P1】: 左右非対応の括弧${nl}- [P1］: 半角と全角の混在${nl}- 【P2]: 隅付きと半角の混在${nl}${skip_line}${nl}VERDICT: CLEAN"
-followup_case 'issue47-太字とコロンのP2P3' 0 "- **P2**（ブロックする）一覧の並び順が戻る${nl}2行目の補足${nl}${nl}- P3: 変数名の表記揺れ" \
+followup_case 'issue47-太字とコロンのP2P3' 0 "- **P2**（ブロックする）一覧の並び順が戻る${nl}  2行目の補足${nl}${nl}- P3: 変数名の表記揺れ" \
   "- **P2**（ブロックする）一覧の並び順が戻る${nl}  2行目の補足${nl}## まとめ${nl}ここは入らない${nl}- P3: 変数名の表記揺れ${nl}----${nl}ここも入らない${nl}VERDICT: NEEDS_FIX"
 followup_case 'issue47-P2直後の角括弧なしP1を混ぜない' 0 "- [P2] 軽微な指摘" \
   "- [P2] 軽微な指摘${nl}- **P1**: 重大な指摘${nl}VERDICT: NEEDS_FIX"
@@ -566,7 +566,7 @@ followup_case 'issue71-P2直後の太字アンダ+斜体アンダ見出しP1を�
   "- [P2] 先の指摘${nl}- __P1__*__Handle errors__*${nl}  P1の補足${nl}VERDICT: NEEDS_FIX"
 followup_case 'issue71-P2直後の斜体太字アンダ+アンダ見出しP1を混ぜない' 0 "- [P2] 先の指摘" \
   "- [P2] 先の指摘${nl}- *__P1__*__Handle errors__${nl}  P1の補足${nl}VERDICT: NEEDS_FIX"
-followup_case 'issue71-太字アンダ+斜体アンダ見出しP2の保存' 0 "- __P2__*__Sort order__*${nl}2行目の補足" \
+followup_case 'issue71-太字アンダ+斜体アンダ見出しP2の保存' 0 "- __P2__*__Sort order__*${nl}  2行目の補足" \
   "- __P2__*__Sort order__*${nl}  2行目の補足${nl}- __P1__*__Handle errors__*${nl}VERDICT: NEEDS_FIX"
 # Issue #72: 角括弧内の番号付き重大度（[P3-1]・［P1-2］・【P2-1】 など、- の後に半角数字）を数え、followups の塊も始める
 severity_case 'issue72-半角番号P3太字'       CLEAN     '0 0 0 1' "- [P3-1] **軽微な指摘**${nl}${skip_line}${nl}VERDICT: CLEAN"
@@ -580,10 +580,10 @@ severity_case 'issue72-見出し番号P1'         NEEDS_FIX '0 1 0 0' "### [P1-3
 severity_case 'issue72-行内コード番号P2P1'   NEEDS_FIX '0 1 1 0' "- \`[P2-1]\`: 行内コードの指摘${nl}- \`\`［P1-2］\`\` 二重区切りの指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-issue72-対象外の番号形'  CLEAN     '0 0 0 0' "- [P10] 2桁重大度${nl}- [P256] 鍵長${nl}- [P4-1] 範囲外重大度${nl}- [P1-x] 英字枝番${nl}- [P1-] 数字欠落${nl}- [P1-1a] 数字と英字${nl}- [P1-1-2] 二段番号${nl}- [P1_TOKEN] トークン名${nl}- [P1_1] アンダースコア区切り${nl}- [P1.1] ドット区切り${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-issue72-全角混在角括弧外' CLEAN    '0 0 0 0' "- ［P1-２］ 全角数字${nl}- ［P1ー2］ 長音${nl}- ［P1−2］ 全角マイナス${nl}- ［P1-2】 左右非対応${nl}- [P1-2］ 半角全角混在${nl}- 【P2-1] 隅付き半角混在${nl}- P1-2: 角括弧なし番号${nl}- **P2-1**: 太字角括弧なし番号${nl}- \`[P2-1]*\`: 型名${nl}- \`[P1-2] 閉じ無し${nl}- 前回 [P2-1] 並び順: 解消済み${nl}${skip_line}${nl}VERDICT: CLEAN"
-followup_case 'issue72-番号付きP3単体の保存' 0 "- [P3-1] **軽微な指摘**${nl}2行目の補足" \
+followup_case 'issue72-番号付きP3単体の保存' 0 "- [P3-1] **軽微な指摘**${nl}  2行目の補足" \
   "- [P3-1] **軽微な指摘**${nl}  2行目の補足${nl}VERDICT: CLEAN"
 followup_case 'issue72-番号付きP2P3の保存と番号付きP1での終端' 0 \
-  "- 【P2-1】 再試行の上限なし${nl}補足A${nl}${nl}### ［P3-2］ 表記揺れ${nl}補足B" \
+  "- 【P2-1】 再試行の上限なし${nl}  補足A${nl}${nl}### ［P3-2］ 表記揺れ${nl}  補足B" \
   "- 【P2-1】 再試行の上限なし${nl}  補足A${nl}### ［P3-2］ 表記揺れ${nl}  補足B${nl}- [P1-2]: 重大な指摘${nl}  P1の補足${nl}## まとめ${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
 followup_case '対照-issue72-対象外の番号形は保存なし' 1 '' \
   "- [P20] 2桁重大度${nl}- [P2-x] 英字枝番${nl}- [P2_TOKEN] トークン名${nl}- P2-1: 角括弧なし番号${nl}VERDICT: NEEDS_FIX"
@@ -599,13 +599,118 @@ severity_case 'issue72-番号と区切り説明の複合'   NEEDS_FIX '0 1 1 1' 
 severity_case 'issue72-見出し行内コード配列添字' NEEDS_FIX '0 1 1 1' "### 【P1: args[0] の未検証】 見出しの指摘${nl}- \`[P2・ブロックする]\`: 行内コードの指摘${nl}- \`\` [P3: 軽微] \`\` 二重コード前後空白${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-issue72-識別子と区切り後空と対象外区切り' CLEAN '0 0 0 0' "- [P10] 2桁重大度${nl}- [P1-x] 英字枝番${nl}- [P1_TOKEN] トークン名${nl}- [P1・] 中黒後空${nl}- [P1・ ] 中黒後空白のみ${nl}- [P1:] 半角コロン後空${nl}- [P1：] 全角コロン後空${nl}- [P1: ] コロン後空白のみ${nl}- [P1 ] 半角空白のみ${nl}- [P1${u3000}] 全角空白のみ${nl}- [P1（] 開き丸括弧のみ${nl}- [P1-1・] 番号と中黒後空${nl}- [P2(blocking)] 半角丸括弧直結${nl}- [P2/性能] スラッシュ直結${nl}- [P2—性能] ダッシュ直結${nl}- [P1: \`foo\`] 角括弧内コード${nl}- \`[P2 \` と \`foo]\`: 2つの行内コード${nl}- \`[P2・ブロックする]*\`: 型名相当${nl}- ［P1・説明】 左右非対応${nl}- [P1: 説明］ 左右非対応${nl}- 【P2（性能）] 左右非対応${nl}- 前回 [P2・ブロックする] 並び順: 解消済み${nl}${skip_line}${nl}VERDICT: CLEAN"
 followup_case 'issue72-中黒P2P3の保存' 0 \
-  "- **[P2・ブロックする]** 一覧の並び順${nl}補足1${nl}${nl}- **[P3・ブロックしない]** 表記揺れ" \
+  "- **[P2・ブロックする]** 一覧の並び順${nl}  補足1${nl}${nl}- **[P3・ブロックしない]** 表記揺れ" \
   "- **[P2・ブロックする]** 一覧の並び順${nl}  補足1${nl}- **[P3・ブロックしない]** 表記揺れ${nl}VERDICT: NEEDS_FIX"
 followup_case 'issue72-丸括弧P2保存とコロンP1終端' 0 \
-  "- 【P2（性能）】 再試行の上限なし${nl}補足A${nl}${nl}- **[P2-1・ブロックする]** 番号と説明" \
+  "- 【P2（性能）】 再試行の上限なし${nl}  補足A${nl}${nl}- **[P2-1・ブロックする]** 番号と説明" \
   "- 【P2（性能）】 再試行の上限なし${nl}  補足A${nl}- **[P2-1・ブロックする]** 番号と説明${nl}- [P1: 認証] 重大な指摘${nl}  P1の補足${nl}## まとめ${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
 followup_case '対照-issue72-区切り後空と対象外区切りは保存なし' 1 '' \
   "- [P20] 2桁重大度${nl}- [P2-x] 英字枝番${nl}- [P2_TOKEN] トークン名${nl}- [P2・] 中黒後空${nl}- [P2: ] コロン後空白のみ${nl}- [P2 ] 空白のみ${nl}- [P2（] 開き丸括弧のみ${nl}- [P2(blocking)] 半角丸括弧直結${nl}VERDICT: NEEDS_FIX"
+# Issue #93: followups の出力は元の行（字下げ・入れ子・コードの囲み・塊内の空行・引用・表）を保ち、判定と件数は変えない
+issue93_body="- [P2] **境界の値で取り違える**
+  - **場所:**
+    - \`src/render.ts:77-92\`
+    - \`src/render.ts:123-125\`
+  - **影響:**
+    - 古い値が残る。
+  - **直し方:**
+    1. 数え方をそろえる。
+    \`\`\`ts
+    const n = count(html)
+    \`\`\`
+
+- [P3] **README の書き足し**
+  - **場所:** \`README.md:42\`
+
+VERDICT: NEEDS_FIX"
+issue93_want="- [P2] **境界の値で取り違える**
+  - **場所:**
+    - \`src/render.ts:77-92\`
+    - \`src/render.ts:123-125\`
+  - **影響:**
+    - 古い値が残る。
+  - **直し方:**
+    1. 数え方をそろえる。
+    \`\`\`ts
+    const n = count(html)
+    \`\`\`
+
+- [P3] **README の書き足し**
+  - **場所:** \`README.md:42\`"
+followup_case 'issue93-入れ子とコード囲みと空行保持' 0 "$issue93_want" "$issue93_body"
+followup_case 'issue93-塊内の空行と末尾空白行除去' 0 \
+  "- [P2] 塊の中に空行がある指摘${nl}  1段目の説明${nl}${nl}    \`\`\`ts${nl}    const a = 1${nl}${nl}    const b = 2${nl}    \`\`\`" \
+  "- [P2] 塊の中に空行がある指摘${nl}  1段目の説明${nl}${nl}    \`\`\`ts${nl}    const a = 1${nl}${nl}    const b = 2${nl}    \`\`\`${nl}   ${nl}${tab}${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue93-2字下げの指摘は塊全体を左寄せ' 0 \
+  "- [P2] **2字下げの指摘**${nl}  - **場所:**${nl}    - \`src/a.ts:10\`${nl}${nl}    \`\`\`ts${nl}    const x = 1${nl}    \`\`\`${nl}浅い補足${nl}無字下げ補足" \
+  "  - [P2] **2字下げの指摘**  ${nl}    - **場所:**${nl}      - \`src/a.ts:10\`${nl}${nl}      \`\`\`ts${nl}      const x = 1${nl}      \`\`\`${nl} 浅い補足${nl}無字下げ補足${nl}   ${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue93-タブ字下げと全角空白先頭とCRLF' 0 \
+  "- [P2] タブ字下げを含む2字下げ指摘${nl}  const a = 1${nl}      const b = 2${nl}  echo ok${nl}${nl}- [P3] 全角空白先頭の指摘${nl}    4空白の子" \
+  $'  - [P2] タブ字下げを含む2字下げ指摘\r\n\tconst a = 1\r\n\t\tconst b = 2\r\n  \techo ok\r\n\r\n'"${u3000}- [P3] 全角空白先頭の指摘"$'\r\n    4空白の子\r\nVERDICT: NEEDS_FIX\r\n'
+issue93_embedded="- [P3] コード例と囲みを含む軽微な指摘
+  - 囲みの中の擬似指摘と判定行:
+    \`\`\`md
+    - [P1] 囲みの中の例
+    VERDICT: NEEDS_FIX
+    \`\`\`
+  - 4空白字下げのコード例:
+
+    - [P1] 字下げしたコード例
+    VERDICT: NEEDS_FIX
+  - 引用と表:
+    > - [P1] 引用の中
+    | 項目 | 値 |
+    | - [P1] | VERDICT: NEEDS_FIX |
+
+## 検証結果
+${skip_line}
+VERDICT: CLEAN"
+issue93_embedded_want="- [P3] コード例と囲みを含む軽微な指摘
+  - 囲みの中の擬似指摘と判定行:
+    \`\`\`md
+    - [P1] 囲みの中の例
+    VERDICT: NEEDS_FIX
+    \`\`\`
+  - 4空白字下げのコード例:
+
+    - [P1] 字下げしたコード例
+    VERDICT: NEEDS_FIX
+  - 引用と表:
+    > - [P1] 引用の中
+    | 項目 | 値 |
+    | - [P1] | VERDICT: NEEDS_FIX |"
+followup_case 'issue93-囲みと4字下げ内のP1とVERDICTは本文に写る' 0 "$issue93_embedded_want" "$issue93_embedded"
+severity_case 'issue93-囲みと4字下げ内のP1とVERDICTは判定不変' CLEAN '0 0 0 1' "$issue93_embedded"
+followup_case 'issue93-終端の後ろの囲みと字下げは入らない' 0 \
+  "- [P2] 最初の指摘${nl}    - 4空白の子A${nl}${nl}- [P3] 2つ目の指摘${nl}    - 4空白の子B" \
+  "- [P2] 最初の指摘${nl}    - 4空白の子A${nl}- [P1] 重大な指摘${nl}    - P1の4空白の子${nl}    \`\`\`${nl}    p1_code()${nl}    \`\`\`${nl}## まとめ${nl}    まとめの4空白${nl}- [P3] 2つ目の指摘${nl}    - 4空白の子B${nl}----${nl}    区切り後の4空白${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue93-空白とタブ混在の兄弟項目が同じ幅にそろう' 0 \
+  "- [P2] 2字下げの指摘${nl}  - 空白4個${nl}  - 空白2とタブ${nl}  - 空白1とタブ${nl}  - タブ1個${nl}      - 空白8個${nl}      - 空白4とタブ${nl}      - タブ2個${nl}${nl}- [P3] 字下げなしの指摘${nl}${tab}- タブのまま${nl}    - 空白4個のまま" \
+  "  - [P2] 2字下げの指摘${nl}    - 空白4個${nl}  ${tab}- 空白2とタブ${nl} ${tab}- 空白1とタブ${nl}${tab}- タブ1個${nl}        - 空白8個${nl}    ${tab}- 空白4とタブ${nl}${tab}${tab}- タブ2個${nl}- [P3] 字下げなしの指摘${nl}${tab}- タブのまま${nl}    - 空白4個のまま${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue93-閉じた囲み内の4字下げフェンス例に余計な行を足さない' 0 \
+  "- [P2] フェンス例を含む指摘${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}\`\`\`" \
+  "- [P2] フェンス例を含む指摘${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}\`\`\`"
+followup_case 'issue93-HTMLコメント内の囲み記号に余計な行を足さない' 0 \
+  "- [P2] HTMLコメントを含む指摘${nl}<!--${nl}\`\`\`${nl}-->" \
+  "- [P2] HTMLコメントを含む指摘${nl}<!--${nl}\`\`\`${nl}-->"
+followup_case 'issue93-閉じないコード囲みも閉じ行を補わず元の行を写す' 0 \
+  "- [P2] 途中で切れた2字下げ指摘${nl}  ~~~~sh${nl}  echo hi" \
+  "  - [P2] 途中で切れた2字下げ指摘${nl}    ~~~~sh${nl}    echo hi${nl}   ${nl}${tab}"
+followup_case 'issue93-2字下げ指摘のMakefileコード例で先頭タブを保つ' 0 \
+  "- [P2] Makefile の例${nl}\`\`\`makefile${nl}all:${nl}${tab}@echo ok${nl}  @echo one${nl}  @echo zero${nl} ${tab}@echo three${nl}\`\`\`" \
+  "  - [P2] Makefile の例${nl}  \`\`\`makefile${nl}  all:${nl}  ${tab}@echo ok${nl} ${tab}@echo one${nl}${tab}@echo zero${nl}   ${tab}@echo three${nl}  \`\`\`${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue93-入れ子フェンス内のタブ保持と囲み記号行の幅合わせ' 0 \
+  "- [P2] 入れ子フェンスと囲み外の混在${nl}  \`\`\`\`md${nl}  ${tab}\`\`\`makefile${nl}  all:${nl}  ${tab}@echo nested${nl}  ${tab}\`\`\`${nl}  \`\`\`\`${nl}  - 外の項目" \
+  "  - [P2] 入れ子フェンスと囲み外の混在${nl}${tab}\`\`\`\`md${nl}    ${tab}\`\`\`makefile${nl}    all:${nl}    ${tab}@echo nested${nl}    ${tab}\`\`\`${nl}    \`\`\`\`${nl}  ${tab}- 外の項目${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue93-入れ子Python囲みの外側タブと空白の幅合わせ' 0 \
+  "- [P2] Python の例${nl}  \`\`\`python${nl}  x = 1${nl}  x += 1${nl}  \`\`\`" \
+  "  - [P2] Python の例${nl}    \`\`\`python${nl}    x = 1${nl}  ${tab}x += 1${nl}    \`\`\`${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue93-囲み内の開き幅をまたぐ先頭タブの分離' 0 \
+  "- [P2] 開き幅2をまたぐタブ（drop2）${nl}\`\`\`py${nl}  x = 1${nl}  ${tab}y = 2${nl}\`\`\`${nl}${nl}- [P3] 開き幅2をまたぐタブ（drop1）${nl} \`\`\`py${nl}   x = 1${nl} \`\`\`" \
+  "  - [P2] 開き幅2をまたぐタブ（drop2）${nl}  \`\`\`py${nl}${tab}x = 1${nl}${tab}${tab}y = 2${nl}  \`\`\`${nl} - [P3] 開き幅2をまたぐタブ（drop1）${nl}  \`\`\`py${nl}${tab}x = 1${nl}  \`\`\`${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue93-浅い開きと複数囲みの境界' 0 \
+  "- [P2] 浅い開きと複数囲みの境界${nl}\`\`\`py${nl}  z = 0${nl}\`\`\`${nl}\`\`\`py${nl}  a = 1${nl}   b = 2${nl}\`\`\`${nl}   \`\`\`py${nl} c = 3${nl}d = 4${nl}${nl}   ${tab}e = 5${nl}   \`\`\`" \
+  "   - [P2] 浅い開きと複数囲みの境界${nl}\`\`\`py${nl}  z = 0${nl}\`\`\`${nl} \`\`\`py${nl}   a = 1${nl}${tab}b = 2${nl} \`\`\`${nl}      \`\`\`py${nl}    c = 3${nl}  d = 4${nl}${nl}      ${tab}e = 5${nl}      \`\`\`${nl}VERDICT: NEEDS_FIX"
 # 長い区切り線（* 5000 個など）で行の長さに比例する時間で終わること（旧式の総当たりでは 20 秒以上かかり超過する一方、線形時間なら数ミリ秒で終わる）
 "$LANES_PY" -I -c 'import pathlib, sys
 lines = ["*" * 5000, "_" * 5000] + ["*" * 50000] * 10 + ["- __P2" + "_" * 30000 + "a"] * 5 + ["- [P2" + " " * 25000 + "a" * 25000, "- [P2・" + "a" * 30000] + ["VERDICT: CLEAN"]

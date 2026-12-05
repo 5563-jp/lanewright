@@ -741,18 +741,23 @@ def indent_width(line):
         else:
             break
     return w
-lines, validation_lines, accepted_at, fence, width = [], [], [], None, 0
+lines, validation_lines, accepted_at, in_fence, fence, width, fence_indent = [], [], [], {}, None, 0, 0
 for i, line in enumerate(raw_lines):
     stripped = line.strip()
     marker = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
     if marker:
         token, suffix = marker.groups()
         if fence is None:
-            fence, width = token[0], len(token)
+            fence, width, fence_indent = token[0], len(token), indent_width(line)
         elif token[0] == fence and len(token) >= width and not suffix.strip():
             fence = None
+        else:
+            in_fence[i] = fence_indent
         continue
-    if fence is not None or indent_width(line) >= 4 or stripped.startswith(">"):
+    if fence is not None:
+        in_fence[i] = fence_indent
+        continue
+    if indent_width(line) >= 4 or stripped.startswith(">"):
         continue
     if stripped.startswith("|"):
         # 表の判定文字列は採用しないが、テンプレ指定の検証結果表は不足の判定に使う。
@@ -810,13 +815,16 @@ for line, at in zip(lines, accepted_at):
                 level = int(mark[1])
     if level is not None:
         findings[level] += 1
-        block = [level, [line]]
-        blocks.append(block)
-    elif block is not None:
-        if re.match(r"^(?:[-*+]\s+)?(?:VERDICT:|#{1,6}\s|----)", line):
-            block = None
+        if block is not None:
+            block[1] = at
+        if level >= 2:
+            block = [at, len(raw_lines)]
+            blocks.append(block)
         else:
-            block[1].append(line)
+            block = None
+    elif block is not None and re.match(r"^(?:[-*+]\s+)?(?:VERDICT:|#{1,6}\s|----)", line):
+        block[1] = at
+        block = None
     # 番号付きリストの判定例は採用しない。従来の箇条書き・太字・行内コードは許可する。
     candidate = re.sub(r"^[-*+]\s+", "", line)
     for wrapper in ("**", "`"):
@@ -830,9 +838,41 @@ if re.fullmatch(r"P[0-3]", mode):
     print(findings[int(mode[1])])
     sys.exit(0)
 if mode == "followups":
-    saved = ["\n".join(body) for level, body in blocks if level >= 2]
-    if not saved:
+    # 塊の始まりと終わりは判定と同じ行番号で決め、中身は元の行（字下げ・入れ子・コードの囲み・引用・表・途中の空行）をそのまま写す。
+    # 1 行目は従来どおり前後の空白類を外し、1 行目が 1〜3 桁字下げされていれば、コードの囲みの中はその開きの字下げ幅までを外側、
+    # その先をコード自身として分けて外側だけを max(0, 外側の幅 - drop) にそろえ（桁をまたぐタブはまたいだ分を空白に直し、コード自身は
+    # タブを含めそのまま保ち）、囲みの開き・閉じと囲みの外の行は先頭幅が max(0, 元の幅 - drop) にそろうよう左へ寄せる。
+    if not blocks:
         sys.exit(1)
+    def dedent(i, drop):
+        s = raw_lines[i]
+        if not drop:
+            return s
+        limit = in_fence.get(i)
+        if limit is None:
+            return " " * max(0, indent_width(s) - drop) + s.lstrip(" \t")
+        w = carry = pos = 0
+        while pos < len(s) and w < limit:
+            if s[pos] == " ":
+                w += 1
+            elif s[pos] == "\t":
+                step = 4 - w % 4
+                if w + step <= limit:
+                    w += step
+                else:
+                    carry = w + step - limit
+                    w = limit
+            else:
+                break
+            pos += 1
+        return " " * (max(0, w - drop) + carry) + s[pos:]
+    saved = []
+    for start, end in blocks:
+        drop = indent_width(raw_lines[start])
+        body = [raw_lines[start].strip()] + [dedent(i, drop) for i in range(start + 1, end)]
+        while len(body) > 1 and not body[-1].strip():
+            body.pop()
+        saved.append("\n".join(body))
     print("\n\n".join(saved))
     sys.exit(0)
 text = "\n".join(lines)
