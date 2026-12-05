@@ -407,9 +407,10 @@ has "$L/ro-r2.evidence.md" 'モード: full'
 argcheck "役を変えた回に前回の未解決指摘が引き継がれない" '"# 前回の未解決指摘" in a[-1] and "認証の不具合" in a[-1]' '"再レビュー（round 2・delta" not in a[-1]'
 pass "前回 NEEDS_FIX でも、役を変えた回は差分でなく全体を見る（前回の指摘は引き継ぐ）"
 newrepo fu; L="$wt/logs"
-STUB_AGY_RESPONSE=$'- [P2] 文言の残件\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: NEEDS_FIX' grv 0 fu-r3
+STUB_AGY_RESPONSE=$'- [P2] 文言の残件\\n  - 子の補足\\n\\n前回 P2「古い指摘」: 解消済み\\n| 検証 | 結果 |\\n|---|---|\\n| unit | PASS |\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: NEEDS_FIX' grv 0 fu-r3
 has "$L/fu-r3.done" 'VERDICT: CLEAN'; has "$L/fu-r3.done" 'gate=MERGE_WITH_FOLLOWUP'
-has "$L/fu.followups.md" '文言の残件'
+has "$L/fu.followups.md" '文言の残件'; has "$L/fu.followups.md" '  - 子の補足'
+hasnt "$L/fu.followups.md" '解消済み'; hasnt "$L/fu.followups.md" '| unit | PASS |'
 pass "round 3 以降の P2 は後回し票に保存して通す（必須検証の成功行あり）"
 # 最終の VERDICT 行が無い応答は、round 3 以降・必須検証の使い回し（COMPLETE）・P2 だけでも合格に昇格しない
 # （EXIT:3・VERDICT: NONE。後回し票・再利用の記録を残さず、次の起動も同じ head の結果として省略しない）。

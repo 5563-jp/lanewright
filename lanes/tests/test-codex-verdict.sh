@@ -711,6 +711,74 @@ followup_case 'issue93-囲み内の開き幅をまたぐ先頭タブの分離' 0
 followup_case 'issue93-浅い開きと複数囲みの境界' 0 \
   "- [P2] 浅い開きと複数囲みの境界${nl}\`\`\`py${nl}  z = 0${nl}\`\`\`${nl}\`\`\`py${nl}  a = 1${nl}   b = 2${nl}\`\`\`${nl}   \`\`\`py${nl} c = 3${nl}d = 4${nl}${nl}   ${tab}e = 5${nl}   \`\`\`" \
   "   - [P2] 浅い開きと複数囲みの境界${nl}\`\`\`py${nl}  z = 0${nl}\`\`\`${nl} \`\`\`py${nl}   a = 1${nl}${tab}b = 2${nl} \`\`\`${nl}      \`\`\`py${nl}    c = 3${nl}  d = 4${nl}${nl}      ${tab}e = 5${nl}      \`\`\`${nl}VERDICT: NEEDS_FIX"
+# Issue #95 (1): 字下げされた箇条書き指摘と囲み外の箇条書き行で、記号直後のタブを元の本文の桁幅の空白にしてから左へ寄せる（drop=0 と囲み内は不変）
+followup_case 'issue95-1-1字下げ箇条書き記号直後タブとPython囲み' 0 \
+  "-  [P2] 例${nl}    \`\`\`python${nl}    x = 1${nl}   x += 1${nl}    \`\`\`" \
+  " -${tab}[P2] 例${nl}     \`\`\`python${nl}     x = 1${nl}${tab}x += 1${nl}     \`\`\`${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-1-子項目と番号付き記号直後タブと対照の囲み内・drop0' 0 \
+  "-  [P2] 親の指摘${nl}  -    子のハイフン${nl}  *    子のアスタ${nl}  +    子のプラス${nl}  10.  子の番号ドット${nl}  2)   子の番号括弧${nl}    \`\`\`sh${nl}    -${tab}in_fence_tab${nl}    \`\`\`${nl}${nl}-${tab}[P3] drop0はそのまま${nl}  -${tab}drop0の子もそのまま" \
+  " -${tab}[P2] 親の指摘  ${nl}   -${tab}子のハイフン${nl}   *${tab}子のアスタ${nl}   +${tab}子のプラス${nl}   10.${tab}子の番号ドット${nl}   2)${tab}子の番号括弧${nl}     \`\`\`sh${nl}     -${tab}in_fence_tab${nl}     \`\`\`${nl}-${tab}[P3] drop0はそのまま${nl}  -${tab}drop0の子もそのまま${nl}VERDICT: NEEDS_FIX"
+# Issue #95 (2): 判定では閉じたと数えるが表示では閉じていない囲み（開きより 4 桁以上深い閉じ記号のみ）に閉じ行を 1 行補う
+followup_case 'issue95-2-4空白の閉じ記号のみで本物の閉じ行が無い囲みを閉じる' 0 \
+  "- [P2] 例${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}\`\`\`" \
+  "- [P2] 例${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-2-字下げ指摘と長いチルダ囲みの未閉鎖補完' 0 \
+  "- [P2] 字下げチルダ例${nl}  ~~~~md${nl}  例:${nl}      ~~~~${nl}  ~~~~" \
+  "  - [P2] 字下げチルダ例${nl}    ~~~~md${nl}    例:${nl}        ~~~~${nl}   ${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-2-対照-本物の閉じ行もあるr2の例と通常の閉じた囲みは何も足さない' 0 \
+  "- [P2] r2の例${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}\`\`\`${nl}VERDICT: NEEDS_FIX" \
+  "- [P2] r2の例${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}\`\`\`${nl}VERDICT: NEEDS_FIX"
+parse_case review 'VERDICT: NONE' "- [P2] r2の例${nl}\`\`\`md${nl}例:${nl}    \`\`\`${nl}\`\`\`${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-2-対照-普通に閉じた囲みは何も足さない' 0 \
+  "- [P2] 普通の囲み${nl}  \`\`\`ts${nl}  const ok = true${nl}  \`\`\`" \
+  "- [P2] 普通の囲み${nl}  \`\`\`ts${nl}  const ok = true${nl}  \`\`\`${nl}VERDICT: NEEDS_FIX"
+# Issue #95 (3): 箇条書き指摘では空行の後に項目本文の桁より浅い行が来たら手前で止め、見出し形・非箇条書き形・空行なし・項目内の表や段落は保つ
+issue95_3_body="- [P2] 最後の指摘
+  - 子の補足
+  | 項目内の表 | 値 |
+  |---|---|
+  | a | 1 |
+
+  空行をはさんだ項目内の段落
+
+  \`\`\`ts
+  const a = 1
+
+const shallow_in_fence = 2
+  \`\`\`
+
+前回 P2「古い指摘」: 解消済み（src/a.ts:10）
+RESOLVED_PREVIOUS_FINDINGS: YES
+
+| 検証 | 結果 |
+|---|---|
+| typecheck | PASS |
+| unit | PASS |
+
+一時フォルダの後始末を確認した。
+${skip_line}
+VERDICT: CLEAN"
+issue95_3_want="- [P2] 最後の指摘
+  - 子の補足
+  | 項目内の表 | 値 |
+  |---|---|
+  | a | 1 |
+
+  空行をはさんだ項目内の段落
+
+  \`\`\`ts
+  const a = 1
+
+const shallow_in_fence = 2
+  \`\`\`"
+followup_case 'issue95-3-箇条書き指摘の後ろの解消確認・検証表・後始末を落とす' 0 "$issue95_3_want" "$issue95_3_body"
+severity_case 'issue95-3-判定と件数は変わらない' CLEAN '0 0 0 1' "- [P3] 最後の軽微な指摘${nl}  - 子の行${nl}${nl}前回 P2「古い指摘」: 解消済み${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}| unit | PASS |${nl}${skip_line}${nl}VERDICT: CLEAN"
+followup_case 'issue95-3-番号付きとタブ記号の箇条書き指摘でも項目外を落とす' 0 \
+  "1. [P2] 番号付き指摘${nl}   子の行${nl}${nl}-  [P3] タブ記号の指摘${nl}   3桁の子" \
+  "1. [P2] 番号付き指摘${nl}   子の行${nl}${nl}  2桁は項目外なので落ちる${nl} -${tab}[P3] タブ記号の指摘${nl}    3桁の子${nl}${nl}   元の3桁は元の本文桁4より浅いので落ちる${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue95-3-対照-空行なしの浅い行と見出し形・非箇条書き形は従来どおり写す' 0 \
+  "- [P2] 空行なしの指摘${nl}${skip_line}${nl}${nl}### [P2] 見出しの指摘${nl}本文${nl}${nl}前回 P2: 解消済み${nl}| unit | PASS |${nl}${nl}[P3] 箇条書きでない指摘${nl}${nl}後始末の行" \
+  "- [P2] 空行なしの指摘${nl}${skip_line}${nl}### [P2] 見出しの指摘${nl}本文${nl}${nl}前回 P2: 解消済み${nl}| unit | PASS |${nl}[P3] 箇条書きでない指摘${nl}${nl}後始末の行${nl}VERDICT: NEEDS_FIX"
 # 長い区切り線（* 5000 個など）で行の長さに比例する時間で終わること（旧式の総当たりでは 20 秒以上かかり超過する一方、線形時間なら数ミリ秒で終わる）
 "$LANES_PY" -I -c 'import pathlib, sys
 lines = ["*" * 5000, "_" * 5000] + ["*" * 50000] * 10 + ["- __P2" + "_" * 30000 + "a"] * 5 + ["- [P2" + " " * 25000 + "a" * 25000, "- [P2・" + "a" * 30000] + ["VERDICT: CLEAN"]

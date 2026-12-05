@@ -838,19 +838,41 @@ if re.fullmatch(r"P[0-3]", mode):
     print(findings[int(mode[1])])
     sys.exit(0)
 if mode == "followups":
-    # 塊の始まりと終わりは判定と同じ行番号で決め、中身は元の行（字下げ・入れ子・コードの囲み・引用・表・途中の空行）をそのまま写す。
-    # 1 行目は従来どおり前後の空白類を外し、1 行目が 1〜3 桁字下げされていれば、コードの囲みの中はその開きの字下げ幅までを外側、
-    # その先をコード自身として分けて外側だけを max(0, 外側の幅 - drop) にそろえ（桁をまたぐタブはまたいだ分を空白に直し、コード自身は
-    # タブを含めそのまま保ち）、囲みの開き・閉じと囲みの外の行は先頭幅が max(0, 元の幅 - drop) にそろうよう左へ寄せる。
+    # 塊の始まりと終わりは判定と同じ行番号で決め、中身は元の行（字下げ・入れ子・コードの囲み・引用・表・途中の空行）から写す。
+    # - 箇条書きの指摘は、囲みの外で空行の後にその項目の本文開始桁（元の本文の桁）より浅い空でない行が来たら、その手前で写すのをやめる。
+    # - 1 行目が 1〜3 桁字下げされていれば塊全体を左へ寄せる。このとき 1 行目と囲みの外の箇条書き行は、記号直後の空白・タブを元の本文の桁で
+    #   数えた幅の空白に直してから左へ寄せ、項目本文の開始桁が「元の桁 - drop」になるようにする（drop=0 と囲みの中の行は変えない）。
+    #   コードの囲みの中はその開きの字下げ幅までを外側、その先をコード自身として分けて外側だけを max(0, 外側の幅 - drop) にそろえる。
+    # - 判定側ではその塊の終わりで囲みが閉じているのに、表示寄りの数え方（開きより 4 桁以上深い閉じ記号を閉じに数えない）で開いたままなら、
+    #   末尾の空行を落とした後に、左寄せ後の開き行と同じ字下げ・同じ記号と長さの閉じ行を 1 行足す。
     if not blocks:
         sys.exit(1)
-    def dedent(i, drop):
+    bullet_re = re.compile(r"^([ \t]*)([-*+]|[0-9]+[.)])([ \t]+)(.*)$")
+    def advance_cols(text, col=0):
+        for ch in text:
+            if ch == " ":
+                col += 1
+            elif ch == "\t":
+                col += 4 - col % 4
+            else:
+                break
+        return col
+    def dedent(i, drop, is_first=False):
         s = raw_lines[i]
         if not drop:
-            return s
+            return s.strip() if is_first else s
         limit = in_fence.get(i)
         if limit is None:
-            return " " * max(0, indent_width(s) - drop) + s.lstrip(" \t")
+            m = bullet_re.match(s)
+            if m:
+                lead, mk, ws, rest = m.groups()
+                w0 = advance_cols(lead)
+                col = w0 + len(mk)
+                end_col = advance_cols(ws, col)
+                if is_first:
+                    rest = rest.rstrip()
+                return " " * max(0, w0 - drop) + mk + " " * (end_col - col) + rest
+            return s.strip() if is_first else " " * max(0, indent_width(s) - drop) + s.lstrip(" \t")
         w = carry = pos = 0
         while pos < len(s) and w < limit:
             if s[pos] == " ":
@@ -868,10 +890,38 @@ if mode == "followups":
         return " " * (max(0, w - drop) + carry) + s[pos:]
     saved = []
     for start, end in blocks:
-        drop = indent_width(raw_lines[start])
-        body = [raw_lines[start].strip()] + [dedent(i, drop) for i in range(start + 1, end)]
+        s0 = raw_lines[start]
+        drop = indent_width(s0)
+        m0 = bullet_re.match(s0)
+        item_col = advance_cols(m0[3], advance_cols(m0[1]) + len(m0[2])) if m0 else None
+        cut = end
+        if item_col is not None:
+            saw_blank = False
+            for i in range(start + 1, end):
+                if i in in_fence:
+                    continue
+                if not raw_lines[i].strip(" \t"):
+                    saw_blank = True
+                elif saw_blank and indent_width(raw_lines[i]) < item_col:
+                    cut = i
+                    break
+                else:
+                    saw_blank = False
+        body = [dedent(start, drop, True)] + [dedent(i, drop) for i in range(start + 1, cut)]
         while len(body) > 1 and not body[-1].strip():
             body.pop()
+        if cut < len(raw_lines) or fence is None:
+            dfence, dwidth, dindent, dopen = None, 0, 0, 0
+            for i in range(start + 1, cut):
+                mk = re.match(r"^(`{3,}|~{3,})(.*)$", raw_lines[i].strip())
+                if mk:
+                    tok, suf = mk.groups()
+                    if dfence is None:
+                        dfence, dwidth, dindent, dopen = tok[0], len(tok), indent_width(raw_lines[i]), i
+                    elif tok[0] == dfence and len(tok) >= dwidth and not suf.strip() and indent_width(raw_lines[i]) < dindent + 4:
+                        dfence = None
+            if dfence is not None:
+                body.append(re.match(r"[ \t]*", dedent(dopen, drop))[0] + dfence * dwidth)
         saved.append("\n".join(body))
     print("\n\n".join(saved))
     sys.exit(0)
