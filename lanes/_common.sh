@@ -741,21 +741,21 @@ def indent_width(line):
         else:
             break
     return w
-lines, validation_lines, accepted_at, in_fence, fence, width = [], [], [], set(), None, 0
+lines, validation_lines, accepted_at, in_fence, fence, width, fence_indent = [], [], [], {}, None, 0, 0
 for i, line in enumerate(raw_lines):
     stripped = line.strip()
     marker = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
     if marker:
         token, suffix = marker.groups()
         if fence is None:
-            fence, width = token[0], len(token)
+            fence, width, fence_indent = token[0], len(token), indent_width(line)
         elif token[0] == fence and len(token) >= width and not suffix.strip():
             fence = None
         else:
-            in_fence.add(i)
+            in_fence[i] = fence_indent
         continue
     if fence is not None:
-        in_fence.add(i)
+        in_fence[i] = fence_indent
         continue
     if indent_width(line) >= 4 or stripped.startswith(">"):
         continue
@@ -839,20 +839,33 @@ if re.fullmatch(r"P[0-3]", mode):
     sys.exit(0)
 if mode == "followups":
     # 塊の始まりと終わりは判定と同じ行番号で決め、中身は元の行（字下げ・入れ子・コードの囲み・引用・表・途中の空行）をそのまま写す。
-    # 1 行目は従来どおり前後の空白類を外し、1 行目が 1〜3 桁字下げされていれば、コードの囲みの中は先頭から最大 drop 個の空白だけを外して
-    # タブ等を保ち、それ以外の行は先頭幅が max(0, 元の幅 - drop) にそろうよう左へ寄せる。
+    # 1 行目は従来どおり前後の空白類を外し、1 行目が 1〜3 桁字下げされていれば、コードの囲みの中はその開きの字下げ幅までを外側、
+    # その先をコード自身として分けて外側だけを max(0, 外側の幅 - drop) にそろえ（桁をまたぐタブはまたいだ分を空白に直し、コード自身は
+    # タブを含めそのまま保ち）、囲みの開き・閉じと囲みの外の行は先頭幅が max(0, 元の幅 - drop) にそろうよう左へ寄せる。
     if not blocks:
         sys.exit(1)
     def dedent(i, drop):
         s = raw_lines[i]
         if not drop:
             return s
-        if i in in_fence:
-            return s[len(s[:drop]) - len(s[:drop].lstrip(" ")):]
-        want = max(0, indent_width(s) - drop)
-        if s.startswith(" " * drop) and indent_width(s[drop:]) == want:
-            return s[drop:]
-        return " " * want + s.lstrip(" \t")
+        limit = in_fence.get(i)
+        if limit is None:
+            return " " * max(0, indent_width(s) - drop) + s.lstrip(" \t")
+        w = carry = pos = 0
+        while pos < len(s) and w < limit:
+            if s[pos] == " ":
+                w += 1
+            elif s[pos] == "\t":
+                step = 4 - w % 4
+                if w + step <= limit:
+                    w += step
+                else:
+                    carry = w + step - limit
+                    w = limit
+            else:
+                break
+            pos += 1
+        return " " * (max(0, w - drop) + carry) + s[pos:]
     saved = []
     for start, end in blocks:
         drop = indent_width(raw_lines[start])

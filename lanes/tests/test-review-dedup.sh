@@ -93,20 +93,22 @@ want_r93="$(cat <<'EOF_R93_WANT'
 EOF_R93_WANT
 )"
 eq followups-raw-nesting "$(tail -n +4 logs/rev-93.followups.md)" "$want_r93"
-# 閉じた囲み内の 4 空白フェンス例に余計な閉じ行を足さず、2 字下げ指摘下の Makefile コード例の先頭タブを保つ
+# 閉じた囲み内の 4 空白フェンス例に余計な閉じ行を足さず、Makefile 例の先頭タブ保持と入れ子 Python 例の外側タブ分離を両立する
 cat <<'EOF_R93_F1' > logs/r93-f1.log
   - [P2] **Makefile の例**
   ```makefile
   all:
   	@echo ok
   ```
-
+EOF_R93_F1
+printf '\n  - [P2] **Python の例**\n    ```python\n    x = 1\n  \tx += 1\n    ```\n\n' >> logs/r93-f1.log
+cat <<'EOF_R93_F1B' >> logs/r93-f1.log
 - [P3] **フェンス例を含む指摘**
 ```md
 例:
     ```
 ```
-EOF_R93_F1
+EOF_R93_F1B
 cat <<'EOF_R93_F2' > logs/r93-f2.log
 - [P3] **次の回の指摘**
   - **場所:** `src/ok.ts:10`
@@ -119,21 +121,32 @@ fix2_state="$("$LANES_PY" -I - logs/rev-93-fix2.followups.md <<'PY_FIX2_CHK'
 import pathlib, re, sys
 lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
 has_tab = "\t@echo ok" in lines
-fenced, r4_outside = False, False
+fenced, r4_outside, in_py, py_lines = False, False, False, []
 for ln in lines:
     m = re.match(r"^ {0,3}(`{3,})(.*)$", ln)
     if m:
         if not fenced and "`" not in m.group(2):
             fenced = True
+            in_py = m.group(2).strip() == "python"
         elif fenced and not m.group(2).strip():
-            fenced = False
+            fenced = in_py = False
         continue
+    if in_py:
+        py_lines.append(("  " + ln[1:]) if ln.startswith("\t") else (ln[2:] if ln.startswith("  ") else ln.lstrip(" ")))
     if ln.startswith("## round 4（") and not fenced:
         r4_outside = True
-print(f"tab={has_tab} fenced={fenced} r4_outside={r4_outside}")
+py_ok = False
+if py_lines:
+    try:
+        ns = {}
+        exec(compile("\n".join(py_lines) + "\n", "<followup>", "exec"), ns)
+        py_ok = ns.get("x") == 2 and py_lines == ["x = 1", "x += 1"]
+    except SyntaxError:
+        py_ok = False
+print(f"tab={has_tab} py_ok={py_ok} fenced={fenced} r4_outside={r4_outside}")
 PY_FIX2_CHK
 )"
-eq followups-fix2-tab-and-fence "$fix2_state" "tab=True fenced=False r4_outside=True"
+eq followups-fix2-tab-and-fence "$fix2_state" "tab=True py_ok=True fenced=False r4_outside=True"
 eq delta-note    "$(rvd_delta_note . "${h1:0:12}" 3 | grep -c 'round 3 以降')" 1
 eq unresolved-format "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" | grep -c '箇条書き・引用・表・コードブロック・行内コード・太字にしない')" 1
 # 解消を確かめた行に重大度の印を付けると今回の指摘として数えられ、本文が CLEAN でも NEEDS_FIX になる。書き方を指示に入れる
