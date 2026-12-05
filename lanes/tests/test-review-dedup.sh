@@ -147,6 +147,99 @@ print(f"tab={has_tab} py_ok={py_ok} fenced={fenced} r4_outside={r4_outside}")
 PY_FIX2_CHK
 )"
 eq followups-fix2-tab-and-fence "$fix2_state" "tab=True py_ok=True fenced=False r4_outside=True"
+# Issue #95: (1) 記号直後タブの箇条書きから取り出したコード行の一致、(2) 4 空白閉じ記号のみの囲みの閉じ補完と次 round 見出しの囲み外維持、(3) 末尾の解消確認・検証表の除去
+printf ' -\t[P2] 例\n     ```python\n     x = 1\n\tx += 1\n     ```\n   -\t子の項目\n        子の続き\n\n' > logs/r95-1.log
+cat <<'EOF_R95_1B' >> logs/r95-1.log
+- [P3] フェンス例のみの未閉鎖指摘
+```md
+例:
+    ```
+
+前回 P2「並び順」: 解消済み
+RESOLVED_PREVIOUS_FINDINGS: YES
+| 検証 | 結果 |
+|---|---|
+| unit | PASS |
+後始末を確認した。
+CHECKS: typecheck=PASS lint=PASS unit=PASS build=SKIP
+VERDICT: CLEAN
+EOF_R95_1B
+rvd_write_followups logs/r95-1.log logs/rev-95.followups.md 3 ccc rev-95-r3
+rvd_write_followups logs/r93-f2.log logs/rev-95.followups.md 4 ddd rev-95-r4
+r95_state="$("$LANES_PY" -I - logs/r95-1.log logs/rev-95.followups.md <<'PY_R95_CHK'
+import pathlib, re, sys
+
+def extract_first_item_py(lines):
+    # CommonMark の箇条書き項目とコード囲みの桁規則で最初の項目の python コード行を取り出す
+    def cols(s, c=0):
+        for ch in s:
+            if ch == " ": c += 1
+            elif ch == "\t": c += 4 - c % 4
+            else: break
+        return c
+    def strip_cols(s, target):
+        c = pos = 0
+        while pos < len(s) and c < target:
+            if s[pos] == " ": c += 1; pos += 1
+            elif s[pos] == "\t":
+                step = 4 - c % 4
+                if c + step <= target: c += step; pos += 1
+                else: return " " * (c + step - target) + s[pos + 1:]
+            else: return None
+        return s[pos:] if c >= target else None
+    for idx, ln in enumerate(lines):
+        m = re.match(r"^([ \t]*)([-*+])([ \t]+)(.*)$", ln)
+        if m and "[P2]" in m.group(4):
+            w = cols(m.group(3), cols(m.group(1)) + len(m.group(2)))
+            fenced, fi, out = False, 0, []
+            for sub in lines[idx + 1:]:
+                if not sub.strip(" \t"):
+                    if fenced: out.append("")
+                    continue
+                inner = strip_cols(sub, w)
+                if inner is None:
+                    break
+                fm = re.match(r"^( {0,3})(`{3,})(.*)$", inner)
+                if fm:
+                    if not fenced and "`" not in fm.group(3):
+                        fenced, fi = True, len(fm.group(1))
+                    elif fenced and not fm.group(3).strip():
+                        return out
+                    continue
+                if fenced:
+                    pad = min(fi, len(inner) - len(inner.lstrip(" ")))
+                    out.append(inner[pad:])
+            return out
+    return []
+
+orig_lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+saved_text = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+saved_lines = saved_text.splitlines()
+orig_py = extract_first_item_py(orig_lines)
+saved_py = extract_first_item_py(saved_lines)
+code_same = orig_py == ["x = 1", "x += 1"] and saved_py == orig_py
+
+fenced, fchar, flen, findent, r4_outside = False, "", 0, 0, False
+for ln in saved_lines:
+    ind = len(ln) - len(ln.lstrip(" "))
+    m = re.match(r"^[ ]*(`{3,}|~{3,})(.*)$", ln)
+    if m:
+        tok, suf = m.groups()
+        if not fenced and ind < 4:
+            fenced, fchar, flen, findent = True, tok[0], len(tok), ind
+            continue
+        if fenced and tok[0] == fchar and len(tok) >= flen and not suf.strip() and ind < findent + 4:
+            fenced = False
+            continue
+    if ln.startswith("## round 4（") and not fenced:
+        r4_outside = True
+
+trimmed = all(x not in saved_text for x in ("解消済み", "RESOLVED_PREVIOUS_FINDINGS", "| unit | PASS |", "後始末を確認した", "CHECKS:"))
+child_kept = "  -    子の項目\n       子の続き" in saved_text
+print(f"code_same={code_same} child_kept={child_kept} fenced={fenced} r4_outside={r4_outside} trimmed={trimmed}")
+PY_R95_CHK
+)"
+eq followups-issue95 "$r95_state" "code_same=True child_kept=True fenced=False r4_outside=True trimmed=True"
 eq delta-note    "$(rvd_delta_note . "${h1:0:12}" 3 | grep -c 'round 3 以降')" 1
 eq unresolved-format "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" | grep -c '箇条書き・引用・表・コードブロック・行内コード・太字にしない')" 1
 # 解消を確かめた行に重大度の印を付けると今回の指摘として数えられ、本文が CLEAN でも NEEDS_FIX になる。書き方を指示に入れる
