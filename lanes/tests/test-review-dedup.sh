@@ -93,6 +93,43 @@ want_r93="$(cat <<'EOF_R93_WANT'
 EOF_R93_WANT
 )"
 eq followups-raw-nesting "$(tail -n +4 logs/rev-93.followups.md)" "$want_r93"
+# 1 回目が閉じないコード囲みで終わり、2 回目に正常な本文を同じ票へ書き足したとき、2 回目の見出しと指摘が囲みの外に出る
+cat <<'EOF_R93_U1' > logs/r93-u1.log
+- [P2] **途中で切れた指摘**
+```ts
+const broken = 1
+EOF_R93_U1
+cat <<'EOF_R93_U2' > logs/r93-u2.log
+- [P3] **次の正常な回の指摘**
+  - **場所:** `src/ok.ts:10`
+
+VERDICT: CLEAN
+EOF_R93_U2
+rvd_write_followups logs/r93-u1.log logs/rev-93-unclosed.followups.md 3 aaa rev-93-r3
+rvd_write_followups logs/r93-u2.log logs/rev-93-unclosed.followups.md 4 bbb rev-93-r4
+unclosed_state="$("$LANES_PY" -I - logs/rev-93-unclosed.followups.md <<'PY_FENCE_CHK'
+import pathlib, re, sys
+lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+fence, width, r4_outside, p3_outside = None, 0, False, False
+for line in lines:
+    s = line.strip()
+    m = re.match(r"^(`{3,}|~{3,})(.*)$", s)
+    if m:
+        tok, suf = m.groups()
+        if fence is None:
+            fence, width = tok[0], len(tok)
+        elif tok[0] == fence and len(tok) >= width and not suf.strip():
+            fence = None
+        continue
+    if line.startswith("## round 4（") and fence is None:
+        r4_outside = True
+    if line.startswith("- [P3] **次の正常な回の指摘**") and fence is None:
+        p3_outside = True
+print(f"fence={fence} r4={r4_outside} p3={p3_outside}")
+PY_FENCE_CHK
+)"
+eq followups-unclosed-next-round "$unclosed_state" "fence=None r4=True p3=True"
+eq followups-unclosed-both-counted "$(lanes_parse_review logs/rev-93-unclosed.followups.md P3)" 1
 eq delta-note    "$(rvd_delta_note . "${h1:0:12}" 3 | grep -c 'round 3 以降')" 1
 eq unresolved-format "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" | grep -c '箇条書き・引用・表・コードブロック・行内コード・太字にしない')" 1
 # 解消を確かめた行に重大度の印を付けると今回の指摘として数えられ、本文が CLEAN でも NEEDS_FIX になる。書き方を指示に入れる
@@ -604,6 +641,25 @@ for index, prefix in enumerate(('', '+ ', '* ', '- ', '1. ', '2) ', '**')):
 (wt/'logs'/'writefail.followups.md').mkdir()
 r, argv, done = launch(wt, 'writefail-r3', body='[P2] 保存不能の残件\nVERDICT: NEEDS_FIX')
 check('後回し票保存失敗-合格禁止', r.returncode == 3 and 'VERDICT: NONE' in done)
+# Issue #93: round 3 以降の Codex レビューでコード囲みが閉じないまま終わっても、次の回の見出しと指摘を囲みに巻き込まず、
+# かつ P0/P1 同居時の STOP_P0P1 や作業ツリー変更時の EXIT:4 を変えない
+wt_uf, _ = repo('unclosed-fence-codex')
+r, argv, done = launch(wt_uf, 'uf-r3', body='- [P2] 途切れた指摘\n```ts\nconst x = 1')
+check('閉じない囲み-r3はEXIT3かつNONE', r.returncode == 3 and 'VERDICT: NONE' in done and 'gate=FIX' in done)
+r, argv, done = launch(wt_uf, 'uf-r4', body='- [P3] 次の正常な指摘\n  - 補足\n'+skip_line+'\nVERDICT: CLEAN')
+uf_lines = (wt_uf / 'logs' / 'uf.followups.md').read_text().splitlines()
+uf_fences = [ln.strip() for ln in uf_lines if ln.strip().startswith('```')]
+check('閉じない囲みの次の回も囲みの外で読める',
+      r.returncode == 0 and 'VERDICT: CLEAN' in done and len(uf_fences) == 2 and uf_fences[1] == '```'
+      and any(ln.startswith('## round 4（') for ln in uf_lines[uf_lines.index('```') + 1:])
+      and '- [P3] 次の正常な指摘' in uf_lines[uf_lines.index('```') + 1:])
+r, argv, done = launch(wt_uf, 'ufp1-r3', body='- [P1] 重大な指摘\n- [P2] 軽微な指摘\n```ts\nconst x = 1')
+check('閉じない囲み+P1同居でもSTOP_P0P1維持', r.returncode == 3 and 'VERDICT: NONE' in done and 'gate=STOP_P0P1' in done)
+r, argv, done = launch(wt_uf, 'ufrc7-r3', body='- [P2] 軽微な指摘\n```ts\nconst x = 1', rc=7)
+check('閉じない囲み+CLI非0終了でもEXIT7維持', r.returncode == 7 and 'VERDICT: NONE' in done and 'gate=FIX' in done)
+wt_uf_dirty, _ = repo('unclosed-fence-dirty')
+r, argv, done = launch(wt_uf_dirty, 'ufd-r3', body='- [P2] 軽微な指摘\n```ts\nconst x = 1', mutation='overwrite')
+check('閉じない囲み+作業ツリー変更でもEXIT4維持', r.returncode == 4 and 'VERDICT: NEEDS_FIX' in done and 'gate=FIX' in done)
 for claude in (False, True):
     for mutation in ('overwrite', 'commit', 'empty-commit', 'untracked', 'chmod', 'stage', 'delete', 'symlink'):
         wt, base = repo(f'mutation-{claude}-{mutation}')
