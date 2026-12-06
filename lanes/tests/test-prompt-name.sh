@@ -14,9 +14,9 @@
 #   4. 大文字・小文字だけが違う実在の指示書名で、ファイルシステムが同一ファイルを指す環境では止まり、区別する環境では許可される
 #   5. 衝突検査の直後・記録を作る前に、指示書が実在する普通のファイルかを確かめ、未作成（大文字違いの logs/JOB.PID・logs/.LANES-RECORDS を含む）・
 #      ディレクトリ・FIFO（読み手なしでも待たない）・リンク切れでは偽の CLI を呼ばず何も作らず EXIT:2 で止まる
-#   6. 各ランチャ固有の記録・label 省略・.done 等の保護・前回の .pid / .done の不変・振り分け入口経由も仕様どおり
-#   7. ぶつからない実在の通常ファイル（logs/<label>-brief.md・logs/<label>.notes.md）では 7 つのランチャすべてで今までどおり起動する
-#   8. 1〜4 の守りを 1 つずつ外した写し・部品差し替え（関数本文の書式に依存しない形）では保護条件が崩れて赤になる
+#   6. 各ランチャ固有の記録・label 省略（別名リンク brief.md → logs/job.log を含む）・.done 等の保護・前回の .pid / .done の不変・振り分け入口経由も仕様どおり
+#   7. ぶつからない実在の通常ファイル（logs/<label>-brief.md・logs/<label>.notes.md、および空白や \ を含む一時フォルダ）では 7 つのランチャすべてで今までどおり起動する
+#   8. 守りを 1 つずつ外した写し・部品差し替え（関数本文の書式に依存しない形）では、それぞれ想定した壊れ方で保護条件が崩れて赤になる（差し替え自体の異常終了は失敗にする）
 # 偽の CLI（lanes/tests/stubs）と一時リポだけを使い、本物の CLI・ネットワークには触らない。全データを一時領域に置く。
 set -euo pipefail
 source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
@@ -55,7 +55,7 @@ fi
 
 count=0
 pass() { count=$(( count + 1 )); print -r -- "ok $count $*"; }
-fail() { print -u2 -- "FAIL: $*（$T）"; exit 1; }
+fail() { print -ru2 -- "FAIL: $*（$T）"; exit 1; }
 
 base="$T/base"; wt="$T/wt"; ext="$T/ext"; mkdir -p "$ext"
 git init -q -b main "$base"; lanes_test_assert_repo "$base"
@@ -228,6 +228,10 @@ PY
   RC="$res"
 }
 
+# run-codex.sh の --dry-run 標準出力と logs/<label>.log の prompt 行の照合（print -r のそのままの表示に合わせる）
+codex_dry_matches() { grep -qF -- "< ${(q)2} >" "$1"; }
+codex_log_matches() { grep -qxF -- "prompt: $2" "$1"; }
+
 # ぶつからない指示書が正常起動（--dry-run と本実行）して実際の指示書を読み、元の中身のまま残ることの共通検証
 # <説明> <ランチャ> <cwd> <prompt引数> <label> <実際のファイル（realpath）> <期待マーカー> [混入禁止マーカー]
 assert_allowed_run_from() {
@@ -246,7 +250,7 @@ assert_allowed_run_from() {
   (( RC == 0 )) || { cat "$T/out" "$T/err" >&2; fail "$desc [--dry-run]: EXIT:0 にならない（$RC）"; }
   [[ -f "$keep_file" && "$(<"$keep_file")" == "$marker" ]] || fail "$desc [--dry-run]: 指示書が残っていない"
   if [[ "$launcher" == run-codex.sh ]]; then
-    grep -qF -- "< ${(q)real_keep} " "$T/out" || { cat "$T/out" >&2; fail "$desc [--dry-run]: 実際の指示書パス（$real_keep）を読んでいない"; }
+    codex_dry_matches "$T/out" "$real_keep" || { cat "$T/out" >&2; fail "$desc [--dry-run]: 実際の指示書パス（$real_keep）を読んでいない"; }
   else
     grep -qF -- "$marker" "$wt/logs/$lbl.dry-run.prompt.md" || fail "$desc [--dry-run]: 組み立てたプロンプトに本文が無い"
     if [[ -n "$forbid" ]] && grep -qF -- "$forbid" "$wt/logs/$lbl.dry-run.prompt.md"; then
@@ -261,7 +265,7 @@ assert_allowed_run_from() {
     [[ -f "$wt/logs/$lbl.pid" ]] || { cat "$T/out" "$T/err" >&2; fail "$desc [run]: .pid が作られていない"; }
     [[ -f "$keep_file" && "$(<"$keep_file")" == "$marker" ]] || fail "$desc [run]: 指示書が元のまま残っていない"
     if [[ "$launcher" == run-codex.sh ]]; then
-      grep -qF -- "prompt: $real_keep" "$wt/logs/$lbl.log" || { cat "$wt/logs/$lbl.log" >&2; fail "$desc [run]: logs/$lbl.log の prompt が実際のパスでない"; }
+      codex_log_matches "$wt/logs/$lbl.log" "$real_keep" || { cat "$wt/logs/$lbl.log" >&2; fail "$desc [run]: logs/$lbl.log の prompt が実際のパスでない"; }
     else
       grep -qF -- "$marker" "$wt/logs/$lbl.prompt.md" || fail "$desc [run]: logs/$lbl.prompt.md に本文が入っていない"
       if [[ -n "$forbid" ]] && grep -qF -- "$forbid" "$wt/logs/$lbl.prompt.md"; then
@@ -274,6 +278,8 @@ assert_allowed_run_from() {
   [[ "$(cli_exec_calls)" == 1 ]] || { cat "$STUB_LOG" >&2; fail "$desc [run]: 偽 CLI がちょうど 1 回呼ばれていない"; }
   [[ -f "$keep_file" && "$(<"$keep_file")" == "$marker" ]] || fail "$desc [run]: 実行後に指示書が元のまま残っていない"
   if [[ "$launcher" == run-codex.sh ]]; then
+    codex_log_matches "$wt/logs/$lbl.log" "$real_keep" \
+      || { cat "$wt/logs/$lbl.log" >&2; fail "$desc [run]: logs/$lbl.log の prompt が実際のパスでない"; }
     [[ -f "$STUB_CODEX_STDIN" ]] && grep -qF -- "$marker" "$STUB_CODEX_STDIN" \
       || fail "$desc [run]: run-codex.sh が実際の指示書の本文を標準入力へ渡していない"
     if [[ -n "$forbid" ]] && grep -qF -- "$forbid" "$STUB_CODEX_STDIN"; then
@@ -688,9 +694,53 @@ snap_before="$(logs_snapshot "$wt/logs")"
 zsh -f "$LANES_DIR/run-review.sh" "$wt" "$wt/logs/ent2.prompt.md" ent2 --base "$base_sha" > "$T/out" 2> "$T/err" || RC=$?
 assert_blocked "run-review.sh 経由" "ent2.prompt.md" ent2 "$wt/logs/ent2.prompt.md" "入口経由 review" "$snap_before"
 assert_status_word "$LANES_DIR" ent2 NONE 14 "run-review.sh 経由 [初回 NONE]"
-pass "各ランチャ固有の記録・label 省略・記録自身の保護・前回の DONE 維持・振り分け入口経由が仕様どおり"
+# 別名のリンク（brief.md → logs/job.log）を label 省略で渡したとき、7 ランチャと 2 つの入口すべてで label=job になり衝突で止まる
+for launcher in "${ALL_LAUNCHERS[@]}"; do
+  rm -rf -- "$wt/logs" "$wt/brief.md"
+  seed_existing_records job job.log
+  body="別名リンク label 省略 $launcher"
+  print -r -- "$body" > "$wt/logs/job.log"
+  ln -s logs/job.log "$wt/brief.md"
+  snap_before="$(logs_snapshot "$wt/logs")"
+  invoke_launcher "$LANES_DIR" "$launcher" "$wt" "brief.md" ""
+  assert_blocked "$launcher [brief.md -> logs/job.log label 省略]" "job.log" job "$wt/logs/job.log" "$body" "$snap_before"
+  invoke_launcher "$LANES_DIR" "$launcher" "$T" "$wt/brief.md" "" --dry-run
+  assert_blocked "$launcher [wt/brief.md -> logs/job.log label 省略 --dry-run]" "job.log" job "$wt/logs/job.log" "$body" "$snap_before"
+done
+rm -rf -- "$wt/logs" "$wt/brief.md"; mkdir -p "$wt/logs"
+body="入口 impl 別名リンク label 省略"
+print -r -- "$body" > "$wt/logs/job.log"
+ln -s logs/job.log "$wt/brief.md"
+snap_before="$(logs_snapshot "$wt/logs")"
+: > "$STUB_LOG"; RC=0
+( cd "$wt" && zsh -f "$LANES_DIR/run-impl.sh" "$wt" "brief.md" ) > "$T/out" 2> "$T/err" || RC=$?
+assert_blocked "run-impl.sh [brief.md -> logs/job.log label 省略]" "job.log" job "$wt/logs/job.log" "$body" "$snap_before"
+assert_status_word "$LANES_DIR" job NONE 14 "run-impl.sh [brief.md -> logs/job.log job=NONE]"
+assert_status_word "$LANES_DIR" brief NONE 14 "run-impl.sh [brief.md -> logs/job.log brief=NONE]"
+: > "$STUB_LOG"; RC=0
+( cd "$wt" && zsh -f "$LANES_DIR/run-review.sh" "$wt" "brief.md" --base "$base_sha" ) > "$T/out" 2> "$T/err" || RC=$?
+assert_blocked "run-review.sh [brief.md -> logs/job.log label 省略]" "job.log" job "$wt/logs/job.log" "$body" "$snap_before"
+assert_status_word "$LANES_DIR" job NONE 14 "run-review.sh [brief.md -> logs/job.log job=NONE]"
+assert_status_word "$LANES_DIR" brief NONE 14 "run-review.sh [brief.md -> logs/job.log brief=NONE]"
+# ぶつからない別名リンク（brief.md → other/revlink-r2.md）を label 省略で run-review.sh に渡したとき、入口とランチャで系列・label が一致する
+rm -rf -- "$wt/logs" "$wt/brief.md" "$wt/other"
+mkdir -p "$wt/logs" "$wt/other"
+print -r -- "## Claude レビュー証跡（revlink-r1）" > "$wt/logs/revlink-r1.evidence.md"
+print -r -- "別名リンク経由のレビュー指示" > "$wt/other/revlink-r2.md"
+ln -s other/revlink-r2.md "$wt/brief.md"
+RC=0
+( cd "$wt" && LANES_TOOLS="claude codex" zsh -f "$LANES_DIR/run-review.sh" "$wt" "brief.md" --base "$base_sha" --dry-run ) > "$T/out" 2> "$T/err" || RC=$?
+(( RC == 0 )) || { cat "$T/out" "$T/err" >&2; fail "run-review.sh [brief.md -> other/revlink-r2.md --dry-run]: EXIT:0 にならない（$RC）"; }
+grep -qF -- "レビュー役: claude（同じ系列（revlink）の前回のレビュー役を続ける）→ run-claude-review.sh" "$T/err" \
+  || { cat "$T/err" >&2; fail "run-review.sh: リンク先の系列 revlink から前回の役 claude を選んでいない"; }
+[[ -f "$wt/logs/revlink-r2.dry-run.prompt.md" && ! -e "$wt/logs/brief.dry-run.prompt.md" ]] \
+  || fail "run-review.sh: 振り分け先ランチャの label が revlink-r2 で揃っていない"
+grep -qF -- "別名リンク経由のレビュー指示" "$wt/logs/revlink-r2.dry-run.prompt.md" \
+  || fail "run-review.sh: revlink-r2.dry-run.prompt.md に指示書本文が入っていない"
+rm -rf -- "$wt/logs" "$wt/brief.md" "$wt/other"
+pass "各ランチャ固有の記録・label 省略（別名リンクを含む）・記録自身の保護・前回の DONE 維持・振り分け入口経由が仕様どおり"
 
-# ---- 7. ぶつからない名前（logs/<label>-brief.md・logs/<label>.notes.md）なら今までどおり起動する ----
+# ---- 7. ぶつからない名前（logs/<label>-brief.md・logs/<label>.notes.md）および空白・\ を含む一時フォルダなら今までどおり起動する ----
 for launcher in "${ALL_LAUNCHERS[@]}"; do
   for naming in brief notes; do
     idx=$(( idx + 1 )); lbl="ok${idx}"
@@ -703,7 +753,35 @@ for launcher in "${ALL_LAUNCHERS[@]}"; do
   pass "$launcher: ぶつからない名前（logs/<label>-brief.md・logs/<label>.notes.md）では今までどおり動く"
 done
 
-# ---- 8. 1〜4 の守りを 1 つずつ外すと赤になることを確かめる（関数本文の書式に依存しない差し替え）----
+# 7b. 空白と \（\t や \\）を含む一時フォルダの下でも、run-codex.sh の表示照合（--dry-run・logs/<label>.log）と本文渡しが通る
+SP_ROOT="$T/lanes test\tdir\\sub"
+SP_BASE="$SP_ROOT/repo base"; SP_WT="$SP_ROOT/wt dir"; SP_EXT="$SP_ROOT/ext\tdir"
+mkdir -p "$SP_EXT"
+git init -q -b main "$SP_BASE"; lanes_test_assert_repo "$SP_BASE"
+print -rl -- 'logs/' 'brief.md' > "$SP_BASE/.gitignore"
+print -r -- '初期内容' > "$SP_BASE/a.txt"
+git -C "$SP_BASE" add -A
+git -C "$SP_BASE" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'test: 空白・\ パス初期化'
+git -C "$SP_BASE" worktree add -q -b feat/space-backslash "$SP_WT"
+git -C "$SP_WT" config user.name "Test User"; git -C "$SP_WT" config user.email you@example.com; git -C "$SP_WT" config commit.gpgSign false
+saved_wt="$wt"; saved_scratch_root="$LANES_SCRATCH_ROOT"; saved_tmpdir="$TMPDIR"; saved_scratch="$LANES_SCRATCH"; saved_state="$XDG_STATE_HOME"
+wt="$SP_WT"
+export LANES_SCRATCH_ROOT="$SP_ROOT/scratch" TMPDIR="$SP_ROOT/" LANES_SCRATCH="$SP_ROOT" XDG_STATE_HOME="$SP_ROOT/state"
+mkdir -p "$wt/logs"
+sp_marker="空白とバックスラッシュの一時パス指示書"
+sp_keep="$SP_EXT/real brief\t1.md"
+print -r -- "$sp_marker" > "$sp_keep"
+ln -s "$sp_keep" "$wt/brief.md"
+assert_allowed_run_from "run-codex.sh [空白・\\ 一時フォルダ直接]" run-codex.sh "$wt" "$sp_keep" spcdx1 "$sp_keep" "$sp_marker"
+rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
+assert_allowed_run_from "run-codex.sh [空白・\\ 一時フォルダリンク]" run-codex.sh "$wt" "brief.md" spcdx2 "$sp_keep" "$sp_marker"
+rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
+assert_allowed_run_from "run-claude.sh [空白・\\ 一時フォルダ]" run-claude.sh "$wt" "$sp_keep" spcld1 "$sp_keep" "$sp_marker"
+wt="$saved_wt"
+export LANES_SCRATCH_ROOT="$saved_scratch_root" TMPDIR="$saved_tmpdir" LANES_SCRATCH="$saved_scratch" XDG_STATE_HOME="$saved_state"
+pass "空白・\\（\\t・\\\\）を含む一時フォルダでも run-codex.sh・run-claude.sh の表示照合と本文渡しが通る"
+
+# ---- 8. 守りを 1 つずつ外すと想定した壊れ方で赤になることを確かめる（関数本文の書式に依存しない差し替え）----
 REAL_PY="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.executable))')"
 cat > "$T/pyshim" <<EOF
 #!/bin/sh
@@ -711,6 +789,9 @@ if [ "\${1:-}" = "-I" ] && [ "\${2:-}" = "-" ] && [ -n "\${PROMPT_SHIM_MODE:-}" 
   mode="\$PROMPT_SHIM_MODE"
   unset PROMPT_SHIM_MODE
   shift 2
+  if [ "\$mode" = "crash" ]; then
+    exit 1
+  fi
   exec "$REAL_PY" -I -c 'import hashlib, os, sys
 mode = sys.argv.pop(1)
 code = sys.stdin.read()
@@ -742,7 +823,7 @@ exec "$REAL_PY" "\$@"
 EOF
 chmod +x "$T/pyshim"
 
-# 8a. [項目 1] lanes_require_prompt_name を無害化した写し、および衝突時に .done を書いてしまう写しでは保護条件が崩れる
+# 8a. lanes_require_prompt_name を無害化した写し、および衝突時に .done を書いてしまう写しでは想定した形で保護条件が崩れる
 U1="$T/unguarded-name"
 cp -R "$LANES_DIR" "$U1"
 print -r -- $'\nlanes_require_prompt_name() { typeset -g REPLY="${3:A}"; return 0; }' >> "$U1/_common.sh"
@@ -754,11 +835,12 @@ for launcher in "${ALL_LAUNCHERS[@]}"; do
   body="守りを外した検証 $launcher"
   p="$wt/logs/$target_rec"
   print -r -- "$body" > "$p"
-  snap_before="$(logs_snapshot "$wt/logs")"
-  invoke_launcher "$U1" "$launcher" "$T" "$p" "$lbl"
-  if (( RC == 2 )) && [[ "$(logs_snapshot "$wt/logs")" == "$snap_before" ]] \
-     && grep -qF -- "logs/$target_rec" "$T/err" && grep -qF -- "ぶつかっている" "$T/err"; then
-    fail "$launcher: 守りを外した写しなのに検査が通ってしまった（赤にならない）"
+  invoke_launcher "$U1" "$launcher" "$T" "$p" "$lbl" --dry-run
+  if [[ "$launcher" == run-gemini.sh || "$launcher" == run-gemini-review.sh ]] && (( ! can_sandbox_exec )); then
+    (( RC == 2 )) && grep -q '端末サンドボックス' "$T/err" \
+      || { cat "$T/out" "$T/err" >&2; fail "$launcher: 守りを外した写しの --dry-run が端末サンドボックス確認まで進んでいない（RC=$RC）"; }
+  else
+    (( RC == 0 )) || { cat "$T/out" "$T/err" >&2; fail "$launcher: 守りを外した写しの --dry-run が別の理由で落ちた（RC=$RC）"; }
   fi
 done
 U1_DONE="$T/unguarded-done"
@@ -768,11 +850,12 @@ rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
 print -r -- "初回衝突で .done を書く退行" > "$wt/logs/ugdone.prompt.md"
 snap_before="$(logs_snapshot "$wt/logs")"
 invoke_launcher "$U1_DONE" run-claude.sh "$T" "$wt/logs/ugdone.prompt.md" ugdone
+[[ -f "$wt/logs/ugdone.done" ]] || fail "U1_DONE が .done を書いていない"
 if ( assert_blocked "退行確認" "ugdone.prompt.md" ugdone "$wt/logs/ugdone.prompt.md" "初回衝突で .done を書く退行" "$snap_before" ) 2>/dev/null; then
   fail "衝突時に .done を書く写しなのに assert_blocked が見逃した"
 fi
 
-# 8b. [項目 2] 指示書が実在する普通のファイルかの確かめ（lanes_require_prompt_regular_ok）を外した写しでは、未作成の指示書で記録が作られる
+# 8b. 指示書が実在する普通のファイルかの確かめ（lanes_require_prompt_regular_ok）を外した写しでは、未作成の指示書で .pid 等の記録が作られる
 U2="$T/unguarded-regular"
 cp -R "$LANES_DIR" "$U2"
 print -r -- $'\nlanes_require_prompt_regular_ok() { return 0; }' >> "$U2/_common.sh"
@@ -783,12 +866,13 @@ for launcher in run-claude.sh run-codex.sh; do
   else
     invoke_launcher "$U2" "$launcher" "$wt" "$T/no-such-ung2.md" job
   fi
-  if [[ "$(logs_snapshot "$wt/logs")" == "MISSING" ]]; then
-    fail "$launcher: 通常ファイル確認を外した写しなのに記録を作る前に止まった（赤にならない）"
+  if [[ ! -f "$wt/logs/job.pid" && ! -f "$wt/logs/job.done" ]]; then
+    cat "$T/out" "$T/err" >&2
+    fail "$launcher: 通常ファイル確認を外した写しで想定どおり記録（job.pid / job.done）が作られていない（RC=$RC）"
   fi
 done
 
-# 8c. [項目 3] 親のリンクを先にたどらず文字だけで .. を消す解決へ戻すと、比較（誤衝突）も読み込み（別ファイル誤読）も崩れる
+# 8c. 親のリンクを先にたどらず文字だけで .. を消す解決へ戻すと、比較（対象の記録名を含む誤衝突）も読み込み（正常終了して別ファイル誤読）も崩れる
 rm -rf -- "$wt/logs" "$wt/other" "$wt/link"
 mkdir -p "$wt/logs" "$wt/other/nested" "$wt/other/logs"
 ln -s other/nested "$wt/link"
@@ -796,9 +880,10 @@ print -r -- "実際の指示書（8c）" > "$wt/other/logs/ugp3.log"
 EXTRA_ENV=(LANES_PY_FIXED="$T/pyshim" PROMPT_SHIM_MODE=abspath)
 invoke_launcher "$LANES_DIR" run-claude.sh "$wt" "link/../logs/ugp3.log" ugp3 --dry-run
 EXTRA_ENV=()
-if (( RC == 0 )); then
+if ! { (( RC == 2 )) && grep -qF -- 'logs/ugp3.log' "$T/err" && grep -qF -- 'ぶつかっている' "$T/err"; }; then
   rm -rf -- "$wt/other" "$wt/link"
-  fail "run-claude.sh: realpath を abspath に差し替えたのに link/../logs/ugp3.log 直接指定が通ってしまった"
+  cat "$T/out" "$T/err" >&2
+  fail "run-claude.sh: realpath を abspath に差し替えたときに想定した logs/ugp3.log の衝突エラーになっていない（RC=$RC）"
 fi
 U3_READ="$T/unguarded-readpath"
 cp -R "$LANES_DIR" "$U3_READ"
@@ -806,13 +891,23 @@ print -r -- $'\n_orig_rpn="$(functions lanes_require_prompt_name)"; eval "${_ori
 print -r -- "無関係な別ファイル（8c）" > "$wt/logs/ugp3-brief.md"
 print -r -- "実際の指示書本文（8c）" > "$wt/other/logs/ugp3-brief.md"
 invoke_launcher "$U3_READ" run-claude.sh "$wt" "link/../logs/ugp3-brief.md" ugp3r --dry-run
+if ! { (( RC == 0 )) && [[ -f "$wt/logs/ugp3r.dry-run.prompt.md" ]] \
+       && grep -qF -- '無関係な別ファイル（8c）' "$wt/logs/ugp3r.dry-run.prompt.md" \
+       && ! grep -qF -- '実際の指示書本文（8c）' "$wt/logs/ugp3r.dry-run.prompt.md"; }; then
+  rm -rf -- "$wt/other" "$wt/link"
+  cat "$T/out" "$T/err" >&2
+  fail "run-claude.sh: 読むパスだけを \${prompt:A} に戻した写しが正常終了して別ファイルの本文を読む壊れ方になっていない（RC=$RC）"
+fi
+# 差し替えプログラムが終了コード 1 で異常終了するだけのときは、上の「想定した壊れ方」の条件を満たさず区別できることも確かめる
+EXTRA_ENV=(LANES_PY_FIXED="$T/pyshim" PROMPT_SHIM_MODE=crash)
+invoke_launcher "$LANES_DIR" run-claude.sh "$wt" "link/../logs/ugp3.log" ugp3 --dry-run
+EXTRA_ENV=()
 rm -rf -- "$wt/other" "$wt/link"
-if (( RC == 0 )) && grep -qF '実際の指示書本文（8c）' "$wt/logs/ugp3r.dry-run.prompt.md" 2>/dev/null \
-   && ! grep -qF '無関係な別ファイル（8c）' "$wt/logs/ugp3r.dry-run.prompt.md" 2>/dev/null; then
-  fail "run-claude.sh: 読むパスだけを \${prompt:A} に戻した写しなのに実際の指示書を読んでしまった"
+if { (( RC == 2 )) && grep -qF -- 'logs/ugp3.log' "$T/err" && grep -qF -- 'ぶつかっている' "$T/err"; } || (( RC == 0 )); then
+  fail "差し替えプログラムの異常終了（crash）が想定した壊れ方の条件を通過してしまった（RC=$RC）"
 fi
 
-# 8d. [項目 4] 大文字・小文字を区別しない環境では、識別番号（st_ino）をパス文字列ごとに分ける差し替えで大文字違いの衝突を見逃す
+# 8d. 大文字・小文字を区別しない環境では、識別番号（st_ino）をパス文字列ごとに分ける差し替えで大文字違いの名前が検査を通過する
 if (( case_insensitive )); then
   for launcher in run-claude.sh run-codex.sh; do
     rec_suffix="$(primary_suffix_for "$launcher")"
@@ -820,15 +915,70 @@ if (( case_insensitive )); then
     rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
     upper_p="$wt/logs/${lbl:u}.${rec_suffix:u}"
     print -r -- "inode 比較除去の検証" > "$upper_p"
+    real_upper="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$upper_p")"
     EXTRA_ENV=(LANES_PY_FIXED="$T/pyshim" PROMPT_SHIM_MODE=noino)
     invoke_launcher "$LANES_DIR" "$launcher" "$T" "$upper_p" "$lbl" --dry-run
     EXTRA_ENV=()
-    if (( RC == 2 )) && grep -qF 'ぶつかっている' "$T/err"; then
-      fail "$launcher: 識別番号の一致を無効化したのに大文字違いを衝突と判定した"
+    if [[ "$launcher" == run-codex.sh ]]; then
+      if ! { (( RC == 0 )) && codex_dry_matches "$T/out" "$real_upper"; }; then
+        cat "$T/out" "$T/err" >&2
+        fail "$launcher: 識別番号の一致を無効化したときに大文字違いの名前が検査を通過していない（RC=$RC）"
+      fi
+    else
+      if ! { (( RC == 0 )) && [[ -f "$wt/logs/$lbl.dry-run.prompt.md" ]] \
+             && grep -qF -- 'inode 比較除去の検証' "$wt/logs/$lbl.dry-run.prompt.md"; }; then
+        cat "$T/out" "$T/err" >&2
+        fail "$launcher: 識別番号の一致を無効化したときに大文字違いの名前が検査を通過していない（RC=$RC）"
+      fi
     fi
   done
 fi
-pass "1〜4 の守りを 1 つずつ外すと保護条件が崩れて赤になることを確認（関数本文の書式に非依存）"
+
+# 8e. 省略時の label をリンク先ではなく渡された名前（${1:t:r}）で決める写しでは、brief.md → logs/uglbl.log を label なしで渡すと検査を通過して過去ログを読む
+U_LBL="$T/unguarded-default-label"
+cp -R "$LANES_DIR" "$U_LBL"
+print -r -- $'\nlanes_default_label() { typeset -g REPLY="${1:t:r}"; }' >> "$U_LBL/_common.sh"
+rm -rf -- "$wt/logs" "$wt/brief.md"; mkdir -p "$wt/logs"
+print -r -- "過去ログ誤読確認（8e）" > "$wt/logs/uglbl.log"
+ln -s logs/uglbl.log "$wt/brief.md"
+invoke_launcher "$U_LBL" run-claude.sh "$wt" "brief.md" "" --dry-run
+rm -rf -- "$wt/brief.md"
+if ! { (( RC == 0 )) && [[ -f "$wt/logs/brief.dry-run.prompt.md" ]] \
+       && grep -qF -- '過去ログ誤読確認（8e）' "$wt/logs/brief.dry-run.prompt.md"; }; then
+  cat "$T/out" "$T/err" >&2
+  fail "lanes_default_label を渡された名前に戻した写しで想定どおり brief として通過・誤読していない（RC=$RC）"
+fi
+
+# 8f. run-codex.sh の表示で print の -r を外した写しでは、空白・\ を含む一時フォルダで --dry-run と logs/<label>.log の照合が両方とも赤になる
+U_CDX="$T/unguarded-codex-print"
+cp -R "$LANES_DIR" "$U_CDX"
+print -r -- $'\nprint() { if [[ "${1:-}" == "-r" && "${2:-}" == "--" && ( "${3:-}" == "[dry-run] "* || "${3:-}" == "prompt: "* ) ]]; then shift 2; builtin print -- "$@"; else builtin print "$@"; fi; }' >> "$U_CDX/_common.sh"
+saved_wt="$wt"; saved_scratch_root="$LANES_SCRATCH_ROOT"; saved_tmpdir="$TMPDIR"; saved_scratch="$LANES_SCRATCH"; saved_state="$XDG_STATE_HOME"
+wt="$SP_WT"
+export LANES_SCRATCH_ROOT="$SP_ROOT/scratch" TMPDIR="$SP_ROOT/" LANES_SCRATCH="$SP_ROOT" XDG_STATE_HOME="$SP_ROOT/state"
+rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
+real_sp="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$sp_keep")"
+invoke_launcher "$U_CDX" run-codex.sh "$wt" "$sp_keep" ugcdx --dry-run
+if ! { (( RC == 0 )) && ! codex_dry_matches "$T/out" "$real_sp"; }; then
+  wt="$saved_wt"
+  export LANES_SCRATCH_ROOT="$saved_scratch_root" TMPDIR="$saved_tmpdir" LANES_SCRATCH="$saved_scratch" XDG_STATE_HOME="$saved_state"
+  cat "$T/out" "$T/err" >&2
+  fail "run-codex.sh [--dry-run]: print の -r を外した写しなのに空白・\\ パス照合が赤になっていない（RC=$RC）"
+fi
+invoke_launcher "$U_CDX" run-codex.sh "$wt" "$sp_keep" ugcdx
+if (( can_supervise )); then
+  (( RC == 0 )) || { cat "$T/out" "$T/err" >&2; fail "run-codex.sh [run]: print の -r を外した写しが別の理由で落ちた（RC=$RC）"; }
+fi
+if ! { [[ -f "$wt/logs/ugcdx.pid" && -f "$wt/logs/ugcdx.log" ]] && ! codex_log_matches "$wt/logs/ugcdx.log" "$real_sp"; }; then
+  wt="$saved_wt"
+  export LANES_SCRATCH_ROOT="$saved_scratch_root" TMPDIR="$saved_tmpdir" LANES_SCRATCH="$saved_scratch" XDG_STATE_HOME="$saved_state"
+  cat "$wt/logs/ugcdx.log" >&2 2>/dev/null || true
+  fail "run-codex.sh [run]: print の -r を外した写しなのに logs/ugcdx.log の prompt 照合が赤になっていない（RC=$RC）"
+fi
+wt="$saved_wt"
+export LANES_SCRATCH_ROOT="$saved_scratch_root" TMPDIR="$saved_tmpdir" LANES_SCRATCH="$saved_scratch" XDG_STATE_HOME="$saved_state"
+rm -rf -- "$SP_ROOT"
+pass "すべての守りを 1 つずつ外すと想定した壊れ方で赤になることを確認（関数本文の書式に非依存・異常終了は区別）"
 
 if (( ! can_sandbox_exec || ! can_supervise )); then
   print -r -- "LANES_PARTIAL: 閉じ込め制限（sandbox-exec=${can_sandbox_exec} / ps=${can_supervise}）のある環境のため、一部の実起動完走は通過確認まで"

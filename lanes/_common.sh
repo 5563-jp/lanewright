@@ -1338,6 +1338,11 @@ except OSError:
 # ランチャは worktree 確認の直後（プロンプト・サブスク等の前提チェックより前）に mark_start する。
 # 以後どこで落ちても TRAPEXIT が .done を書くので、同じ label の古い DONE が status に残らない
 
+# label を省略したときの名前を、渡された指示書から決めて REPLY に入れる（リンクをたどった先の拡張子なしファイル名）
+lanes_default_label() {
+  typeset -g REPLY="${${1:A}:t:r}"
+}
+
 # label は英数と . _ - だけ（logs/ の外に書かせない）
 lanes_require_label() {
   [[ "$1" =~ '^[A-Za-z0-9][A-Za-z0-9._-]*$' ]] || lanes_die "label は英数と . _ - のみ（先頭は英数。渡されたのは '$1'）。第 3 引数で label を指定する"
@@ -1988,8 +1993,8 @@ lanes_scratch_guard() {   # 消してよい scratch パスか（root 配下 2 �
   [[ "$d" == "$root"/?*/?* ]] || return 1
   return 0
 }
-lanes_scratch_toplevel() { local t; t="$(git -C "$1" rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" || t="$1"; print -- "${t:A}"; }
-lanes_scratch_repo() { local c; c="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || c=""; c="${${c:h}:t}"; print -- "${c:-misc}"; }
+lanes_scratch_toplevel() { local t; t="$(git -C "$1" rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" || t="$1"; print -r -- "${t:A}"; }
+lanes_scratch_repo() { local c; c="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || c=""; c="${${c:h}:t}"; print -r -- "${c:-misc}"; }
 # <wt> <label> → 使う scratch パスを表示（作らない。dry-run 用）
 lanes_scratch_path() {
   local top base d n=1
@@ -2001,7 +2006,7 @@ lanes_scratch_path() {
   # .lane は子も書ける scratch の中にあるので、待たずに開いて読む（確かめた後に FIFO へ差し替わっても止まらない。読めなければ使わずにずらす）
   while [[ -e "$d" || -L "$d" ]] && ! [[ -d "$d" && ! -L "$d" && -f "$d/.lane" && ! -L "$d/.lane" \
       && "$(lanes_state_value "$(lanes_state_read "$d/.lane")" worktree)" == "$top" ]]; do n=$(( n + 1 )); d="$base-$n"; done
-  print -- "$d"
+  print -r -- "$d"
 }
 # <wt> <label> <lane>: scratch を作り、LANES_SCRATCH / TMPDIR を export。.pid にも scratch= を残す
 lanes_scratch_prepare() {
@@ -2013,12 +2018,12 @@ lanes_scratch_prepare() {
   br="$(git -C "$wt" branch --show-current 2>/dev/null)"; [[ -n "$br" ]] || br="detached"
   # 同じ label の前回の実行が scratch に symlink などを残していても辿らない（子の起動前なので消してから書けば安全）
   lanes_fresh_file "$d/.lane"
-  { print -- "worktree=$top"; print -- "branch=$br"; print -- "label=$label"; print -- "lane=$lane"; print -- "updated=$(lanes_now)"; } > "$d/.lane"
+  { print -r -- "worktree=$top"; print -r -- "branch=$br"; print -r -- "label=$label"; print -r -- "lane=$lane"; print -r -- "updated=$(lanes_now)"; } > "$d/.lane"
   typeset -gx LANES_SCRATCH="$d" TMPDIR="$d/"
   if [[ -n "${LANES_PIDFILE:-}" && -f "${LANES_PIDFILE:-}" ]]; then
     typeset -g LANES_PIDFILE_BASE="${LANES_PIDFILE_BASE:-}
 scratch=$d"
-    print -- "scratch=$d" >> "$LANES_PIDFILE"
+    print -r -- "scratch=$d" >> "$LANES_PIDFILE"
   fi
   return 0
 }

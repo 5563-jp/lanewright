@@ -39,7 +39,7 @@ while (( $# )); do
   esac
 done
 wt="${wt:A}"
-[[ -n "$label" ]] || label="${prompt:t:r}"
+[[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
 lanes_require_label "$label"
 lanes_python_require "$wt"
 logdir="$wt/logs"

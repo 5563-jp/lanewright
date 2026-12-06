@@ -25,7 +25,7 @@ while (( $# )); do
   esac
 done
 wt="${wt:A}"
-[[ -n "$label" ]] || label="${prompt:t:r}"
+[[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
 lanes_require_label "$label"
 lanes_python_require "$wt"
 logdir="$wt/logs"
@@ -99,7 +99,7 @@ else
 fi
 cmd+=(--skip-git-repo-check -o "$out_dir/last.md" -)
 if (( dry )); then
-  print -- "[dry-run] cd ${(q)wt} && ${(q)cmd[@]} < ${(q)prompt} > ${(q)log} 2>&1"
+  print -r -- "[dry-run] cd ${(q)wt} && ${(q)cmd[@]} < ${(q)prompt} > ${(q)log} 2>&1"
   exit 0
 fi
 
@@ -113,7 +113,7 @@ git_fp_before="$(cdx_git_fingerprint)" || lanes_die "起動前の git 制御フ�
   print -- "pid: $$"
   print -- "worktree: $wt"
   print -- "git: $(lanes_git_summary "$wt")"
-  print -- "prompt: $prompt"
+  print -r -- "prompt: $prompt"
   print -- "----"
 } > "$log"
 
