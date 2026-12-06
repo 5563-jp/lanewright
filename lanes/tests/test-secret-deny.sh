@@ -1,0 +1,312 @@
+#!/bin/zsh -f
+# 秘密を画面へ出す形の拒否一覧と、6 つの雛形の「秘密の値の扱い」節の回帰テスト（Issue #106）。
+# 本物の CLI・外部サービスは使わない（偽の CLI: lanes/tests/stubs/{claude,agy}）。全データを一時領域に置く。
+# 確かめること:
+#   1. Claude 実装（run-claude.sh）の --disallowedTools に、秘密を出す形の一覧（完全一致 9 件 + 先頭一致 25 件 = 34 件）が
+#      過不足なく入り、書き込み系・履歴操作の拒否や安全な形を巻き込む先頭一致が入っていないこと（一覧のどれか 1 つでも欠けると赤）。
+#      CLAUDE_IMPL_PERMISSION_MODE / CLAUDE_IMPL_ALLOWED_TOOLS が空でも常時付き、呼び出し元の環境変数で上書きできないこと
+#   2. Claude レビュー・QA（run-claude-review.sh・run-qa.sh）の --disallowedTools に、既存の読み取り専用拒否と統合した一覧が入り、
+#      既存の Bash(claude *)・Bash(codex *)・Bash(agy *)・Bash(grok *)・Bash(op *) と重なる 5 件は 1 つにまとまり、
+#      Bash(gemini mcp*)・Bash(cursor-agent mcp*) を含む残り 29 件がすべて入ること。CLAUDE_REVIEW_DENY の追加も効くこと
+#   3. Gemini 実装（run-gemini.sh）の --settings の permissions.deny に mcp(*) + 秘密を出す形 29 件（計 30 件）が過不足なく入り、
+#      書き込み道具の拒否や、効かない・安全な形を巻き込む command(env) / command(printenv) / command(set) / command(typeset -x) 等が入っていないこと
+#   4. Gemini レビュー（run-gemini-review.sh）の --settings の permissions.deny に読み取り専用の道具 18 件 + 秘密を出す形 29 件（計 47 件）が入り、
+#      run_command 自体は gem_audit で禁止道具扱いにならず完走すること。GEMINI_REVIEW_DENY の追加も効くこと
+#   5. 6 つの雛形すべてに「秘密の値の扱い」節があり、止める形の代表と安全な形（pgrep -f → ps -o pid,stat,etime,comm -p・
+#      printenv X | wc -c・curl -K -）が揃い、full / delta を含む結合プロンプトでも崩れないこと
+set -euo pipefail
+# git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
+source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
+LANES_DIR="${0:A:h:h}"
+
+# 期待する一覧と禁止する巻き込み形を検証する共通 Python ヘルパ
+VERIFY_PY='
+import json, pathlib, sys
+
+CLAUDE_EXACT = [
+    "Bash(env)", "Bash(printenv)", "Bash(set)", "Bash(export)", "Bash(export -p)",
+    "Bash(typeset -x)", "Bash(typeset -p)", "Bash(declare -x)", "Bash(declare -p)",
+]
+CLAUDE_PREFIX = [
+    "Bash(pgrep -l*)", "Bash(pgrep -a*)", "Bash(pgrep -fl*)", "Bash(pgrep -af*)", "Bash(pgrep -fa*)",
+    "Bash(ps aux*)", "Bash(ps -ef*)", "Bash(ps -e*)", "Bash(ps -A*)", "Bash(ps ax*)", "Bash(ps -ax*)",
+    "Bash(ps -eo*)", "Bash(ps -o args*)", "Bash(ps -o command*)",
+    "Bash(declare -p *)", "Bash(typeset -p *)",
+    "Bash(security find-generic-password*)", "Bash(security find-internet-password*)", "Bash(op *)",
+    "Bash(claude mcp*)", "Bash(codex mcp*)", "Bash(agy mcp*)",
+    "Bash(gemini mcp*)", "Bash(cursor-agent mcp*)", "Bash(grok mcp*)",
+]
+CLAUDE_SECRET = CLAUDE_EXACT + CLAUDE_PREFIX
+CLAUDE_MERGED_IN_REVIEW = {"Bash(claude mcp*)", "Bash(codex mcp*)", "Bash(agy mcp*)", "Bash(grok mcp*)", "Bash(op *)"}
+CLAUDE_FORBIDDEN_BROAD = {
+    "Bash(printenv*)", "Bash(printenv *)", "Bash(env*)", "Bash(env *)",
+    "Bash(set*)", "Bash(set *)", "Bash(export*)", "Bash(export *)",
+    "Bash(typeset -x*)", "Bash(typeset -x *)", "Bash(declare -x*)", "Bash(declare -x *)",
+    "Bash(pgrep -f*)", "Bash(pgrep -f *)", "Bash(ps -o*)", "Bash(ps -o *)", "Bash(op*)",
+}
+CLAUDE_WRITE_AND_REVIEW_ONLY = {
+    "Task", "Edit", "Write", "MultiEdit", "NotebookEdit", "Agent",
+    "Bash(git commit*)", "Bash(git push*)", "Bash(claude *)", "Bash(codex *)", "Bash(agy *)", "Bash(grok *)",
+}
+
+GEMINI_SECRET = [
+    "command(pgrep -l)", "command(pgrep -a)", "command(pgrep -fl)", "command(pgrep -lf)",
+    "command(pgrep -al)", "command(pgrep -la)", "command(pgrep -fa)", "command(pgrep -af)",
+    "command(ps aux)", "command(ps auxww)", "command(ps -ef)", "command(ps -e)", "command(ps -A)",
+    "command(ps ax)", "command(ps -ax)", "command(ps -eo)", "command(ps -o args)", "command(ps -o command)",
+    "command(declare -p)", "command(typeset -p)",
+    "command(security find-generic-password)", "command(security find-internet-password)", "command(op)",
+    "command(claude mcp)", "command(codex mcp)", "command(agy mcp)",
+    "command(gemini mcp)", "command(cursor-agent mcp)", "command(grok mcp)",
+]
+GEMINI_REVIEW_TOOLS = [
+    "mcp(*)", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "notebook_edit",
+    "notebook_execution", "delete_knowledge", "generate_image", "invoke_subagent", "define_subagent", "manage_subagents",
+    "browser_subagent", "open_browser_url", "read_url_content", "search_web", "schedule", "run_workflow",
+]
+GEMINI_FORBIDDEN_BROAD = {
+    "command(printenv)", "command(set)", "command(env)", "command(export)", "command(export -p)",
+    "command(typeset -x)", "command(declare -x)", "command(pgrep -f)", "command(ps -o)",
+}
+
+TEMPLATES = [
+    "claude-impl-preamble.md", "gemini-impl-preamble.md", "claude-review-full.md",
+    "claude-review-delta.md", "codex-review-focus.md", "qa-bot.md",
+]
+TEMPLATE_REQUIRED = [
+    "## 秘密の値の扱い",
+    "ps aux", "pgrep -l",
+    "printenv", "set", "export -p", "declare -p", "typeset -p",
+    "security find-generic-password", "op",
+    "claude mcp", "codex mcp",
+    ".env.example",
+    "pgrep -f", "ps -o pid,stat,etime,comm -p", "printenv X | wc -c", "curl -K -",
+]
+
+mode = sys.argv[1]
+if mode == "claude-impl":
+    runs = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+    args = [r["args"] for r in runs if "-p" in r["args"]][-1]
+    assert args[-1] == "-p", args
+    dis_flags = [a for a in args if a.startswith("--disallowedTools=")]
+    assert len(dis_flags) == 1 and "--disallowedTools" not in args, args
+    items = dis_flags[0].split("=", 1)[1].split(",")
+    assert items == CLAUDE_SECRET, f"mismatch: missing={set(CLAUDE_SECRET)-set(items)} extra={set(items)-set(CLAUDE_SECRET)}"
+    assert not (set(items) & CLAUDE_WRITE_AND_REVIEW_ONLY), set(items) & CLAUDE_WRITE_AND_REVIEW_ONLY
+    assert not (set(items) & CLAUDE_FORBIDDEN_BROAD), set(items) & CLAUDE_FORBIDDEN_BROAD
+elif mode == "claude-review":
+    extra_expected = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else ""
+    runs = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+    args = [r["args"] for r in runs if "-p" in r["args"]][-1]
+    dis_flags = [a for a in args if a.startswith("--disallowedTools=")]
+    assert len(dis_flags) == 1, args
+    items = dis_flags[0].split("=", 1)[1].split(",")
+    assert len(items) == len(set(items)), f"duplicates in disallowedTools: {items}"
+    want_secret = set(CLAUDE_SECRET) - CLAUDE_MERGED_IN_REVIEW
+    assert want_secret <= set(items), f"missing secret items: {want_secret - set(items)}"
+    for merged in ("Bash(claude *)", "Bash(codex *)", "Bash(agy *)", "Bash(grok *)", "Bash(op *)"):
+        assert merged in items, f"missing merged base item: {merged}"
+    for redundant in ("Bash(claude mcp*)", "Bash(codex mcp*)", "Bash(agy mcp*)", "Bash(grok mcp*)"):
+        assert redundant not in items, f"redundant item was not merged: {redundant}"
+    for ro in ("Edit", "Write", "MultiEdit", "NotebookEdit", "Agent", "Task", "Bash(git push*)"):
+        assert ro in items, f"missing review-only item: {ro}"
+    assert not (set(items) & CLAUDE_FORBIDDEN_BROAD), set(items) & CLAUDE_FORBIDDEN_BROAD
+    if extra_expected:
+        assert extra_expected in items, f"extra deny missing: {extra_expected}"
+elif mode == "gemini-impl":
+    deny = json.loads(sys.argv[2])["permissions"]["deny"]
+    want = ["mcp(*)"] + GEMINI_SECRET
+    assert deny == want, f"mismatch: missing={set(want)-set(deny)} extra={set(deny)-set(want)}"
+    assert not (set(deny) & set(GEMINI_REVIEW_TOOLS[1:])), set(deny) & set(GEMINI_REVIEW_TOOLS[1:])
+    assert not (set(deny) & GEMINI_FORBIDDEN_BROAD), set(deny) & GEMINI_FORBIDDEN_BROAD
+elif mode == "gemini-review":
+    extra_expected = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else ""
+    runs = [json.loads(l) for l in open(sys.argv[2], encoding="utf-8") if l.strip()]
+    args = [r["args"] for r in runs if "-p" in r["args"]][-1]
+    deny = json.loads(args[args.index("--settings") + 1])["permissions"]["deny"]
+    want = GEMINI_REVIEW_TOOLS + GEMINI_SECRET + ([extra_expected] if extra_expected else [])
+    assert deny == want, f"mismatch: missing={set(want)-set(deny)} extra={set(deny)-set(want)}"
+    assert not (set(deny) & GEMINI_FORBIDDEN_BROAD), set(deny) & GEMINI_FORBIDDEN_BROAD
+elif mode == "templates":
+    tpl_dir = pathlib.Path(sys.argv[2])
+    for name in TEMPLATES:
+        text = (tpl_dir / name).read_text(encoding="utf-8")
+        for token in TEMPLATE_REQUIRED:
+            assert token in text, f"{name} に「{token}」が無い"
+elif mode == "prompt-file":
+    text = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+    for token in ("ps -o pid,stat,etime,comm -p", "printenv X | wc -c", "curl -K -", "security find-generic-password"):
+        assert token in text, f"{sys.argv[2]} に「{token}」が無い"
+else:
+    raise SystemExit(f"unknown mode: {mode}")
+'
+
+scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
+[[ -n "$scratch_base" && -d "$scratch_base" ]] || { print -u2 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }
+T="$(mktemp -d "${scratch_base%/}/test-secret-deny.XXXXXX")"; T="${T:A}"
+trap 'st=$?; (( st != 0 )) || rm -rf -- "$T"' EXIT
+H="$T/home"; mkdir -p "$H/.gemini/antigravity-cli" "$H/.config"
+STUBS="$LANES_DIR/tests/stubs"
+for v in ${(k)parameters[(I)LANES_*]} ${(k)parameters[(I)CHK_*]} ${(k)parameters[(I)STUB_*]} ${(k)parameters[(I)GEMINI_*]} \
+    ${(k)parameters[(I)CLAUDE_*]} ${(k)parameters[(I)CODEX_*]} XDG_CONFIG_HOME XDG_STATE_HOME; do
+  unset "$v" 2>/dev/null || true
+done
+LANES_DIR="${0:A:h:h}"
+export HOME="$H" PATH="$STUBS:$PATH" LANES_CONF="$T/no-such.conf" LANES_NOTIFY=0 LANES_TOOLS="claude codex gemini"
+export LANES_SCRATCH_ROOT="$T/scratch" TMPDIR="$T/" LANES_SCRATCH="$T" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$T/state"
+export CLAUDE_BIN="$STUBS/claude" CODEX_BIN="$STUBS/codex" GEMINI_BIN="$STUBS/agy"
+export GEMINI_POLL_SEC=1 GEMINI_IDLE_GRACE=5 GEMINI_IDLE_RESUME_GRACE=5 GEMINI_NOOUTPUT_SEC=20
+export GEMINI_PRINT_TIMEOUT=20s GEMINI_REVIEW_PRINT_TIMEOUT=20s
+export STUB_LOG="$T/stub.jsonl"; : > "$STUB_LOG"
+CLEAN=$'問題なし\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN'
+
+count=0
+pass() { count=$(( count + 1 )); print -r -- "ok $count $*"; }
+fail() { print -u2 -- "FAIL: $*（$T）"; exit 1; }
+
+# ---- 1. 6 つの雛形に「秘密の値の扱い」（止める形と安全な形）があること ----
+python3 -I -c "$VERIFY_PY" templates "$LANES_DIR/templates" || fail "6 つの雛形に必要な項目が揃っていない"
+pass "6 つの雛形すべてに「秘密の値の扱い」（止める形の代表と安全な形）がある"
+
+base="$T/base"; wt="$T/wt"
+git init -q -b main "$base"; lanes_test_assert_repo "$base"
+print -r -- 'logs/' > "$base/.gitignore"
+print -r -- '初期内容' > "$base/a.txt"
+git -C "$base" add -A
+git -C "$base" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'test: 初期化'
+git -C "$base" worktree add -q -b feat/secret-deny "$wt"
+git -C "$wt" config user.name "Test User"
+git -C "$wt" config user.email you@example.com
+git -C "$wt" config commit.gpgSign false
+git -C "$wt" update-ref refs/remotes/origin/develop HEAD
+print -r -- '担当の変更を確認する。' > "$T/prompt.md"
+
+# ---- 2. dry-run でも Claude 実装・レビュー・QA の --disallowedTools と結合プロンプトが揃うこと ----
+zsh -f "$LANES_DIR/run-claude.sh" "$wt" "$T/prompt.md" c-dry --dry-run > "$T/c-dry.out" 2>&1 \
+  || { cat "$T/c-dry.out" >&2; fail "run-claude.sh --dry-run が失敗"; }
+grep -qF -- '--disallowedTools=Bash(env),Bash(printenv),' "$T/c-dry.out" \
+  && ! grep -qF -- '--disallowedTools=Task,' "$T/c-dry.out" \
+  || { cat "$T/c-dry.out" >&2; fail "run-claude.sh --dry-run の --disallowedTools が想定と違う"; }
+python3 -I -c "$VERIFY_PY" prompt-file "$wt/logs/c-dry.dry-run.prompt.md" || fail "run-claude.sh --dry-run のプロンプトに秘密の規則が無い"
+
+zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" cr-dry --dry-run > "$T/cr-dry.out" 2>&1 \
+  || { cat "$T/cr-dry.out" >&2; fail "run-claude-review.sh --dry-run が失敗"; }
+grep -qF -- 'Edit,Write,' "$T/cr-dry.out" && grep -qF -- ',Bash(env),Bash(printenv),' "$T/cr-dry.out" \
+  && grep -qF -- ',Bash(ps -e*),' "$T/cr-dry.out" && grep -qF -- ',Bash(cursor-agent mcp*)' "$T/cr-dry.out" \
+  && ! grep -qF -- 'Bash(claude mcp*)' "$T/cr-dry.out" \
+  || { cat "$T/cr-dry.out" >&2; fail "run-claude-review.sh --dry-run の --disallowedTools が想定と違う"; }
+python3 -I -c "$VERIFY_PY" prompt-file "$wt/logs/cr-dry.dry-run.prompt.md" || fail "run-claude-review.sh --dry-run のプロンプトに秘密の規則が無い"
+
+zsh -f "$LANES_DIR/run-qa.sh" "$wt" "$T/prompt.md" qa-dry --dry-run > "$T/qa-dry.out" 2>&1 \
+  || { cat "$T/qa-dry.out" >&2; fail "run-qa.sh --dry-run が失敗"; }
+grep -qF -- ',Bash(env),Bash(printenv),' "$T/qa-dry.out" \
+  || { cat "$T/qa-dry.out" >&2; fail "run-qa.sh --dry-run の --disallowedTools が想定と違う"; }
+python3 -I -c "$VERIFY_PY" prompt-file "$wt/logs/qa-dry.dry-run.prompt.md" || fail "run-qa.sh --dry-run のプロンプトに秘密の規則が無い"
+pass "Claude 実装・レビュー・QA の --dry-run でも拒否一覧と結合プロンプトの秘密規則が揃う"
+
+# ---- 3. Claude 実装（run-claude.sh）: 秘密を出す形だけを拒否し、書き込み拒否や過剰な先頭一致を入れない ----
+: > "$STUB_LOG"
+zsh -f "$LANES_DIR/run-claude.sh" "$wt" "$T/prompt.md" c-impl > "$T/out" 2>&1 || { cat "$T/out" >&2; fail "run-claude.sh が失敗"; }
+python3 -I -c "$VERIFY_PY" claude-impl "$STUB_LOG" || { cat "$STUB_LOG" >&2; fail "run-claude.sh の --disallowedTools が仕様と違う"; }
+python3 -I -c "$VERIFY_PY" prompt-file "$wt/logs/c-impl.prompt.md" || fail "run-claude.sh のプロンプトに秘密の規則が無い"
+pass "Claude 実装は --disallowedTools に秘密出力の 34 件だけを渡し、書き込み拒否や安全な形を巻き込む指定を入れない"
+
+: > "$STUB_LOG"
+CLAUDE_IMPL_PERMISSION_MODE="" CLAUDE_IMPL_ALLOWED_TOOLS="" \
+  LANES_CLAUDE_SECRET_DENY="Read" LANES_CLAUDE_IMPL_DENY="Read" \
+  zsh -f "$LANES_DIR/run-claude.sh" "$wt" "$T/prompt.md" c-impl-empty > "$T/out" 2>&1 \
+  || { cat "$T/out" >&2; fail "空許可設定での run-claude.sh が失敗"; }
+python3 -I -c "$VERIFY_PY" claude-impl "$STUB_LOG" || fail "空許可設定や環境変数で run-claude.sh の拒否一覧が変わった"
+# 子プロセスへ内部の拒否一覧変数を export しないこと
+leak="$(LANES_CLAUDE_SECRET_DENY=x LANES_GEMINI_SECRET_DENY=y zsh -fc 'source "$1/_common.sh"; python3 -I -c "import os
+for k in (\"LANES_CLAUDE_SECRET_DENY\", \"LANES_CLAUDE_IMPL_DENY\", \"LANES_CLAUDE_REVIEW_DENY_BASE\", \"LANES_GEMINI_SECRET_DENY\"):
+    if k in os.environ: print(k)"' _ "$LANES_DIR")"
+[[ -z "$leak" ]] || fail "内部の拒否一覧変数が子プロセスへ export されている: $leak"
+pass "Claude 実装の拒否一覧は許可設定が空でも常時付き、呼び出し元の環境変数で上書きされず子へも export されない"
+
+# ---- 4. Claude レビュー・QA（run-claude-review.sh・run-qa.sh）: 既存項目との統合と追加拒否 ----
+: > "$STUB_LOG"
+LANES_CLAUDE_REVIEW_DENY_BASE="Read" zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" c-rev-r1 > "$T/out" 2>&1 \
+  || { cat "$T/out" >&2; fail "run-claude-review.sh が失敗"; }
+python3 -I -c "$VERIFY_PY" claude-review "$STUB_LOG" || { cat "$STUB_LOG" >&2; fail "run-claude-review.sh の --disallowedTools が仕様と違う"; }
+python3 -I -c "$VERIFY_PY" prompt-file "$wt/logs/c-rev-r1.prompt.md" || fail "run-claude-review.sh（full）のプロンプトに秘密の規則が無い"
+
+: > "$STUB_LOG"
+CLAUDE_REVIEW_DENY="Bash(custom-secret*)" zsh -f "$LANES_DIR/run-qa.sh" "$wt" "$T/prompt.md" c-qa > "$T/out" 2>&1 \
+  || { cat "$T/out" >&2; fail "run-qa.sh が失敗"; }
+python3 -I -c "$VERIFY_PY" claude-review "$STUB_LOG" "Bash(custom-secret*)" || { cat "$STUB_LOG" >&2; fail "run-qa.sh の --disallowedTools が仕様と違う"; }
+python3 -I -c "$VERIFY_PY" prompt-file "$wt/logs/c-qa.prompt.md" || fail "run-qa.sh のプロンプトに秘密の規則が無い"
+pass "Claude レビューと QA は既存項目（Bash(claude *) 等）と重なる 5 件を統合した拒否一覧を渡し、CLAUDE_REVIEW_DENY も重ねる"
+
+# ---- 5. Gemini 実装（run-gemini.sh）: mcp(*) + 29 件を渡し、書き込み拒否や巻き込み形を入れない ----
+# Gemini 実装の .pid（lane=gemini）が残ると後の Gemini レビューが自己レビュー防止で止まるため、別の linked worktree で回す
+wtg="$T/wt-gem-impl"
+git -C "$base" worktree add -q -b feat/gem-impl "$wtg"
+git -C "$wtg" config user.name "Test User"
+git -C "$wtg" config user.email you@example.com
+git -C "$wtg" config commit.gpgSign false
+: > "$STUB_LOG"
+LANES_GEMINI_SECRET_DENY="mcp(*)" zsh -f "$LANES_DIR/run-gemini.sh" "$wtg" "$T/prompt.md" g-impl \
+  --verify /usr/bin/true --allow-path a.txt --no-push > "$T/out" 2>&1 || { cat "$T/out" >&2; fail "run-gemini.sh が失敗"; }
+gem_impl_settings="$(python3 -I -c 'import json, sys
+runs = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+a = [r["args"] for r in runs if "-p" in r["args"]][-1]
+print(a[a.index("--settings") + 1])' "$STUB_LOG")"
+python3 -I -c "$VERIFY_PY" gemini-impl "$gem_impl_settings" || fail "run-gemini.sh の permissions.deny が仕様と違う: $gem_impl_settings"
+python3 -I -c "$VERIFY_PY" prompt-file "$wtg/logs/g-impl.prompt.md" || fail "run-gemini.sh のプロンプトに秘密の規則が無い"
+pass "Gemini 実装は permissions.deny に mcp(*) + 秘密出力の 29 件（計 30 件）を渡し、書き込み拒否や巻き込み形を入れない"
+
+# ---- 6. Gemini レビュー（run-gemini-review.sh）: 18 + 29 = 47 件、run_command は監査で禁止扱いにならない、delta でも崩れない ----
+: > "$STUB_LOG"
+STUB_AGY_TOOL="run_command" STUB_AGY_RESPONSE="$CLEAN" \
+  zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" g-rev-r1 > "$T/out" 2>&1 \
+  || { cat "$T/out" >&2; fail "run-gemini-review.sh（r1 full）が失敗"; }
+python3 -I -c "$VERIFY_PY" gemini-review "$STUB_LOG" || { cat "$STUB_LOG" >&2; fail "run-gemini-review.sh の permissions.deny が仕様と違う"; }
+grep -qF -- '拒否の一覧 47 件' "$wt/logs/g-rev-r1.evidence.md" || { cat "$wt/logs/g-rev-r1.evidence.md" >&2; fail "証跡の拒否件数が 47 件でない"; }
+grep -q '^VERDICT: CLEAN$' "$wt/logs/g-rev-r1.done" || fail "run_command を使った Gemini レビューが CLEAN にならない"
+python3 -I -c "$VERIFY_PY" prompt-file "$wt/logs/g-rev-r1.prompt.md" || fail "run-gemini-review.sh（full）のプロンプトに秘密の規則が無い"
+
+print -r -- '2 回目の変更' >> "$wt/a.txt"
+git -C "$wt" add a.txt
+git -C "$wt" commit -qm 'feat: 2 回目の変更'
+: > "$STUB_LOG"
+STUB_AGY_RESPONSE="$CLEAN" \
+  zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" g-rev-r2 --mode delta > "$T/out" 2>&1 \
+  || { cat "$T/out" >&2; fail "run-gemini-review.sh（r2 delta）が失敗"; }
+grep -q 'delta 再レビュー' "$wt/logs/g-rev-r2.prompt.md" || fail "g-rev-r2 が delta テンプレになっていない"
+python3 -I -c "$VERIFY_PY" prompt-file "$wt/logs/g-rev-r2.prompt.md" || fail "run-gemini-review.sh（delta）のプロンプトに秘密の規則が無い"
+
+: > "$STUB_LOG"
+GEMINI_REVIEW_DENY="extra_review_tool" STUB_AGY_RESPONSE="$CLEAN" \
+  zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" g-rev-extra > "$T/out" 2>&1 \
+  || { cat "$T/out" >&2; fail "run-gemini-review.sh（GEMINI_REVIEW_DENY 追加）が失敗"; }
+python3 -I -c "$VERIFY_PY" gemini-review "$STUB_LOG" "extra_review_tool" || fail "GEMINI_REVIEW_DENY 追加時の permissions.deny が仕様と違う"
+pass "Gemini レビューは permissions.deny に 18 + 29 = 47 件を渡し、run_command を誤って禁止せず、delta と GEMINI_REVIEW_DENY でも正しく動く"
+
+# ---- 7. 守りを 1 つ外すと赤になることの自己確認（一時コピーで 1 項目欠落を検出する）----
+mkdir -p "$T/mut/templates"
+cp "$LANES_DIR/templates/"*.md "$T/mut/templates/"
+python3 -I -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]) / "qa-bot.md"
+p.write_text(p.read_text(encoding="utf-8").replace("curl -K -", ""), encoding="utf-8")
+' "$T/mut/templates"
+if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" >/dev/null 2>&1; then
+  fail "雛形から安全な形（curl -K -）を消したのに赤にならない"
+fi
+fake_log="$T/mut/claude.jsonl"
+python3 -I -c '
+import json, sys
+items = [x for x in sys.argv[2].split(",") if x != "Bash(ps -e*)"]
+open(sys.argv[1], "w", encoding="utf-8").write(json.dumps({"args": ["--strict-mcp-config", "--disallowedTools=" + ",".join(items), "-p"]}) + "\n")
+' "$fake_log" "$(zsh -fc 'LANES_DIR="$1"; source "$1/_common.sh"; print -r -- "$LANES_CLAUDE_IMPL_DENY"' _ "$LANES_DIR")"
+if python3 -I -c "$VERIFY_PY" claude-impl "$fake_log" >/dev/null 2>&1; then
+  fail "Claude の拒否一覧から 1 項目（Bash(ps -e*)）を消したのに赤にならない"
+fi
+fake_gem="$(zsh -fc 'LANES_DIR="$1"; source "$1/_common.sh"; a=("mcp(*)" "${(@)LANES_GEMINI_SECRET_DENY:#command(pgrep -lf)}"); python3 -I -c "import json, sys; print(json.dumps({\"permissions\": {\"deny\": sys.argv[1:]}}))" "${a[@]}"' _ "$LANES_DIR")"
+if python3 -I -c "$VERIFY_PY" gemini-impl "$fake_gem" >/dev/null 2>&1; then
+  fail "Gemini の拒否一覧から 1 項目（command(pgrep -lf)）を消したのに赤にならない"
+fi
+pass "一覧の 1 項目や雛形の安全な形を外すと検査が赤になる"
+
+print -r -- "PASS: $count 件 / EXIT:0"

@@ -97,6 +97,7 @@ Mac に入れた Claude Code・Codex・Gemini（Antigravity CLI `agy`）の CLI�
 | Claude のレビュー・QA | 使えるツールの集合・拒否の一覧・許可モード `manual` | 編集系を外し、履歴の書き換え・PR のマージ・デプロイなどを拒否 | `CLAUDE_REVIEW_TOOLS` / `CLAUDE_REVIEW_DENY` |
 
 - Claude の実装は既定で **Bash（任意のコマンド）を確認なしで実行できます**。作業ツリーの外にも書けるので、本番の鍵や DB に届く環境では動かさないでください（上の注意書き）。
+- Claude と Gemini（実装・レビューとも）には、プロセスの引数・環境変数・鍵管理・MCP 設定を画面に出す代表的なコマンドの拒否も自動で渡します（安全な形や指示書で守る範囲は [docs/operating-rules.md](docs/operating-rules.md)「10. 秘密を表示しない」）。
 - レビューと QA の子プロセスは git の通信（push・fetch）を止めて起動します（`GIT_ALLOW_PROTOCOL`。詳しくは [lanes/README.md](lanes/README.md)「レビューは読み取り専用」）。
 - 設定キーを空にすると、その指定を付けません（利用者の CLI の設定に任せる）。依存の取得など通信が要る作業を Codex の実装に任せるなら `CODEX_IMPL_SANDBOX=danger-full-access`（閉じ込めなし）を自分の判断で選びます。
 
