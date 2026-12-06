@@ -90,7 +90,9 @@ TEMPLATE_REQUIRED = [
     "`.env`", "`.env.*`", "`.env.example`", "`.env.sample`", "`.env*`",
 ]
 EXAMPLE_REQUIRED = [
-    "`-o` の無い `ps`", "`ps -p <番号>`", "引数なしの `ps`", "`ps -E`",
+    "`-o` の無い `ps`", "`ps -p <番号>`", "引数なしの `ps`",
+    "`ps aux`", "`ps -ef`", "`ps -e`", "`ps -eo`", "`ps -o args`", "`ps -o command`", "`ps -E`",
+    "`pgrep -l`", "`pgrep -a`",
     "引数なしの `env`", "`printenv`", "`set`", "`export`", "`export -p`",
     "`declare -p`", "`typeset -p`", "引数なしの `declare -x`・`typeset -x`",
     "`printenv X`", "`echo`", "`printf`",
@@ -98,16 +100,38 @@ EXAMPLE_REQUIRED = [
     "`pgrep -f <名前>`", "`ps -o pid,stat,etime,comm -p <番号>`",
     "`printenv X | wc -c`", "`curl -K -`", "`.env*`",
 ]
-OPERATING_RULES_REQUIRED = [
-    "`-o` の無い `ps`", "`ps -p <番号>`", "引数なしの `ps`", "`ps -E`",
-    "引数なしの `declare -x` / `typeset -x`",
-    "`pgrep -f -l` の分け書き", "`echo` / `printf` での表示", "パス付きの実行",
-    "先頭一致では書けないか、書くと安全な形まで止まる",
+OPERATING_RULES_BULLETS_REQUIRED = [
+    "`.env.example`",
+    "`-o` の無い `ps`", "`ps -p <番号>`", "引数なしの `ps`",
+    "`ps` の全件や引数表示", "`ps -E`", "`pgrep -l` / `-a`",
+    "引数なしの `env` / `printenv` / `set` / `export`", "`export -p`",
+    "`declare -p` / `typeset -p`", "引数なしの `declare -x` / `typeset -x`",
+    "`printenv X`", "秘密変数の `echo` / `printf` 表示",
+    "`security find-*-password`", "`op`", "`claude mcp`", "`codex mcp`",
+    "`pgrep -f <名前>`", "`ps -o pid,stat,etime,comm -p <番号>`",
+    "`printenv X | wc -c`", "`curl -K -`",
+]
+OPERATING_RULES_PS_SHAPES_REQUIRED = [
+    "`aux`", "`auxww`", "`-ef`", "`-e`", "`-A`", "`ax`", "`-ax`", "`-eo`", "`-o args`", "`-o command`",
+]
+OPERATING_RULES_PS_REASON_REQUIRED = [
+    "`Bash(ps aux*)`", "`Bash(ps -e*)`", "`command(ps aux)`", "`command(ps auxww)`",
     "`ps -o args=`", "`ps -o command=`",
+    "`Bash(ps -o args*)`", "`Bash(ps -o command*)`",
+    "語の頭で比べる agy", "`args=`", "`command=`", "止まらない",
+    "`ps -o pid,stat,etime,comm -p <番号>`",
+]
+OPERATING_RULES_LIMIT_SHAPES_REQUIRED = [
+    "上の拒否の形に当たらない、引数なしの `ps` や `ps -p <番号>`",
+    "`ps -E`", "`pgrep -f -l` の分け書き", "`echo` / `printf` での表示",
+    "パス付きの実行", "`/usr/bin/env`", "`ps -o pid,args`", "`.env*`", "`curl -H`",
+]
+OPERATING_RULES_LIMIT_REASON_REQUIRED = [
+    "先頭一致では書けないか、書くと安全な形まで止まる",
+    "`ps -o pid,stat,etime,comm -p`", "`pgrep -f`", "`curl -K -`",
 ]
 
-def extract_secret_section(text, name):
-    lines = text.splitlines()
+def secret_section_span(lines, name):
     starts = [i for i, l in enumerate(lines) if l.strip() == "## 秘密の値の扱い"]
     assert len(starts) == 1, f"{name} の「## 秘密の値の扱い」見出しが 1 つでない: {len(starts)}"
     start = starts[0]
@@ -118,7 +142,38 @@ def extract_secret_section(text, name):
             break
     while end > start + 1 and not lines[end - 1].strip():
         end -= 1
+    return start, end
+
+def extract_secret_section(text, name):
+    lines = text.splitlines()
+    start, end = secret_section_span(lines, name)
     return "\n".join(lines[start:end])
+
+def example_secret_span(text, name):
+    head, sep, body = text.partition("---- ここから ----")
+    assert sep, f"templates/{name} に「---- ここから ----」が無い"
+    lines = body.splitlines()
+    idxs = [i for i, l in enumerate(lines) if l.startswith("- 秘密")]
+    assert len(idxs) == 1, f"templates/{name} の秘密の箇条が 1 行でない: {len(idxs)}"
+    return head + sep, lines, idxs[0]
+
+def split_md_row(line):
+    s = line.strip()[1:-1]
+    cols, buf, tick, i = [], [], 0, 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s) and not tick:
+            buf.append(s[i : i + 2]); i += 2; continue
+        if c == "`":
+            n = len(s[i:]) - len(s[i:].lstrip("`"))
+            if tick == 0: tick = n
+            elif tick == n: tick = 0
+            buf.append(s[i : i + n]); i += n; continue
+        if c == "|" and not tick:
+            cols.append("".join(buf).strip()); buf = []; i += 1; continue
+        buf.append(c); i += 1
+    cols.append("".join(buf).strip())
+    return cols
 
 mode = sys.argv[1]
 if mode == "claude-impl":
@@ -173,15 +228,73 @@ elif mode == "templates":
         assert sec == base_sec, f"{name} の「## 秘密の値の扱い」節が {base_name} と一致しない"
         for token in TEMPLATE_REQUIRED:
             assert token in sec, f"{name} の「## 秘密の値の扱い」節に「{token}」が無い"
+elif mode == "mutate-templates":
+    tpl_dir = pathlib.Path(sys.argv[2])
+    target, op = sys.argv[3], sys.argv[4]
+    names = TEMPLATES if target == "all" else [target]
+    assert set(names) <= set(TEMPLATES), f"unknown template target: {target}"
+    for name in names:
+        p = tpl_dir / name
+        lines = p.read_text(encoding="utf-8").splitlines()
+        start, end = secret_section_span(lines, name)
+        sec = "\n".join(lines[start:end])
+        if op == "replace":
+            tok, rep = sys.argv[5], sys.argv[6]
+            assert tok in sec, f"{name} の秘密節に「{tok}」が無い"
+            new_sec = sec.replace(tok, rep, 1).splitlines()
+        elif op == "append":
+            new_sec = lines[start:end] + [sys.argv[5]]
+        else:
+            raise SystemExit(f"unknown mutate op: {op}")
+        p.write_text("\n".join(lines[:start] + new_sec + lines[end:]) + "\n", encoding="utf-8")
+elif mode == "mutate-example":
+    p = pathlib.Path(sys.argv[2])
+    tok = sys.argv[3]
+    prefix, lines, idx = example_secret_span(p.read_text(encoding="utf-8"), p.name)
+    assert tok in lines[idx], f"{p.name} の秘密の箇条に「{tok}」が無い"
+    lines[idx] = lines[idx].replace(tok, "", 1)
+    p.write_text(prefix + "\n".join(lines) + "\n", encoding="utf-8")
 elif mode == "docs":
     kit_dir = pathlib.Path(sys.argv[2])
     for ex in ("AGENTS.md.example", "CLAUDE.md.example"):
-        text = (kit_dir / "templates" / ex).read_text(encoding="utf-8")
+        _, lines, idx = example_secret_span((kit_dir / "templates" / ex).read_text(encoding="utf-8"), ex)
+        sec_line = lines[idx]
         for token in EXAMPLE_REQUIRED:
-            assert token in text, f"templates/{ex} に「{token}」が無い"
-    op_rules = (kit_dir / "docs" / "operating-rules.md").read_text(encoding="utf-8")
-    for token in OPERATING_RULES_REQUIRED:
-        assert token in op_rules, f"docs/operating-rules.md に「{token}」が無い"
+            assert token in sec_line, f"templates/{ex} の秘密の箇条に「{token}」が無い"
+    op_lines = (kit_dir / "docs" / "operating-rules.md").read_text(encoding="utf-8").splitlines()
+    s10 = [i for i, l in enumerate(op_lines) if l.strip() == "## 10. 秘密を表示しない"]
+    assert len(s10) == 1, f"docs/operating-rules.md の 10 章見出しが 1 つでない: {len(s10)}"
+    sec10 = op_lines[s10[0] : next((j for j in range(s10[0] + 1, len(op_lines)) if op_lines[j].startswith("## ")), len(op_lines))]
+    h3_idx = [i for i, l in enumerate(sec10) if l.startswith("### ")]
+    assert h3_idx, "docs/operating-rules.md の 10 章に ### 小見出しが無い"
+    bullets_sec = "\n".join(sec10[:h3_idx[0]])
+    for token in OPERATING_RULES_BULLETS_REQUIRED:
+        assert token in bullets_sec, f"docs/operating-rules.md の箇条書きに「{token}」が無い"
+    tbl_starts = [i for i in h3_idx if sec10[i].strip() == "### 仕組みで止める範囲と指示書で守る範囲"]
+    assert len(tbl_starts) == 1, "docs/operating-rules.md に「### 仕組みで止める範囲と指示書で守る範囲」が 1 つでない"
+    tbl_start = tbl_starts[0]
+    tbl_end = next((i for i in h3_idx if i > tbl_start), len(sec10))
+    raw_rows = [l.strip() for l in sec10[tbl_start:tbl_end] if l.strip().startswith("|") and l.strip().endswith("|")]
+    assert len(raw_rows) >= 4, f"docs/operating-rules.md の対応表の行数が足りない: {len(raw_rows)}"
+    data_rows = [split_md_row(r) for r in raw_rows[2:]]
+    for cols in data_rows:
+        assert len(cols) == 7, f"docs/operating-rules.md の対応表が 7 列でない: {cols}"
+    ps_rows = [c for c in data_rows if "`ps` の全件・引数表示" in c[0]]
+    assert len(ps_rows) == 1, f"docs/operating-rules.md の ps 全件・引数表示の行が 1 行でない: {len(ps_rows)}"
+    ps_row = ps_rows[0]
+    assert ps_row[1:5] == ["仕組みで止める"] * 4 and ps_row[5].startswith("指示書だけ"), ps_row[1:6]
+    for token in OPERATING_RULES_PS_SHAPES_REQUIRED:
+        assert token in ps_row[0], f"docs/operating-rules.md の ps 行（形）に「{token}」が無い"
+    for token in OPERATING_RULES_PS_REASON_REQUIRED:
+        assert token in ps_row[6], f"docs/operating-rules.md の ps 行（道具ごとの違い）に「{token}」が無い"
+    limit_rows = [c for c in data_rows if c[1:5] == ["指示書だけ"] * 4 and c[5].startswith("指示書だけ") and "`printenv X`" not in c[0]]
+    assert len(limit_rows) == 1, f"docs/operating-rules.md の「指示書だけ」限界の行が 1 行でない: {len(limit_rows)}"
+    limit_row = limit_rows[0]
+    assert "`-o` の無い `ps`" not in limit_row[0], "docs/operating-rules.md の限界の行に拒否一覧と重なる「`-o` の無い `ps`」が残っている"
+    for token in OPERATING_RULES_LIMIT_SHAPES_REQUIRED:
+        assert token in limit_row[0], f"docs/operating-rules.md の限界の行（形）に「{token}」が無い"
+    for token in OPERATING_RULES_LIMIT_REASON_REQUIRED:
+        assert token in limit_row[6], f"docs/operating-rules.md の限界の行（理由）に「{token}」が無い"
 elif mode == "prompt-file":
     text = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
     for token in (
@@ -216,7 +329,7 @@ CLEAN=$'問題なし\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT
 
 count=0
 pass() { count=$(( count + 1 )); print -r -- "ok $count $*"; }
-fail() { print -u2 -- "FAIL: $*（$T）"; exit 1; }
+fail() { print -ru2 -- "FAIL: $*（$T）"; exit 1; }
 
 # 内部の拒否一覧 4 変数が _common.sh で実際に定義され、かつ子プロセスへ export されないことを確かめる
 check_no_secret_export() {
@@ -355,72 +468,93 @@ python3 -I -c "$VERIFY_PY" gemini-review "$STUB_LOG" "extra_review_tool" || fail
 pass "Gemini レビューは permissions.deny に 18 + 29 = 47 件を渡し、run_command を誤って禁止せず、delta と GEMINI_REVIEW_DENY でも正しく動く"
 
 # ---- 7. 守りを 1 つ外すと赤になることの自己確認（一時コピーで 1 項目欠落を検出する）----
-# (a) 1 つの雛形（qa-bot.md）の「秘密の値の扱い」節から `op` / `set` / `echo` / `curl -K -` を消すと赤になること
-for drop_tok in '`op`' '`set`' '`echo`' '`curl -K -`'; do
+# 無関係な Markdown 同居や秘密節の後ろに別節がある状態でも、6 雛形の秘密節だけを検査・変更できること
+prepare_mut_templates() {
   rm -rf "$T/mut/templates"; mkdir -p "$T/mut/templates"
   cp "$LANES_DIR/templates/"*.md "$T/mut/templates/"
-  python3 -I -c '
-import pathlib, sys
-p = pathlib.Path(sys.argv[1]) / "qa-bot.md"
-tok = sys.argv[2]
-head, sep, tail = p.read_text(encoding="utf-8").partition("## 秘密の値の扱い")
-assert sep and tok in tail, tok
-p.write_text(head + sep + tail.replace(tok, "", 1), encoding="utf-8")
-' "$T/mut/templates" "$drop_tok"
+  print -r -- $'# 無関係なメモ\n- このファイルには対象の語句は無い' > "$T/mut/templates/unrelated-note.md"
+  printf '\n## 別の節\n- 秘密節の後ろに置いた無関係な箇条\n' >> "$T/mut/templates/codex-review-focus.md"
+}
+prepare_mut_templates
+python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" \
+  || fail '無関係な Markdown や後続の別節があるだけで templates 検査が失敗した'
+# (a) 1 つの雛形（qa-bot.md）の「秘密の値の扱い」節から `op` / `set` / `echo` / `curl -K -` を消すと赤になること
+for drop_tok in '`op`' '`set`' '`echo`' '`curl -K -`'; do
+  prepare_mut_templates
+  python3 -I -c "$VERIFY_PY" mutate-templates "$T/mut/templates" qa-bot.md replace "$drop_tok" ""
   if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" >/dev/null 2>&1; then
     fail "qa-bot.md から ${drop_tok} を消したのに赤にならない"
   fi
 done
-# (b) 6 つの雛形すべてから同時に 1 語句を消しても（節どうしは一致したまま）、語句検査で赤になること
+# (b) 6 つの雛形すべての秘密節から同時に 1 語句を消しても（節どうしは一致したまま）、語句検査で赤になること
 for drop_tok in '`op`' '`set`' '`echo`' '`printf`' '`-o` の無い `ps`' '`ps -E`' '`pgrep -a`' '引数なしの `declare -x`' '`curl -K -`'; do
-  rm -rf "$T/mut/templates"; mkdir -p "$T/mut/templates"
-  cp "$LANES_DIR/templates/"*.md "$T/mut/templates/"
-  python3 -I -c '
-import pathlib, sys
-d, tok = pathlib.Path(sys.argv[1]), sys.argv[2]
-rep = "`declare -x`" if tok == "引数なしの `declare -x`" else ""
-for p in d.glob("*.md"):
-    head, sep, tail = p.read_text(encoding="utf-8").partition("## 秘密の値の扱い")
-    assert sep and tok in tail, (p.name, tok)
-    p.write_text(head + sep + tail.replace(tok, rep, 1), encoding="utf-8")
-' "$T/mut/templates" "$drop_tok"
+  prepare_mut_templates
+  rep=""; [[ "$drop_tok" == '引数なしの `declare -x`' ]] && rep='`declare -x`'
+  python3 -I -c "$VERIFY_PY" mutate-templates "$T/mut/templates" all replace "$drop_tok" "$rep"
   if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" >/dev/null 2>&1; then
     fail "6 つの雛形すべてから ${drop_tok} を消したのに赤にならない"
   fi
 done
-# (c) 語句はすべて残したまま 1 つの雛形だけ文面がずれた場合も、節一致検査で赤になること
-rm -rf "$T/mut/templates"; mkdir -p "$T/mut/templates"
-cp "$LANES_DIR/templates/"*.md "$T/mut/templates/"
-print -r -- '- 補足行' >> "$T/mut/templates/codex-review-focus.md"
+# (c) 語句はすべて残したまま 1 つの雛形の秘密節だけ文面がずれた場合も、節一致検査で赤になること
+prepare_mut_templates
+python3 -I -c "$VERIFY_PY" mutate-templates "$T/mut/templates" codex-review-focus.md append "- 補足行"
 if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" >/dev/null 2>&1; then
-  fail "1 つの雛形の「秘密の値の扱い」節だけ文面がずれたのに赤にならない"
+  fail '1 つの雛形の「秘密の値の扱い」節だけ文面がずれたのに赤にならない'
 fi
-# (d) 手本・運用文書から 1 項目欠落しても赤になること
-mkdir -p "$T/mut/kit/templates" "$T/mut/kit/docs"
-cp "${LANES_DIR:h}/templates/AGENTS.md.example" "${LANES_DIR:h}/templates/CLAUDE.md.example" "$T/mut/kit/templates/"
-cp "${LANES_DIR:h}/docs/operating-rules.md" "$T/mut/kit/docs/"
-python3 -I -c '
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-t = p.read_text(encoding="utf-8")
-assert "`echo`" in t
-p.write_text(t.replace("`echo`", "", 1), encoding="utf-8")
-' "$T/mut/kit/templates/AGENTS.md.example"
+# (d) 手本 2 つ・運用文書の各箇所から 1 項目欠落または修正前の形に戻すと赤になること
+prepare_mut_kit() {
+  rm -rf "$T/mut/kit"; mkdir -p "$T/mut/kit/templates" "$T/mut/kit/docs"
+  cp "${LANES_DIR:h}/templates/AGENTS.md.example" "${LANES_DIR:h}/templates/CLAUDE.md.example" "$T/mut/kit/templates/"
+  cp "${LANES_DIR:h}/docs/operating-rules.md" "$T/mut/kit/docs/"
+}
+prepare_mut_kit
+python3 -I -c "$VERIFY_PY" mutate-example "$T/mut/kit/templates/AGENTS.md.example" '`echo`'
 if python3 -I -c "$VERIFY_PY" docs "$T/mut/kit" >/dev/null 2>&1; then
-  fail "templates/AGENTS.md.example から `echo` を消したのに赤にならない"
+  fail 'templates/AGENTS.md.example から `echo` を消したのに赤にならない'
 fi
-cp "${LANES_DIR:h}/templates/AGENTS.md.example" "$T/mut/kit/templates/"
-python3 -I -c '
+for ex in AGENTS.md.example CLAUDE.md.example; do
+  for drop_tok in '`ps aux`' '`ps -ef`' '`ps -e`' '`ps -eo`' '`ps -o args`' '`ps -o command`' '`pgrep -l`' '`pgrep -a`'; do
+    prepare_mut_kit
+    python3 -I -c "$VERIFY_PY" mutate-example "$T/mut/kit/templates/$ex" "$drop_tok"
+    if python3 -I -c "$VERIFY_PY" docs "$T/mut/kit" >/dev/null 2>&1; then
+      fail "templates/${ex} から ${drop_tok} を消したのに赤にならない"
+    fi
+  done
+done
+for case_id in bullets ps-diff limit-missing limit-old-ps limit-reason; do
+  prepare_mut_kit
+  python3 -I -c '
 import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-t = p.read_text(encoding="utf-8")
-tok = "先頭一致では書けないか、書くと安全な形まで止まる"
-assert tok in t
-p.write_text(t.replace(tok, "", 1), encoding="utf-8")
-' "$T/mut/kit/docs/operating-rules.md"
-if python3 -I -c "$VERIFY_PY" docs "$T/mut/kit" >/dev/null 2>&1; then
-  fail "docs/operating-rules.md から理由の句を消したのに赤にならない"
-fi
+p, cid = pathlib.Path(sys.argv[1]), sys.argv[2]
+lines = p.read_text(encoding="utf-8").splitlines()
+if cid == "bullets":
+    idx = [i for i, l in enumerate(lines) if l.startswith("- プロセスの引数や環境変数の一覧")]
+    assert len(idx) == 1
+    lines[idx[0]] = "- プロセスの引数や環境変数の一覧（`ps aux`・`pgrep -l`・`env`・`printenv`・`set`）、鍵管理（`security find-*-password`・`op`）、各 CLI の MCP 設定（`claude mcp`・`codex mcp` など）を表示しない。"
+elif cid == "ps-diff":
+    idx = [i for i, l in enumerate(lines) if l.startswith("| `ps` の全件・引数表示")]
+    assert len(idx) == 1
+    head, sep, _ = lines[idx[0]].partition("ただし見出しを出さない")
+    assert sep
+    lines[idx[0]] = head + "安全な `ps -o pid,stat,etime,comm -p <番号>` はどちらでも通る |"
+elif cid == "limit-missing":
+    idx = [i for i, l in enumerate(lines) if "上の拒否の形に当たらない、引数なしの `ps` や `ps -p <番号>`" in l]
+    assert len(idx) == 1
+    lines[idx[0]] = "| `ps -o pid,args` のような 2 列目以降の指定・`.env*` の読み取り・引数への鍵の直書き（`curl -H` 等） | 指示書だけ | 指示書だけ | 指示書だけ | 指示書だけ | 指示書だけ（Codex の実装は案件の指示書の側） | 先頭一致を広げると安全な `ps -o pid,stat,etime,comm -p` や通常の `curl` まで止まるため、指示書で禁止し安全な形（`curl -K -`）を案内する |"
+elif cid == "limit-old-ps":
+    idx = [i for i, l in enumerate(lines) if "上の拒否の形に当たらない、引数なしの `ps` や `ps -p <番号>`" in l]
+    assert len(idx) == 1
+    lines[idx[0]] = lines[idx[0]].replace("上の拒否の形に当たらない、引数なしの `ps` や `ps -p <番号>`", "`-o` の無い `ps`（`ps -p <番号>`・引数なしの `ps`）", 1)
+elif cid == "limit-reason":
+    idx = [i for i, l in enumerate(lines) if "先頭一致では書けないか、書くと安全な形まで止まる" in l]
+    assert len(idx) == 1
+    lines[idx[0]] = lines[idx[0]].replace("先頭一致では書けないか、書くと安全な形まで止まる", "", 1)
+p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+' "$T/mut/kit/docs/operating-rules.md" "$case_id"
+  if python3 -I -c "$VERIFY_PY" docs "$T/mut/kit" >/dev/null 2>&1; then
+    fail "docs/operating-rules.md の ${case_id} を修正前に戻したのに赤にならない"
+  fi
+done
 fake_log="$T/mut/claude.jsonl"
 python3 -I -c '
 import json, sys

@@ -43,6 +43,6 @@
 - CI 待ちのレーンは作らない。`gh pr merge <PR> --auto --merge --delete-branch` で GitHub に任せる（必須チェックの無いリポジトリは `gh pr checks <PR> --watch --fail-fast` を 1 回待って手でマージ）。
 - `<base>` より先（main・本番デプロイ・本番 DB・課金の本番切り替え・ストア提出）は人の明示の GO を待つ。
 - レーンでは MCP を使わない。外部サービスの調査は司令塔が先にやって指示書に書く。
-- 秘密の値は末尾の数文字も表示しない。`.env*`（見本も含む）を開かない。プロセスの引数・変数一覧や秘密変数の値・鍵管理・MCP 設定（`-o` の無い `ps`（`ps -p <番号>`・引数なしの `ps`）、`ps aux` / `-ef` / `-e` / `-eo` / `-o args` / `-o command` / `ps -E`、`pgrep -l` / `-a`、引数なしの `env` / `printenv` / `set` / `export`、`export -p`、`declare -p`・`typeset -p`、引数なしの `declare -x`・`typeset -x`、`printenv X` や秘密変数の `echo`・`printf` 表示、`security find-*-password`、`op`、`claude mcp` / `codex mcp` など）を表示しない（安全な形: `pgrep -f <名前>` → `ps -o pid,stat,etime,comm -p <番号>`、長さだけなら `printenv X | wc -c`、`curl -K -`）。表示されてしまった秘密は無効化して作り直す。
+- 秘密の値は末尾の数文字も表示しない。`.env*`（見本も含む）を開かない。プロセスの引数・変数一覧や秘密変数の値・鍵管理・MCP 設定（`-o` の無い `ps`（`ps -p <番号>`・引数なしの `ps`）、`ps aux` / `ps -ef` / `ps -e` / `ps -eo` / `ps -o args` / `ps -o command` / `ps -E`、`pgrep -l` / `pgrep -a`、引数なしの `env` / `printenv` / `set` / `export`、`export -p`、`declare -p`・`typeset -p`、引数なしの `declare -x`・`typeset -x`、`printenv X` や秘密変数の `echo`・`printf` 表示、`security find-*-password`、`op`、`claude mcp` / `codex mcp` など）を表示しない（安全な形: `pgrep -f <名前>` → `ps -o pid,stat,etime,comm -p <番号>`、長さだけなら `printenv X | wc -c`、`curl -K -`）。表示されてしまった秘密は無効化して作り直す。
 - 一時ファイルは `$LANES_SCRATCH`（= `$TMPDIR`）の下だけ。指示書の範囲外のファイルは触らない。
 - 残タスクは軽微でもその場で片付けるか、Issue などに別タスクとして記録する。放置しない。
