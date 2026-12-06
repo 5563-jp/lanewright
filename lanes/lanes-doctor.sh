@@ -71,60 +71,90 @@ fi
 
 # ---- 設定と構成 ----
 # 設定値の誤りがあってもここで止めず、NG の 1 行として並べ、ほかの不足も全部並べてから exit 2 にする。
-# 誤った値は lanes.env が既定に戻すので、残りの点検は既定値で続ける。export しない変数で頼む（lanes.env「設定の誤りの扱い」）
-typeset +x LANES_DEFER_CONFIG_ERROR=1
-source "$LANES_DIR/lanes.env"
+# 誤った値は lanes.env が既定に戻すので、残りの点検は既定値で続ける。export しない変数で頼む（lanes.env「設定の誤りの扱い」）。
+# python3 が使えれば _common.sh をここで 1 回だけ読み、LANES_STRIP_ENV_FILE の結果も表示と CLI 起動可否の両方に使う
+py_ng_msg=""
+can_source_common=0
+if (( have_python )); then
+  if [[ -n "${LANES_PY_FIXED:-}" ]]; then
+    if [[ "$LANES_PY_FIXED" == /* && -f "$LANES_PY_FIXED" && -x "$LANES_PY_FIXED" ]] \
+       && { [[ -z "$worktree" ]] || [[ "${LANES_PY_FIXED:h:A}/" != "${worktree:A}/"* && "${LANES_PY_FIXED:A}/" != "${worktree:A}/"* ]]; }; then
+      can_source_common=1
+    else
+      py_ng_msg="python3: 作業ツリーの外の python3 を決められない（渡された python3 が作業ツリーの中にある・実行できない。PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）${worktree:+: $worktree}"
+      have_python=0
+      unset LANES_PY_FIXED
+    fi
+  else
+    for _doc_d in "${path[@]}"; do
+      if [[ "$_doc_d" == /* && -f "$_doc_d/python3" && -x "$_doc_d/python3" ]]; then
+        can_source_common=1
+        break
+      fi
+    done
+    unset _doc_d
+    if (( ! can_source_common )); then
+      py_ng_msg="python3: PATH の絶対パスのフォルダに python3 が無い"
+      have_python=0
+    fi
+  fi
+fi
+
+strip_ok=1
+if (( can_source_common )); then
+  typeset +x LANES_DEFER_CONFIG_ERROR=1
+  source "$LANES_DIR/_common.sh"
+  # 点検の途中で止まっても .done 等を書かない（_common.sh の終了処理はランチャ用）
+  unfunction TRAPEXIT TRAPZERR 2>/dev/null || true
+  # 作業ツリーを渡されたら、ログイン状態の解析に使う python3 をその外のものに決める（一覧が読めなかったときは子を起動しない）
+  if [[ -z "${LANES_STRIP_ENV_ERROR:-}" && -n "$worktree" ]]; then
+    _doc_prev_py="$LANES_PY"
+    if ! lanes_python_pin "$worktree"; then
+      py_ng_msg="python3: 作業ツリーの外の python3 を決められない（${LANES_PY_GIVEN:+渡された python3 が作業ツリーの中にある・実行できない。}PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: $worktree"
+      have_python=0
+    elif [[ -n "$_doc_prev_py" && -n "${_lanes_strip_file_orig:-}" && ( "${_doc_prev_py:h:A}/" == "${worktree:A}/"* || "${_doc_prev_py:A}/" == "${worktree:A}/"* ) ]]; then
+      LANES_STRIP_ENV_FILE="$_lanes_strip_file_orig"
+      lanes_strip_env_load 1
+    fi
+    unset _doc_prev_py
+  fi
+else
+  typeset +x LANES_DEFER_CONFIG_ERROR=1
+  source "$LANES_DIR/lanes.env"
+  if [[ -n "${LANES_STRIP_ENV_FILE:-}" ]]; then
+    strip_ok=0
+    if [[ "$LANES_STRIP_ENV_FILE" != /* ]]; then
+      LANES_STRIP_ENV_ERROR="LANES_STRIP_ENV_FILE は絶対パスで指定する: ${LANES_STRIP_ENV_FILE//$'\n'/ }"
+    else
+      LANES_STRIP_ENV_ERROR="LANES_STRIP_ENV_FILE を読めない（使える python3 が無い）: ${LANES_STRIP_ENV_FILE//$'\n'/ }"
+    fi
+    [[ -n "${LANES_CONFIG_ERROR:-}" ]] || LANES_CONFIG_ERROR="$LANES_STRIP_ENV_ERROR"
+    LANES_STRIP_ENV_FILE=""
+  fi
+fi
+
 strip_ok_line=""
 strip_extra_ng=""
-if [[ -n "${LANES_STRIP_ENV_FILE:-}" ]] && (( have_python )); then
+if [[ -n "${LANES_STRIP_ENV_ERROR:-}" ]]; then
+  strip_ok=0
+  [[ "${LANES_CONFIG_ERROR:-}" == "$LANES_STRIP_ENV_ERROR" ]] || strip_extra_ng="$LANES_STRIP_ENV_ERROR"
+elif (( can_source_common )) && [[ -n "${LANES_STRIP_ENV_FILE:-}" ]]; then
   strip_path="${LANES_STRIP_ENV_FILE//$'\n'/ }"
-  strip_rc=0
-  strip_out="$(LANES_DIR="$LANES_DIR" zsh -fc '
-    typeset +x LANES_DEFER_CONFIG_ERROR=1 LANES_DOCTOR_DEFER_STRIP=1
-    source "$LANES_DIR/_common.sh" >/dev/null 2>&1 || exit 3
-    if [[ -n "$1" ]] && ! lanes_python_pin "$1"; then exit 3; fi
-    LANES_STRIP_ENV_FILE="$2"
-    lanes_strip_env_load 1
-    if [[ -n "$LANES_STRIP_ENV_ERROR" ]]; then
-      print -r -- "$LANES_STRIP_ENV_ERROR"
-      exit 2
-    fi
-    print -r -- "${#LANES_STRIP_ENV_EXTRA}:${#LANES_STRIP_ENV_IGNORED}:${(j:, :)LANES_STRIP_ENV_IGNORED}"
-  ' _ "$worktree" "$LANES_STRIP_ENV_FILE")" || strip_rc=$?
-  if (( strip_rc == 2 )); then
-    if [[ -z "${LANES_CONFIG_ERROR:-}" ]]; then
-      LANES_CONFIG_ERROR="$strip_out"
-    else
-      strip_extra_ng="$strip_out"
-    fi
-    LANES_STRIP_ENV_FILE=""
-  elif (( strip_rc == 0 )); then
-    strip_n="${strip_out%%:*}"
-    strip_rest="${strip_out#*:}"
-    strip_m="${strip_rest%%:*}"
-    strip_ign="${strip_rest#*:}"
-    if (( strip_m > 0 )); then
-      strip_ok_line="外す名前の一覧: ${strip_path}（${strip_n} 件。無視した行 ${strip_m} 件: 行番号 ${strip_ign}）"
-    else
-      strip_ok_line="外す名前の一覧: ${strip_path}（${strip_n} 件）"
-    fi
+  if (( ${#LANES_STRIP_ENV_IGNORED} > 0 )); then
+    strip_ok_line="外す名前の一覧: ${strip_path}（${#LANES_STRIP_ENV_EXTRA} 件。無視した行 ${#LANES_STRIP_ENV_IGNORED} 件: 行番号 ${(j:, :)LANES_STRIP_ENV_IGNORED}）"
+  else
+    strip_ok_line="外す名前の一覧: ${strip_path}（${#LANES_STRIP_ENV_EXTRA} 件）"
   fi
 fi
 [[ -z "${LANES_CONFIG_ERROR:-}" ]] || ng "設定の誤り: $LANES_CONFIG_ERROR（誤った値は既定に戻して残りを点検した。直してから再実行する）"
 [[ -z "$strip_extra_ng" ]] || ng "設定の誤り: $strip_extra_ng（誤った値は既定に戻して残りを点検した。直してから再実行する）"
 if [[ -f "$LANES_CONF" ]]; then ok "設定ファイル: $LANES_CONF"; else note "設定ファイルが無い（既定値で動く）: $LANES_CONF"; fi
 [[ -z "$strip_ok_line" ]] || ok "$strip_ok_line"
-# 生成物の追加（LANES_GENERATED_EXTRA_DIRS）の書き方。chk-run.sh と同じく、子の zsh で _common.sh を読んで lanes_generated_load を呼ぶ
-# （確かめは _common.sh の 1 か所。ほかの設定の誤りは上で並べたので、子では保留して読む）。設定が無ければ何も出さない。
+# 生成物の追加（LANES_GENERATED_EXTRA_DIRS）の書き方。確かめは _common.sh の 1 か所。設定が無ければ何も出さない。
 # _common.sh を読めない（python3 が無いなど）ときも出さない（その原因の NG が並ぶ）
-if (( have_python )); then
+if (( can_source_common )); then
   gen_rc=0
-  gen_out="$(LANES_DIR="$LANES_DIR" zsh -fc '
-    typeset +x LANES_DEFER_CONFIG_ERROR=1 LANES_DOCTOR_DEFER_STRIP=1
-    source "$LANES_DIR/_common.sh" >/dev/null 2>&1 || exit 3
-    lanes_generated_load 2>&1 || exit 2
-    print -r -- "${LANES_GENERATED_EXTRA[*]}"
-  ')" || gen_rc=$?
+  gen_out="$(lanes_generated_load 2>&1 && print -r -- "${LANES_GENERATED_EXTRA[*]}")" || gen_rc=$?
   if (( gen_rc == 2 )); then
     ng "生成物の追加（LANES_GENERATED_EXTRA_DIRS）の誤り: ${gen_out#ERROR: }（chk-run.sh と cleanup-after-merge.sh が exit 2 で止まる）"
   elif (( gen_rc == 0 )) && [[ -n "$gen_out" ]]; then
@@ -149,22 +179,7 @@ fi
 
 # ---- CLI ごとの点検 ----
 if (( roles_ok )); then
-  # ログイン判定の関数は _common.sh にある（ランチャと同じ判定を使う）。python3 が無いと読み込めない
-  if (( have_python )); then
-    # _common.sh も lanes.env を読み直す。上で並べた設定の誤りで止まらないよう、同じく保留を頼む。
-    # 作業ツリーを渡されたときは、作業ツリーの外の python3 を確かめてから LANES_STRIP_ENV_FILE を読む（中の python3 を動かさない）
-    typeset +x LANES_DEFER_CONFIG_ERROR=1 LANES_DOCTOR_DEFER_STRIP=1
-    source "$LANES_DIR/_common.sh"
-    # 点検の途中で止まっても .done 等を書かない（_common.sh の終了処理はランチャ用）
-    unfunction TRAPEXIT TRAPZERR 2>/dev/null || true
-    # 作業ツリーを渡されたら、ログイン状態の解析に使う python3 をその外のものに決める（渡された python3 は確かめるだけ）
-    if [[ -n "$worktree" ]] && ! lanes_python_pin "$worktree"; then
-      ng "python3: 作業ツリーの外の python3 を決められない（${LANES_PY_GIVEN:+渡された python3 が作業ツリーの中にある・実行できない。}PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: $worktree"
-      have_python=0
-      LANES_STRIP_ENV_FILE=""
-    fi
-    lanes_strip_env_load 1
-  fi
+  [[ -z "$py_ng_msg" ]] || ng "$py_ng_msg"
   # <tool> <変数名> <コマンド名> <ログインのやり直し方>
   check_cli() {
     local tool="$1" var="$2" name="$3" howto="$4" bin st
@@ -178,6 +193,10 @@ if (( roles_ok )); then
       return 0
     fi
     typeset -g "$var"="$bin"
+    if (( ! strip_ok )); then
+      note "$tool: $bin あり（外す名前の一覧を読めないのでログイン確認は省略）"
+      return 0
+    fi
     if (( ! have_python )); then
       ng "$tool: python3 が無いのでログインを確かめられない"
       return 0
@@ -205,7 +224,9 @@ if (( roles_ok )); then
         # run-gemini.sh は Mac の端末サンドボックス（sandbox-exec。書き込みなどを制限して動かす仕組み）を必須にしている。
         # 同じ確かめ（macOS か・あるか・実際に有効にできるか）をここでもして、起動の前に気づけるようにする
         sandbox_bin=/usr/bin/sandbox-exec
-        if [[ "$(uname -s)" != Darwin || ! -f "$sandbox_bin" || ! -x "$sandbox_bin" ]]; then
+        if (( ! strip_ok )); then
+          [[ -f "$sandbox_bin" && -x "$sandbox_bin" ]] || ng "gemini: 端末サンドボックス（$sandbox_bin）が無い。run-gemini.sh は macOS の sandbox-exec が無いと起動しない"
+        elif [[ "$(uname -s)" != Darwin || ! -f "$sandbox_bin" || ! -x "$sandbox_bin" ]]; then
           ng "gemini: 端末サンドボックス（$sandbox_bin）が無い。run-gemini.sh は macOS の sandbox-exec が無いと起動しない"
         elif ! "$sandbox_bin" -p '(version 1)(allow default)(deny file-write*)' /usr/bin/true 2>/dev/null; then
           ng "gemini: 端末サンドボックス（$sandbox_bin）を有効にできない。run-gemini.sh も起動しない"
@@ -215,7 +236,7 @@ if (( roles_ok )); then
     esac
   done
   # 環境変数の effort が、設定ファイル（無ければ既定）と違う値で勝っているときは知らせる（ランチャも起動時に同じ注意を 1 行出す）
-  if (( ${+functions[lanes_effort_override_note]} )); then
+  if (( strip_ok && ${+functions[lanes_effort_override_note]} )); then
     for tool in ${(s: :)LANES_TOOLS_NORMALIZED}; do
       effort_note="$(lanes_effort_override_note "${(U)tool}_EFFORT" 2>&1)" || effort_note=""
       [[ -z "$effort_note" ]] || note "${effort_note#注意: }"
@@ -225,12 +246,14 @@ fi
 
 # ---- 作業ツリー（任意）: ランチャが書く logs/ が git に無視されているか ----
 if [[ -n "$worktree" ]]; then
-  if [[ ! -d "$worktree" ]] || ! git -C "$worktree" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if [[ ! -d "$worktree" ]] || { (( ! strip_ok )) && [[ ! -e "$worktree/.git" ]]; } || { (( strip_ok )) && ! git -C "$worktree" rev-parse --is-inside-work-tree >/dev/null 2>&1; }; then
     ng "作業ツリーが git の作業ツリーではない: $worktree"
-  elif git -C "$worktree" check-ignore -q --no-index logs/lanes-doctor.probe 2>/dev/null; then
-    ok "作業ツリーの logs/ は git に無視されている: $worktree"
-  else
-    note "作業ツリーの logs/ が git に無視されていない: $worktree。ランチャの記録（logs/）が未追跡で残るので、対象リポジトリの .gitignore に logs/ を足して commit する"
+  elif (( strip_ok )); then
+    if git -C "$worktree" check-ignore -q --no-index logs/lanes-doctor.probe 2>/dev/null; then
+      ok "作業ツリーの logs/ は git に無視されている: $worktree"
+    else
+      note "作業ツリーの logs/ が git に無視されていない: $worktree。ランチャの記録（logs/）が未追跡で残るので、対象リポジトリの .gitignore に logs/ を足して commit する"
+    fi
   fi
 fi
 

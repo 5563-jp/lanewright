@@ -71,7 +71,7 @@ A toolkit for running multiple AI coding CLIs installed on macOS—Claude Code, 
 
 ### Verify subscription login
 
-Launchers **only start with subscription logins**. Even if API keys are present in environment variables, the launchers unset them before starting. Endpoint overrides (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`) are removed too, so even if your commander shell points at a local model or a proxy, lanes connect to the official subscription endpoints (running the lanes themselves on a local model is not supported; Codex's `model_provider` in `~/.codex/config.toml` is not an environment variable and cannot be removed this way, so keep it at the default for lanes).
+Launchers **only start with subscription logins**. Even if API keys are present in environment variables, the launchers unset them before starting. You can also point `LANES_STRIP_ENV_FILE` in your config at a file listing custom secret variable names from your shell to unset them before launch as well ([docs/config.md](docs/config.md), in Japanese). Endpoint overrides (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`) are removed too, so even if your commander shell points at a local model or a proxy, lanes connect to the official subscription endpoints (running the lanes themselves on a local model is not supported; Codex's `model_provider` in `~/.codex/config.toml` is not an environment variable and cannot be removed this way, so keep it at the default for lanes).
 Why: API keys bill pay-as-you-go (which can quickly add up when running many lanes in parallel), leaked API keys carry high risk, and mixing login methods makes it unclear which account ran a lane.
 
 | Tool | How to check | Passing condition |

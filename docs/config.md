@@ -165,7 +165,7 @@ LANES_GENERATED_EXTRA_DIRS="packages/*/dist apps/*/dist packages/*/node_modules/
 
 | キー | 既定 | 意味 |
 |---|---|---|
-| `LANES_STRIP_ENV_FILE` | 空 | レーン起動時に追加で環境から外す変数名の一覧ファイルのパス。自分のシェルにある独自の鍵やトークンを、名前を 1 行ずつ書いたファイルで指すだけで AI レーンの子プロセスへ渡さずに済む。空なら今までどおりキット固定の 15 個だけを外す（下の説明） |
+| `LANES_STRIP_ENV_FILE` | 空 | レーン起動時に追加で環境から外す変数名の一覧ファイルの絶対パス。自分のシェルにある独自の鍵やトークンを、名前を 1 行ずつ書いたファイルで指すだけで AI レーンの子プロセスへ渡さずに済む。空なら今までどおりキット固定の 15 個だけを外す（下の説明） |
 | `LANES_REVIEW_MAX_ROUNDS` | `5` | レビューの周回の上限（1 以上）。超えた周で `CLEAN` にならなければ `GATE: ESCALATE` で止め、続けるか締めるかを人に返す（系列ごとに数える） |
 | `LANES_CHECK_INTERVAL_MIN` | `10` | 司令塔が定期に回す確認（`lanes-watch.sh --check`）の間隔（分、1〜1440）。`--check` が出す「直近 N 分に終わって次工程を待つレーン」の N に使う。定期実行（Claude の `/loop` や Bot のルーティン）もこの間隔で組む。監視が止まったとみなす時間（心拍が 15 分より古い＝5 分の見回りの 3 回分）とは別 |
 | `LANES_STALL_MINUTES` | `10` | 最終出力からこの分数を超えて更新が無いと、`lanes-status.sh` が `STALLED`（止まっている疑い）と判定 |
@@ -176,13 +176,13 @@ LANES_GENERATED_EXTRA_DIRS="packages/*/dist apps/*/dist packages/*/node_modules/
 
 `LANES_STRIP_ENV_FILE` の書き方と動き:
 
-- 勝つ順番はほかの設定と同じ（**環境変数 > 設定ファイル > 既定の空**）。`lanes.env` はこのキーを子のプロセスへ export しません（環境変数で渡したときだけ、そのまま入口から振り分け先やレビューの問い合わせへ引き継がれます）。
+- 勝つ順番はほかの設定と同じ（**環境変数 > 設定ファイル > 既定の空**）。`lanes.env` はこのキーを子のプロセスへ export しません。**受け付けるのは `/` で始まる絶対パスだけ**です（設定ファイルで引用符なしの `~/…` や `"$HOME/…"` と書けば zsh が絶対パスへ広げます。相対パスは設定の誤りとして止まります）。
 - ファイルの形は **1 行に 1 つの環境変数名**です。`#` から行末まではコメントとして除き、前後の空白（スペース・タブ・`\r`）と空行は飛ばします。`^[A-Z_][A-Z0-9_]*$` に合わない行（小文字・数字始まり・`NAME=value` など）は無視します。
-- **守る名前**（`PATH`・`HOME`・`USER`・`LOGNAME`・`SHELL`・`TMPDIR`・`TERM`・`LANG`・`PWD`・`LC_` で始まる名前・`LANES_` で始まる名前）は、一覧に書いてあっても外しません（無視します）。
-- 有効な名前はキット固定の 15 個（`LANES_AUTH_ENV_NAMES`）に**足して** `lanes/_common.sh` の読み込み時に外します。足した名前も固定の分と同じく控え（`LANES_SAVED_AUTH_ENV`）と戻し（`lanes_restore_caller_auth_env`）の道に乗るため、親と同じ環境から呼べばレビューは `chk-run.sh` の記録をそのまま使い回せます。
-- 設定されているのに**読めないとき**（ファイルが無い・フォルダや FIFO など普通のファイルでない・読み取り権限がない）は、固定の 15 個を今までどおり外したうえで設定の誤りとして止まります。ランチャ（`run-*.sh`）は CLI を起動する前に `EXIT:2` を `.done`（`logs/` があるとき）に残して止まり、ランチャ以外の `_common.sh` 入口はその場で exit 2 で止まります。読み取りは `LANES_REGULAR_IO`（非閉塞で開き普通のファイルか確かめる部品）で行うため、FIFO を指していても待ち続けません。
-- 環境変数の値や無視した行の中身は一切表示しません。起動のたびには名前も件数も出さず、`lanes-doctor.sh` だけが `外す名前の一覧: <パス>（n 件）`（無視した行があるときは `外す名前の一覧: <パス>（n 件。無視した行 m 件: 行番号 …）`）を出し、読めないときは `設定の誤り:` の `NG` 行として並べます。
-- **`chk-run.sh` には効きません**: `chk-run.sh` は `_common.sh` を本体のシェルに読まないため、確認コマンドの環境変数と入力の指紋は今までどおり変わりません。
+- **守る名前とキットの設定キー**（`PATH`・`HOME`・`USER`・`LOGNAME`・`SHELL`・`TMPDIR`・`TERM`・`LANG`・`PWD`・`LC_` で始まる名前・`LANES_` で始まる名前、および `lanes/lanes.env` が既定値を持つ `CLAUDE_MODEL`・`CODEX_MODEL`・`GEMINI_EFFORT` などの設定キー）は、一覧に書いてあっても外しません（無視した行として扱い、`lanes-doctor.sh` に行番号を出します）。キット固定の 15 個は今までどおり外します。
+- キット固定の 15 個（とレビューの入口が引き継いだ `LANES_STRIP_ENV_PINNED`）は `lanes/_common.sh` の一番最初（`lanes.env` を読む前）で外し、一覧ファイルは環境変数を何も渡さない子プロセス（`/usr/bin/env -i <python3 の絶対パス> -I` で `LANES_REGULAR_IO` の `read`）で読んで、有効な名前を同じ集合（`LANES_AUTH_ENV_NAMES`）に**足して**外します（減らす道はありません）。レビューの入口（`run-review.sh`）は外した名前を `LANES_STRIP_ENV_PINNED` で振り分け先へ引き継ぐため、途中で一覧ファイルが空になっても入口で外した名前はレビューの子へ渡りません。足した名前も控え（`LANES_SAVED_AUTH_ENV`）と戻し（`lanes_restore_caller_auth_env`）の道に乗るため、親と同じ環境から呼べばレビューは `chk-run.sh` の記録をそのまま使い回せます。
+- 設定されているのに**相対パスのとき・読めないとき**（ファイルが無い・フォルダや FIFO など普通のファイルでない・読み取り権限がない）は、固定の 15 個を外したまま設定の誤りとして止まります。ランチャ（`run-*.sh`）は CLI を起動する前に `EXIT:2` を `.done`（`logs/` があるとき）に残して止まり、ランチャ以外の `_common.sh` 入口はその場で exit 2 で止まります。読み取りは `LANES_REGULAR_IO`（非閉塞で開き普通のファイルか確かめる部品）で行うため、FIFO を指していても待ち続けません。
+- 環境変数の値や無視した行の中身は一切表示しません。起動のたびには名前も件数も出さず、`lanes-doctor.sh` だけが `_common.sh` の読み込み時に 1 回だけ読んで `外す名前の一覧: <パス>（n 件）`（無視した行があるときは `外す名前の一覧: <パス>（n 件。無視した行 m 件: 行番号 …）`）を出します。読めない・相対パスのときは `設定の誤り:` の `NG` 行として並べ、Claude・Codex などのログイン確認 CLI を 1 回も呼ばずにファイルの有無などの静的な点検だけを続けて exit 2 で終わります。
+- **`chk-run.sh` には効きません**: `chk-run.sh`（`--query` を含む）は一覧を処理せず、`LANES_STRIP_ENV_FILE` の有無やパスで確認コマンドの環境変数・入力の指紋は変わりません。
 
 数値のキー（`LANES_STALL_MINUTES` `LANES_NOTIFY` `LANES_PROMPT_MAX_BYTES` `LANES_DOWNLOADS_SCAN` `LANES_DETACH_QA` `LANES_REVIEW_REUSE_CHECKS` `LANES_REVIEW_REQUIRE_CHECKS` `LANES_CHECK_INTERVAL_MIN` `LANES_REVIEW_MAX_ROUNDS` `LANES_REVIEW_GEMINI_PCT`）は、使う前に `lanes.env` が整数か確かめます。
 数字以外（`10m`・`-1`・式など）なら、その値を計算に使わずに exit 2 で止まります（zsh の計算は値の中のコマンドを実行してしまうため）。
