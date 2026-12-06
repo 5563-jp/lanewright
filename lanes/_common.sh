@@ -488,6 +488,90 @@ lanes_require_worktree() {
   git -C "$wt" rev-parse --verify -q HEAD >/dev/null 2>&1 || lanes_die "commit が 1 つも無い（HEAD 無し）: $wt"
 }
 
+# 渡された指示書の実体が、このランチャが logs/ に書く・回転する記録と同じなら起動前に EXIT:2 で止める（Issue #107）。
+# <logdir> <label> <元の引数> <解決後の prompt> [追加の拡張子 または file:<logs/ 直下の名前>...]
+# 共通で確かめる記録: .lanes-records と <label>.{prompt.md,dry-run.prompt.md,log,evidence.md,pid,done,lock}
+# ファイルを open せず（FIFO でも止まらない）、リンクをたどったパスと inode の両方で照合する。
+lanes_require_prompt_name() {
+  local logdir="$1" label="$2" raw="$3" resolved="$4"; shift 4
+  local out="" hit="" guard=""
+  out="$("$LANES_PY" -I - "$logdir" "$label" "$raw" "$resolved" "$@" <<'PY'
+import os, stat, sys
+logdir, label, raw, resolved = sys.argv[1:5]
+COMMON = ("prompt.md", "dry-run.prompt.md", "log", "evidence.md", "pid", "done", "lock")
+EARLY = {".lanes-records", f"{label}.lock", f"{label}.pid", f"{label}.done"}
+names = [f"{label}.{s}" for s in COMMON] + [".lanes-records"]
+for arg in sys.argv[5:]:
+    names.append(arg[5:] if arg.startswith("file:") else f"{label}.{arg}")
+names = list(dict.fromkeys(names))
+def top_key(p):
+    ap = os.path.abspath(p)
+    try:
+        st = os.lstat(ap)
+        lk = (st.st_dev, st.st_ino)
+    except OSError:
+        lk = None
+    return ap, lk
+def chain(p):
+    ap, rp = os.path.abspath(p), os.path.realpath(p)
+    paths, inodes = {ap, rp}, set()
+    for cur in (ap, rp):
+        seen = set()
+        for _ in range(40):
+            parent, base = os.path.split(cur)
+            if base:
+                cur = os.path.join(os.path.realpath(parent), base)
+            paths.add(cur)
+            try:
+                st = os.lstat(cur)
+            except OSError:
+                break
+            key = (st.st_dev, st.st_ino)
+            inodes.add(key)
+            if key in seen or not stat.S_ISLNK(st.st_mode):
+                break
+            seen.add(key)
+            try:
+                target = os.readlink(cur)
+            except OSError:
+                break
+            cur = os.path.abspath(os.path.join(os.path.dirname(cur), target))
+        paths.add(os.path.realpath(cur))
+    try:
+        st = os.stat(p)
+        inodes.add((st.st_dev, st.st_ino))
+    except OSError:
+        pass
+    return paths, inodes
+p_tops = {top_key(raw), top_key(resolved)}
+p_ap_set = {ap for ap, _ in p_tops}
+p_lk_set = {lk for _, lk in p_tops if lk is not None}
+r_paths, r_inodes = chain(raw)
+s_paths, s_inodes = chain(resolved)
+p_paths = r_paths | s_paths
+p_inodes = r_inodes | s_inodes
+direct = None
+hits = []
+for name in names:
+    cand = os.path.join(logdir, name)
+    c_ap, c_lk = top_key(cand)
+    if direct is None and (c_ap in p_ap_set or (c_lk is not None and c_lk in p_lk_set)):
+        direct = name
+    c_paths, c_inodes = chain(cand)
+    if (p_paths & c_paths) or (p_inodes & c_inodes):
+        hits.append(name)
+if hits:
+    chosen = direct if direct in hits else hits[0]
+    guard = "1" if any(n in EARLY for n in hits) else "0"
+    sys.stdout.buffer.write(os.fsencode(f"{guard}:{chosen}"))
+PY
+)" || lanes_die "指示書の名前の確認に失敗: $raw"
+  [[ -z "$out" ]] && return 0
+  guard="${out%%:*}"; hit="${out#*:}"
+  [[ "$guard" == 1 ]] && unset LANES_EARLY_LABEL LANES_EARLY_LOGDIR
+  lanes_die "指示書の名前がランチャの記録（logs/$hit）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）"
+}
+
 lanes_require_prompt() {
   local p="$1"
   [[ -s "$p" ]] || lanes_die "プロンプトが無いか空: $p"

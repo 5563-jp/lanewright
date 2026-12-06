@@ -24,6 +24,7 @@ while (( $# )); do
     *) [[ -z "$label" ]] || lanes_die "label が 2 回: '$label' と '$1'"; label="$1"; shift ;;
   esac
 done
+prompt_arg="$prompt"
 wt="${wt:A}"; prompt="${prompt:A}"
 [[ -n "$label" ]] || label="${prompt:t:r}"
 # ここから排他を取るまでの誤りは、取れれば今回の .done に残す（前回の DONE を残したまま止まらない）
@@ -32,6 +33,7 @@ lanes_require_label "$label"
 lanes_require_worktree "$wt"
 
 logdir="$wt/logs"
+lanes_require_prompt_name "$logdir" "$label" "$prompt_arg" "$prompt" last.md
 log="$logdir/$label.log"; last="$logdir/$label.last.md"; evidence="$logdir/$label.evidence.md"
 # 起動の事実（.pid）を最初に残す。以後どこで落ちても _common.sh の TRAPEXIT が .done（FAILED）を書く。dry-run はファイルを触らない
 if (( ! dry )); then

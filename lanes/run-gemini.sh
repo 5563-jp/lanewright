@@ -44,12 +44,15 @@ while (( $# )); do
     *) [[ -z "$label" ]] || lanes_die "label が 2 回: '$label' と '$1'"; label="$1"; shift ;;
   esac
 done
+prompt_arg="$prompt"
 wt="${wt:A}"; prompt="${prompt:A}"
 [[ -n "$label" ]] || label="${prompt:t:r}"
 # ここから排他を取るまでの誤り（GEMINI_* の値など）は、取れれば今回の .done に残す
 lanes_early_target "$wt" "$label" "$dry"
 lanes_require_label "$label"
 lanes_require_worktree "$wt"
+logdir="$wt/logs"
+lanes_require_prompt_name "$logdir" "$label" "$prompt_arg" "$prompt" stderr.log json try1.json try1.stderr.log verify.log
 
 # 保存範囲は文章から推測しない。末尾 / はディレクトリ全体、それ以外は完全一致。
 # 起動前の変更、範囲外の変更、リンクで外へ向く変更は保存しない。Git のパスは NUL 区切りで扱う。
@@ -111,7 +114,6 @@ idle_grace="${GEMINI_IDLE_GRACE:-60}"; resume_grace="${GEMINI_IDLE_RESUME_GRACE:
 (( poll >= 1 )) || lanes_die "GEMINI_POLL_SEC は 1 以上"
 [[ "$print_timeout" =~ '^[0-9]+(ms|s|m|h)?$' ]] || lanes_die "GEMINI_PRINT_TIMEOUT の形が不正（例: 75m）"
 
-logdir="$wt/logs"
 log="$logdir/$label.log"; json="$logdir/$label.json"; err="$logdir/$label.stderr.log"
 final="$logdir/$label.prompt.md"; evidence="$logdir/$label.evidence.md"
 json1="$logdir/$label.try1.json"; err1="$logdir/$label.try1.stderr.log"

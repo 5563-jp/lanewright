@@ -82,6 +82,7 @@ while (( $# )); do
     *) [[ -z "$label" ]] || lanes_die "label が 2 回指定されている: '$label' と '$1'"; label="$1"; shift ;;
   esac
 done
+prompt_arg="$prompt"
 wt="${wt:A}"; prompt="${prompt:A}"
 [[ -n "$label" ]] || label="${prompt:t:r}"
 # ここから排他を取るまでの誤り（--mode・--round・--base・見張りの設定の値など）は、取れれば今回の .done に残す
@@ -92,6 +93,10 @@ lanes_require_worktree "$wt"
 [[ "$round" == <-> && ${#round} -le 6 ]] || lanes_die "--round は 0〜999999 の整数"
 [[ -z "$impl_engine" || "$impl_engine" == claude || "$impl_engine" == gemini || "$impl_engine" == codex ]] \
   || lanes_die "--impl-engine は claude|gemini|codex（渡されたのは '$impl_engine'）"
+logdir="$wt/logs"
+# 系列の記録（再利用の記録・後回し票・「使い回し禁止」の印）は label では名前が決まらないので、ランチャの記録の台帳へ名前で載せる
+series="$(rvd_series "$label")"
+lanes_require_prompt_name "$logdir" "$label" "$prompt_arg" "$prompt" stderr.log json try1.json try1.stderr.log "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
 # 比較起点はレビュー開始前に commit へ固定し、再利用判定にも含める。統合先の枝が無い repo（main だけの運用など）では --base を案内して止める
 if [[ -n "$base" ]]; then
   base="$(git -C "$wt" rev-parse --verify --end-of-options "$base^{commit}" 2>/dev/null)" || lanes_die "--base を commit として解決できない: $base"
@@ -123,12 +128,9 @@ rvd_checks_query "$LANES_DIR" "$wt"
 [[ "$RVD_CHECKS_REUSE" == yes ]] && LANES_REVIEW_CHECKS_REUSED=1 || LANES_REVIEW_CHECKS_REUSED=0
 checks_key="$(rvd_checks_key)"
 
-logdir="$wt/logs"
 log="$logdir/$label.log"; json="$logdir/$label.json"; err="$logdir/$label.stderr.log"
 final="$logdir/$label.prompt.md"; evidence="$logdir/$label.evidence.md"
 json1="$logdir/$label.try1.json"; err1="$logdir/$label.try1.stderr.log"
-# 系列の記録（再利用の記録・後回し票・「使い回し禁止」の印）は label では名前が決まらないので、ランチャの記録の台帳へ名前で載せる
-series="$(rvd_series "$label")"
 # 親の chk-run の記録を使えないときは、子を起動せずに止める（LANES_REVIEW_REQUIRE_CHECKS=1 のとき。run-claude-review.sh と同じ）
 if rvd_checks_block "$allow_missing"; then lanes_die "$RVD_CHECKS_BLOCK"; fi
 if (( dry )); then
