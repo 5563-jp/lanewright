@@ -4,20 +4,9 @@ import hashlib
 import json
 import os
 import pathlib
-import re
 import subprocess
 import sys
 import time
-import unicodedata
-
-
-def warning_head_of(text):
-    """警告文の改行・制御文字を空白に置き換え、先頭 120 文字までに整える。"""
-    cleaned = "".join(
-        " " if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") else ch
-        for ch in text
-    )
-    return re.sub(r" +", " ", cleaned).strip(" ")[:120].rstrip(" ")
 
 
 def open_logdir(log, proof):
@@ -52,7 +41,7 @@ def main():
     started = completed = invalid = False
     reasons = []
     warnings = 0
-    warning_head = ""
+    warning_kinds = []
     heartbeat = 0
 
     def fail(reason):
@@ -101,17 +90,21 @@ def main():
                             else:
                                 body = item["text"]
                         elif item["type"] == "error":
-                            msg = item.get("message")
-                            if msg is None and isinstance(item.get("error"), dict):
-                                msg = item["error"].get("message")
-                            if msg is None:
+                            if "message" in item:
+                                msg = item["message"]
+                            elif isinstance(item.get("error"), dict) and "message" in item["error"]:
+                                msg = item["error"]["message"]
+                            elif "error" not in item:
                                 msg = item.get("text")
+                            else:
+                                msg = None
                             if not isinstance(msg, str):
                                 fail("malformed")
                             else:
-                                if warnings == 0:
-                                    warning_head = warning_head_of(msg)
                                 warnings += 1
+                                wkind = "project-doc-over-limit" if "project_doc_max_bytes" in msg else "other"
+                                if wkind not in warning_kinds:
+                                    warning_kinds.append(wkind)
                 except (ValueError, KeyError, TypeError):
                     fail("malformed")
         except UnicodeError:
@@ -137,7 +130,7 @@ def main():
         record["reasons"] = reasons
     if warnings > 0:
         record["warnings"] = warnings
-        record["warning"] = warning_head
+        record["warning_kinds"] = warning_kinds
     write_at(dfd, log.name, data)
     write_at(dfd, proof.name, (json.dumps(record) + "\n").encode("utf-8"))
     return rc if rc > 0 else 128 - rc if rc < 0 else 0

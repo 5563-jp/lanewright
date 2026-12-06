@@ -286,12 +286,13 @@ typeset -A sev; for k in P0 P1 P2 P3; do sev[$k]=$(lanes_count_findings "$log" $
 sevsum="P0:${sev[P0]} P1:${sev[P1]} P2:${sev[P2]} P3:${sev[P3]}"
 [[ "$verdict" == 'VERDICT: NONE' ]] || (( rc != 0 || sev[P0] + sev[P1] == 0 )) || verdict="VERDICT: NEEDS_FIX"
 gate="$(rvd_gate "$round" "$verdict" "${sev[P0]}" "${sev[P1]}")"
-raw_verdict="$verdict"; followups=""; followups_err=0
+raw_verdict="$verdict"; followups=""
+typeset -a extra_reasons; extra_reasons=()
 # round 3 以降の P2/P3 は、元から CLEAN（P3 だけ）でも残件を必ず後回し票に保存する（run-claude-review.sh・run-gemini-review.sh と同じ）
 if (( round >= 3 && sev[P2] + sev[P3] > 0 )) && [[ "$verdict" != 'VERDICT: NONE' ]]; then
   followups="$logdir/$series.followups.md"
   if ! rvd_write_followups "$log" "$followups" "$round" "$head_after" "$label"; then
-    rc=3; verdict="VERDICT: NONE"; gate=FIX; followups_err=1
+    rc=3; verdict="VERDICT: NONE"; gate=FIX; extra_reasons+=(followups-write-failed)
   fi
 fi
 # 指摘があっても、必須検証の成功が明示されなければ昇格させない。
@@ -321,7 +322,12 @@ if [[ -n "$unresolved_note" && "$resolved" != YES ]]; then
     pending_note=""; verdict="VERDICT: CLEAN"; gate=MERGE_WITH_FOLLOWUP
     followups="$logdir/$series.followups.md"
   elif (( previous_rc == 2 )); then
-    rc=3; verdict="VERDICT: NONE"; gate=FIX; followups_err=1
+    rc=3; verdict="VERDICT: NONE"; gate=FIX
+    if [[ "${RVD_PREVIOUS_FAIL:-}" == write ]]; then
+      extra_reasons+=(followups-write-failed)
+    else
+      extra_reasons+=(previous-record-unreadable)
+    fi
   else
     (( previous_rc != 1 )) || blocking_previous=1
     [[ "$verdict" == 'VERDICT: NONE' ]] || verdict="VERDICT: NEEDS_FIX"
@@ -342,9 +348,9 @@ fi
 (( rc != 0 )) || [[ "$verdict" == 'VERDICT: CLEAN' || "$verdict" == 'VERDICT: NEEDS_FIX' ]] || rc=3
 # 周回の上限を超えて CLEAN にならなければ ESCALATE（人に返す）。続けるなら人が直して LANES_REVIEW_MAX_ROUNDS を上げる
 gate="$(rvd_escalate "$round" "$verdict" "$gate")"
-proof_meta="$(lanes_codex_proof_meta "$body_log" "$proof" "$child_rc" "$followups_err" || true)"
+proof_meta="$(lanes_codex_proof_meta "$body_log" "$proof" "$child_rc" "${(j:,:)extra_reasons}" || true)"
 none_reason="$(lanes_state_value "$proof_meta" reason)"
-[[ "$verdict" != 'VERDICT: NONE' || -n "$none_reason" ]] || none_reason="unknown"
+[[ "$verdict" != 'VERDICT: NONE' || -n "$none_reason" ]] || none_reason="proof-read-error"
 codex_warn_line="$(lanes_state_value "$proof_meta" warning)"
 
 {

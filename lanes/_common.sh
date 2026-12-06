@@ -1061,33 +1061,37 @@ lanes_review_verdict() { lanes_parse_review "$1" review; }
 lanes_count_findings() { lanes_parse_review "$1" "$2"; }
 lanes_infer_verdict() { lanes_parse_review "$1" infer; }
 lanes_codex_verdict() { lanes_parse_review "$1" codex "${2:-}"; }
+# Codex レビューの「判定なしの理由」に出してよい固定語の一覧（書き手の fail(...) の語 + 読む側が足す語）。
+typeset -ga +x LANES_CODEX_NONE_REASONS=(
+  event-after-completed duplicate-turn turn-failed error-event malformed unicode
+  no-turn-completed rc-nonzero empty-body
+  no-completion-proof incomplete-proof sha256-mismatch no-verdict-in-body
+  previous-record-unreadable followups-write-failed proof-read-error
+)
 # Codex の完了証明（<label>.completion.json）と本文から、判定なしの固定語の理由と警告の 1 行を取り出す。
-# 出力は reason=<カンマ区切り固定語> と warning=<Codex の警告 N 件: 先頭> の 2 行（lanes_state_value で読む）。
-lanes_codex_proof_meta() {   # <body_log> <proof> [child_rc] [followups_err]
-  "$LANES_PY" -I - "$1" "${2:-}" "${3:-0}" "${4:-0}" <<'PYPROOF'
-import hashlib, json, os, re, stat, sys, unicodedata
+# 出力は reason=<カンマ区切り固定語> と warning=<Codex の警告 N 件（種類: ...）> の 2 行（lanes_state_value で読む）。
+lanes_codex_proof_meta() {   # <body_log> <proof> [child_rc] [extra_reasons]
+  "$LANES_PY" -I - "$1" "${2:-}" "${3:-0}" "${4:-}" "${(j: :)LANES_CODEX_NONE_REASONS}" <<'PYPROOF'
+import hashlib, json, os, stat, sys
+KNOWN_WARNING_KINDS = ("project-doc-over-limit", "other")
 def read_reg(path):
     if not path:
         return None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as f:
             return f.read() if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
     except OSError:
         return None
-def clean_head(text):
-    cleaned = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") else ch for ch in text)
-    return re.sub(r" +", " ", cleaned).strip(" ")[:120].rstrip(" ")
 try:
     body_path, proof_path = sys.argv[1], sys.argv[2]
     try:
         child_rc = int(sys.argv[3] or 0)
     except ValueError:
         child_rc = 1
-    try:
-        followups_err = int(sys.argv[4] or 0)
-    except ValueError:
-        followups_err = 0
+    extra_raw = sys.argv[4]
+    known = set(sys.argv[5].split())
+    extra_valid = [r for r in extra_raw.split(",") if r in known]
     raw_body = read_reg(body_path)
     raw_proof = read_reg(proof_path)
     proof = None
@@ -1100,7 +1104,7 @@ try:
             pass
     reasons = []
     def add(r):
-        if isinstance(r, str) and re.fullmatch(r"[a-z0-9-]{1,40}", r) and r not in reasons:
+        if isinstance(r, str) and r in known and r not in reasons:
             reasons.append(r)
     if proof is None:
         add("no-completion-proof")
@@ -1121,16 +1125,21 @@ try:
             add("sha256-mismatch")
         if child_rc != 0:
             add("rc-nonzero")
-        if not reasons and not followups_err:
+        if not reasons and not extra_valid:
             add("no-verdict-in-body")
-    if followups_err:
-        add("followups-write-failed")
+    for r in extra_valid:
+        add(r)
     warn_line = ""
-    if proof is not None and type(proof.get("warnings")) is int and proof["warnings"] > 0:
-        n = proof["warnings"]
-        w = proof.get("warning")
-        head = clean_head(w) if isinstance(w, str) else ""
-        warn_line = f"Codex の警告 {n} 件: {head}" if head else f"Codex の警告 {n} 件"
+    raw_w = proof.get("warnings") if proof is not None else None
+    n = raw_w if type(raw_w) is int and raw_w >= 0 else 0
+    if n > 0:
+        kinds = []
+        raw_kinds = proof.get("warning_kinds")
+        if isinstance(raw_kinds, list):
+            for k in raw_kinds:
+                if isinstance(k, str) and k in KNOWN_WARNING_KINDS and k not in kinds:
+                    kinds.append(k)
+        warn_line = f"Codex の警告 {n} 件（種類: {','.join(kinds)}）" if kinds else f"Codex の警告 {n} 件"
     print("reason=" + ",".join(reasons))
     print("warning=" + warn_line)
 except Exception:

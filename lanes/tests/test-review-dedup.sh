@@ -352,6 +352,17 @@ eq delta-note-fail  "$(rvd_delta_note . "${h1:0:12}" 2 refs/heads/no-such-branch
 eq delta-note-scope "$(rvd_delta_note . "${h1:0:12}" 2 | grep -c '差分の外の既存のコードは掘り返さない')" 1
 eq unresolved-noscope "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" 2 | grep -c '差分の外の既存のコードは掘り返さない')" 0
 if rvd_save_state logs invalid 1 "$h1" 'VERDICT: NONE' FIX invalid; then eq state-none accepted rejected; else eq state-none rejected rejected; fi
+# rvd_previous_followups: 戻り値を変えず、export しない大域変数 RVD_PREVIOUS_FAIL に read / write を残す（Issue #103）
+print -r -- $'- [P2] 前回の軽微な指摘\nVERDICT: NEEDS_FIX' > logs/pf-ok.log
+rvd_save_state logs pf-ok 2 "$h1" 'VERDICT: NEEDS_FIX' FIX pf-ok-r2 ctx clean:a "$h1" logs/pf-ok.log
+pf_rc=0; rvd_previous_followups "$(rvd_state_file logs pf-ok)" logs/pf-ok.followups.md 3 "${h1:0:12}" pf-ok-r3 1 || pf_rc=$?
+eq prev-fail-ok   "$pf_rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}" "0::scalar"
+mkdir -p logs/pf-wfail.followups.md
+pf_rc=0; rvd_previous_followups "$(rvd_state_file logs pf-ok)" logs/pf-wfail.followups.md 3 "${h1:0:12}" pf-ok-r3 1 2>/dev/null || pf_rc=$?
+eq prev-fail-write "$pf_rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}" "2:write:scalar"
+rvd_save_state logs pf-empty 1 "$h1" 'VERDICT: NEEDS_FIX' FIX pf-empty-r1 ctx clean:a "$h1" ""
+pf_rc=0; rvd_previous_followups "$(rvd_state_file logs pf-empty)" logs/pf-wfail.followups.md 2 "${h1:0:12}" pf-empty-r2 0 || pf_rc=$?
+eq prev-fail-read "$pf_rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}" "2:read:scalar"
 # 41 件以上の commit（パイプの緩衝を超える量・merge 混在）でも SIGPIPE（141）で止まらず、非 merge の最新 40 件だけを出す
 "$LANES_PY" -I - "$h1" <<'PY_MANY' | git fast-import --quiet
 import sys
