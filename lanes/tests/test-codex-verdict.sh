@@ -919,6 +919,8 @@ for bad_item in (
     {'id': 'w1', 'type': 'error', 'message': None, 'error': {'message': '救済されない文字列'}},
     {'id': 'w1', 'type': 'error', 'message': 123, 'text': '救済されない文字列'},
     {'id': 'w1', 'type': 'error', 'error': {'message': None}, 'text': '救済されない文字列'},
+    {'id': 'w1', 'type': 'error', 'error': None, 'text': '救済されない文字列'},
+    {'id': 'w1', 'type': 'error', 'error': {}, 'text': '救済されない文字列'},
     {'id': 'w1', 'type': 'error', 'error': 'bad', 'text': '救済されない文字列'},
 ):
     rc, pf, vr, _ = run_stream(jlines(
@@ -1124,8 +1126,10 @@ base_env.update({
     'XDG_STATE_HOME': str(work / 'state'),
     'CHK_CACHE': str(work / 'chk-cache' / 'passed.tsv'),
 })
-def run_review(label, events_bytes, *, rc=0, round_num=1, force=True):
+def run_review(label, events_bytes, *, rc=0, round_num=1, force=True, stub_run=''):
     env = dict(base_env, STUB_CODEX_REVIEW_EVENTS=events_bytes.decode('utf-8'), STUB_CODEX_REVIEW_RC=str(rc))
+    if stub_run:
+        env['STUB_RUN'] = stub_run
     cmd = ['zsh', '-f', str(lanes / 'run-codex-review.sh'), str(repo), str(prompt), label, '--base', 'origin/develop', '--round', str(round_num)]
     if force:
         cmd.append('--force')
@@ -1202,24 +1206,25 @@ rc, ev, dn, st = run_review('top-error-r1', jlines(
 assert rc == 3 and 'EXIT:3\nVERDICT: NONE\n' in dn and 'reason=error-event' in dn and '- 判定なしの理由: error-event\n' in ev, (rc, dn, ev)
 assert '転記しない最上位エラー' not in ev and '転記しない最上位エラー' not in dn, (ev, dn)
 
-# 6g. [P3] 前回記録の本文が空（読み取り失敗）のときは previous-record-unreadable になり followups-write-failed にならない
-rc, _, _, _ = run_review('prevread-r1', jlines(
+# 6g. [P3] 後回し票を書く予定がある回（round 3）でも、実行中に前回記録の本文が読めなくなったときは
+#     followups-write-failed ではなく previous-record-unreadable になる（起動前の前回本文欠落チェックとは別の経路）
+head_short = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', '--short=12', 'HEAD'], text=True).strip()
+(repo / 'logs' / 'prevread-r2.evidence.md').write_text(
+    f'## Codex レビュー証跡（prevread-r2）\n- VERDICT: NEEDS_FIX\n- 実行: 2026-01-01 00:00:00 JST / 約 1 分 / EXIT:0\n- HEAD: {head_short} → {head_short} / 対象・条件の変更検出 0\n',
+    encoding='utf-8',
+)
+(repo / 'logs' / 'prevread-r2.log').write_text(
+    f'- [P2] 前回の軽微な指摘\n{checks_skip}\nVERDICT: NEEDS_FIX\n',
+    encoding='utf-8',
+)
+rc, ev, dn, _ = run_review('prevread-r3', jlines(
     {'type': 'turn.started'},
-    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': f'- [P2] 前回の指摘\n{checks_skip}\nVERDICT: NEEDS_FIX'}},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': f'No issues found.\n{checks_skip}'}},
     {'type': 'turn.completed'},
-), round_num=1)
-assert rc == 0
-state_path = repo / 'logs' / '.prevread.review-state'
-state_obj = json.loads(state_path.read_text(encoding='utf-8'))
-state_obj['last_report'] = ''
-state_path.write_text(json.dumps(state_obj, ensure_ascii=False) + '\n', encoding='utf-8')
-rc, ev, dn, _ = run_review('prevread-r2', jlines(
-    {'type': 'turn.started'},
-    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'No issues found.'}},
-    {'type': 'turn.completed'},
-), round_num=2, force=False)
+), round_num=3, force=False, stub_run='rm -f logs/prevread-r2.log')
 assert rc == 3 and 'EXIT:3\nVERDICT: NONE\n' in dn and 'reason=previous-record-unreadable' in dn and 'followups-write-failed' not in dn, (rc, dn)
 assert '- 判定なしの理由: previous-record-unreadable\n' in ev and 'followups-write-failed' not in ev, ev
+assert not (repo / 'logs' / 'prevread.followups.md').exists()
 
 # 6h. [P3] 前回軽微指摘の後回し票保存に失敗したときは followups-write-failed になる
 rc, _, _, _ = run_review('prevwrite-r2', jlines(
@@ -1231,7 +1236,7 @@ assert rc == 0
 (repo / 'logs' / 'prevwrite.followups.md').mkdir()
 rc, ev, dn, _ = run_review('prevwrite-r3', jlines(
     {'type': 'turn.started'},
-    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'No issues found.'}},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': f'No issues found.\n{checks_skip}'}},
     {'type': 'turn.completed'},
 ), round_num=3, force=False)
 assert rc == 3 and 'EXIT:3\nVERDICT: NONE\n' in dn and 'reason=followups-write-failed' in dn and 'previous-record-unreadable' not in dn, (rc, dn)

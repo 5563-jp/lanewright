@@ -327,12 +327,11 @@ rvd_write_followups() {
 # 前回に重大度付き指摘が無かった場合は、後続の軽微な指摘に紛れて解除しない。
 # <record> <out> <round> <head> <label> <write:0|1>
 rvd_previous_followups() {
-  local record="$1" out="$2" round="$3" head="$4" label="$5" write="$6" tmp level n blocking=""
+  local record="$1" out="$2" round="$3" head="$4" label="$5" write="$6" tmp level n
   local -A counts
   unset RVD_PREVIOUS_FAIL
   typeset -g +x RVD_PREVIOUS_FAIL=""
-  blocking="$(rvd_record_get "$record" blocking_previous)" || { RVD_PREVIOUS_FAIL=read; return 2; }
-  [[ "$blocking" != 1 ]] || return 1
+  [[ "$(rvd_record_get "$record" blocking_previous)" != 1 ]] || return 1
   tmp="$(mktemp "${LANES_SCRATCH%/}/review-previous.XXXXXX")" || { RVD_PREVIOUS_FAIL=read; return 2; }
   {
     rvd_record_get "$record" report > "$tmp" || { RVD_PREVIOUS_FAIL=read; return 2; }
