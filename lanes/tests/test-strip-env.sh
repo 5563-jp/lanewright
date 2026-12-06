@@ -448,24 +448,36 @@ early_chk="$(run_clean 15 \
   || fail "先行除外した変数が lanes_with_caller_auth_env で戻らない: $early_chk"
 
 # 一覧の読み取りが python3 を起動しないこと（env -i でも印を残せるよう、スクリプト自身の場所へ書く固定コードで確かめる）
-# あわせて、read に対して空出力で exit 0 する偽 python3 が PATH 先頭にあっても、同じ名前が確実に外れることを確かめる
+# あわせて、sys.executable に自身を返し read に対して空出力で exit 0 する偽 python3 が PATH 先頭にあっても、同じ名前が確実に外れることを確かめる
 real_py_exe="$("$PY_BIN" -I -c 'import os, sys; print(os.path.realpath(sys.executable))')"
 fake_py_bin="$T/fake-py-bin"; mkdir -p "$fake_py_bin"
 ln -s "$real_py_exe" "$fake_py_bin/real-python3"
 reader_list="$T/reader-target.list"
 print -r -- $'DUMMY_READER_LISTED\n' > "$reader_list"
+ln -s "$reader_list" "$fake_py_bin/target-list"
 cat > "$fake_py_bin/python3" <<'EOF'
 #!/usr/bin/perl
 use strict;
 use warnings;
+use Cwd qw(abs_path);
 use File::Basename qw(dirname);
 my $dir = dirname($0);
 if (open(my $mh, '>>', "$dir/called.log")) {
   print $mh join(" ", @ARGV), "\n";
   close($mh);
 }
-if (@ARGV >= 2 && $ARGV[-2] eq 'read') {
-  # もし python3 で一覧を読んでいたら空出力を返して除外漏れを起こさせる罠
+my $target = readlink("$dir/target-list");
+if ((@ARGV >= 2 && $ARGV[-2] eq 'read')
+    || (defined($target) && grep { $_ eq $target } @ARGV)) {
+  # もし python3 で一覧を読んでいたら印を残したうえで空出力を返して除外漏れを起こさせる罠
+  if (open(my $sh, '>>', "$dir/strip-read.log")) {
+    print $sh join(" ", @ARGV), "\n";
+    close($sh);
+  }
+  exit 0;
+}
+if (@ARGV == 3 && $ARGV[0] eq '-I' && $ARGV[1] eq '-c' && $ARGV[2] eq 'import sys; print(sys.executable)') {
+  print((abs_path($0) // $0), "\n");
   exit 0;
 }
 exec "$dir/real-python3", @ARGV;
@@ -517,15 +529,26 @@ EOF
 chmod +x "$nopy_claude_stub"
 
 mkdir -p "$wt/.venv/bin"
+ln -s "$reader_list" "$wt/.venv/bin/target-list"
 cat > "$wt/.venv/bin/python3" <<'EOF'
 #!/usr/bin/perl
 use strict;
 use warnings;
 use File::Basename qw(dirname);
-if (open(my $fh, '>>', dirname($0) . "/venv-called.log")) { close($fh); }
+my $dir = dirname($0);
+my $target = readlink("$dir/target-list");
+if ((@ARGV >= 2 && $ARGV[-2] eq 'read')
+    || (defined($target) && grep { $_ eq $target } @ARGV)) {
+  if (open(my $fh, '>>', "$dir/venv-strip-read.log")) {
+    print $fh join(" ", @ARGV), "\n";
+    close($fh);
+  }
+  exit 0;
+}
 exit 0;
 EOF
 chmod +x "$wt/.venv/bin/python3"
+rm -f "$fake_py_bin/strip-read.log"
 wrap_child_env="$T/wrap-child-env.txt"
 run_clean 30 \
   PATH="$wt/.venv/bin:$fake_py_bin:$clean_path" \
@@ -536,7 +559,8 @@ run_clean 30 \
   OPENAI_API_KEY="must-be-stripped-fixed" \
   STUB_ENV_OUT="$wrap_child_env" \
   -- zsh -f "$LANES_DIR/run-impl.sh" "$wt" "$T/prompt.md" impl-wrap-1 >/dev/null 2>&1
-[[ ! -e "$wt/.venv/bin/venv-called.log" ]] || fail "run-impl.sh が作業ツリー内の .venv/bin/python3 を起動した"
+[[ ! -e "$wt/.venv/bin/venv-strip-read.log" ]] || fail "run-impl.sh の一覧読み取りが作業ツリー内の .venv/bin/python3 を起動した"
+[[ ! -e "$fake_py_bin/strip-read.log" ]] || fail "run-impl.sh の一覧読み取りが外の python3 を起動した"
 [[ "$(< "$wrap_child_env")" == "[false, false]" ]] || fail "空出力ラッパや作業ツリー内 python3 があるときに CLI へ変数が残った: $(< "$wrap_child_env")"
 rm -rf "$wt/.venv"
 
@@ -868,7 +892,7 @@ env_fail_rc=0
 env_fail_out="$(run_clean 15 \
   LANES_NOTIFY="invalid-int" \
   LANES_PROCESS_GUARD="preexisting-non-empty-guard" \
-  -- zsh -fc 'typeset +x LANES_STRIP_ENV_SKIP=1; source "$1/_common.sh" && print -r -- "$LANES_PROCESS_GUARD"' _ "$LANES_DIR" 2>/dev/null)" || env_fail_rc=$?
+  -- zsh -fc 'typeset +x LANES_STRIP_ENV_SKIP=1; LANES_DIR="$1"; source "$LANES_DIR/_common.sh" && print -r -- "$LANES_PROCESS_GUARD"' _ "$LANES_DIR" 2>/dev/null)" || env_fail_rc=$?
 (( env_fail_rc == 2 )) || fail "lanes.env の失敗時に _common.sh が exit 2 を返さない（rc=$env_fail_rc, out=$env_fail_out）"
 [[ -z "$env_fail_out" ]] || fail "lanes.env が失敗したのに LANES_PROCESS_GUARD が出力された"
 
@@ -921,7 +945,47 @@ guard_err="$(run_clean 20 \
   -- bash "$broken_lanes/chk-run.sh" "$wt_cs" 49997 "$T/guard-out" --force 2>&1)" || grc=$?
 (( grc != 0 )) || fail "LANES_PROCESS_GUARD が空なのに chk-run.sh が成功終了した: $guard_err"
 [[ ! -e "$guard_ran" ]] || fail "LANES_PROCESS_GUARD が空なのに確認コマンドが実行された"
-pass "chk-run.sh は一覧に左右されず、外部 export の SKIP 印は無効で、lanes.env 失敗時（監督役非空を含む）と監督役空の両方で停止する"
+
+# _strip-env.zsh の中身を変えたら、chk-run.sh（--query と本実行の省略）および review-dedup.zsh（rvd_context）が前の記録を使い回さないこと
+fp_lanes="$T/fp-lanes"; mkdir -p "$fp_lanes/templates"
+cp "$LANES_DIR"/{_common.sh,_strip-env.zsh,lanes.env,chk-run.sh,review-dedup.zsh,run-codex-review.sh,run-claude-review.sh,run-gemini-review.sh,codex-review-output.py,review-history-inspect.py} "$fp_lanes/"
+cp "$LANES_DIR"/templates/*.md "$fp_lanes/templates/"
+fp_cache="$T/fp-cache/passed.tsv"
+fp_out1="$(run_clean 30 \
+  CHK_CACHE="$fp_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  -- bash "$fp_lanes/chk-run.sh" "$wt_cs" 49997 "$T/fp-out" 2>&1)" \
+  || fail "_strip-env.zsh 指紋検証の初回 chk-run.sh が失敗: $fp_out1"
+[[ "$fp_out1" == *'recorded=tree '* ]] || fail "_strip-env.zsh 指紋検証の初回 chk-run.sh が記録しない: $fp_out1"
+fp_q1="$(run_clean 15 \
+  CHK_CACHE="$fp_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  -- bash "$fp_lanes/chk-run.sh" "$wt_cs" --query 2>&1)" \
+  || fail "_strip-env.zsh 変更前の --query が失敗: $fp_q1"
+[[ "$fp_q1" == reuse=yes* ]] || fail "_strip-env.zsh 変更前の --query が reuse=yes でない: $fp_q1"
+wt_cs_head="$("$GIT_BIN" -C "$wt_cs" rev-parse HEAD)"
+rvd_ctx_before="$(run_clean 15 -- zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$1/_common.sh"; source "$1/review-dedup.zsh"; rvd_context "$1" "$2" "$3" auto early "" "" "$4" none codex ""' _ "$fp_lanes" "$T/prompt.md" "$wt_cs_head" "$wt_cs")"
+
+print -r -- '# strip-env fingerprint change check' >> "$fp_lanes/_strip-env.zsh"
+
+fp_qrc=0
+fp_q2="$(run_clean 15 \
+  CHK_CACHE="$fp_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  -- bash "$fp_lanes/chk-run.sh" "$wt_cs" --query 2>&1)" || fp_qrc=$?
+(( fp_qrc == 1 )) && [[ "$fp_q2" == *"reuse=no reason=input-changed"* ]] \
+  || fail "_strip-env.zsh を変えたのに chk-run.sh --query が input-changed にならない（rc=$fp_qrc）: $fp_q2"
+fp_out2="$(run_clean 30 \
+  CHK_CACHE="$fp_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  -- bash "$fp_lanes/chk-run.sh" "$wt_cs" 49997 "$T/fp-out" 2>&1)" \
+  || fail "_strip-env.zsh 変更後の chk-run.sh 再実行が失敗: $fp_out2"
+[[ "$fp_out2" != *'skip=same-tree'* && "$fp_out2" == *'recorded=tree '* ]] \
+  || fail "_strip-env.zsh を変えたのに chk-run.sh 本実行が古い記録を使い回した: $fp_out2"
+rvd_ctx_after="$(run_clean 15 -- zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$1/_common.sh"; source "$1/review-dedup.zsh"; rvd_context "$1" "$2" "$3" auto early "" "" "$4" none codex ""' _ "$fp_lanes" "$T/prompt.md" "$wt_cs_head" "$wt_cs")"
+[[ -n "$rvd_ctx_before" && "$rvd_ctx_before" != "$rvd_ctx_after" ]] \
+  || fail "_strip-env.zsh を変えたのに review-dedup.zsh の rvd_context が変わらない: $rvd_ctx_before == $rvd_ctx_after"
+pass "chk-run.sh は一覧に左右されず、外部 export の SKIP 印は無効で、lanes.env 失敗時・監督役空で停止し、_strip-env.zsh 変更時は記録を使い回さない"
 
 # ---- 12. キットの設定キー（lanes.env の既定値キー）は一覧に書いても外さず、doctor に行番号を出す ----
 cfg_list="$T/cfg-keys.list"

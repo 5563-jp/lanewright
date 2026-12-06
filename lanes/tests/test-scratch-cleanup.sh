@@ -16,7 +16,7 @@ scratch_base="${${LANES_SCRATCH:-$TMPDIR}:A}"
 T="$(mktemp -d "$scratch_base/s.XXXXXX")"
 LANES_DIR="$T/lanes"
 mkdir -p "$LANES_DIR/templates"
-cp "$SOURCE_DIR"/{_common.sh,codex-review-output.py,lanes.env,lanes-roles.sh,run-codex-review.sh,run-claude-review.sh,run-claude.sh,review-dedup.zsh,cleanup-after-merge.sh} "$LANES_DIR/"
+cp "$SOURCE_DIR"/{_common.sh,_strip-env.zsh,codex-review-output.py,lanes.env,lanes-roles.sh,run-codex-review.sh,run-claude-review.sh,run-claude.sh,review-dedup.zsh,cleanup-after-merge.sh} "$LANES_DIR/"
 cp "$SOURCE_DIR"/templates/*.md "$LANES_DIR/templates/"
 # 認証照会は代用品に置き換える。本物の CLI / 認証情報には触れない。
 cat >> "$LANES_DIR/_common.sh" <<'MOCK'

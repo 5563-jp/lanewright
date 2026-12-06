@@ -390,7 +390,7 @@ from unittest import mock
 src, root = map(pathlib.Path, sys.argv[1:])
 lanes = root / 'lanes'
 lanes.mkdir()
-for name in ['_common.sh', 'chk-run.sh', 'codex-review-output.py', 'lanes-roles.sh', 'review-dedup.zsh', 'run-codex-review.sh', 'run-claude-review.sh', 'lanes-monitor.sh']:
+for name in ['_common.sh', '_strip-env.zsh', 'chk-run.sh', 'codex-review-output.py', 'lanes-roles.sh', 'review-dedup.zsh', 'run-codex-review.sh', 'run-claude-review.sh', 'lanes-monitor.sh']:
     shutil.copy(src / name, lanes / name)
 shutil.copytree(src / 'templates', lanes / 'templates')
 cli = root / 'mock-cli'
@@ -540,6 +540,10 @@ check('指示変更-省略禁止', argv is not None)
 (lanes / 'templates' / 'codex-review-focus.md').write_text('変更した重点')
 r, argv, done = launch(wt, 'review-r2')
 check('テンプレ変更-省略禁止', argv is not None)
+with (lanes / '_strip-env.zsh').open('a') as f:
+    f.write('\n# strip-env変更検査\n')
+r, argv, done = launch(wt, 'review-r2')
+check('_strip-env.zsh変更-省略禁止', argv is not None)
 git(wt, 'commit', '--allow-empty', '-qm', 'test: 比較起点変更')
 new_base = git(wt, 'rev-parse', 'HEAD')
 r, argv, done = launch(wt, 'review-r2', args=('--base', new_base))

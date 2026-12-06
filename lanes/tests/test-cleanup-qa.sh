@@ -8,7 +8,7 @@ T="$(mktemp -d "${LANES_SCRATCH:-$TMPDIR}/cleanup-qa.XXXXXX")"
 export LANES_SCRATCH_ROOT="$T/scratch" LANES_ARCHIVE_ROOT="$T/archive" LANES_NOTIFY=0
 export TEST_DOWNLOADS="$T/downloads" QA_FAKE_BIN="$T/bin/claude" TEST_RECEIPT="$T/receipt.json"
 mkdir -p "$T/lanes/templates" "$T/bin"
-cp "$SOURCE_DIR"/{_common.sh,lanes.env,lanes-roles.sh,review-dedup.zsh,run-qa.sh,after-develop-merge.sh,cleanup-after-merge.sh,detach-run.sh} "$T/lanes/"
+cp "$SOURCE_DIR"/{_common.sh,_strip-env.zsh,lanes.env,lanes-roles.sh,review-dedup.zsh,run-qa.sh,after-develop-merge.sh,cleanup-after-merge.sh,detach-run.sh} "$T/lanes/"
 cp "$SOURCE_DIR/templates/qa-bot.md" "$T/lanes/templates/"
 cat >> "$T/lanes/_common.sh" <<'MOCK'
 lanes_check_claude_subscription() { CLAUDE_BIN="$QA_FAKE_BIN"; }

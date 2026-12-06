@@ -275,7 +275,7 @@ h.update(b"outdir:" + os.fsencode(outdir) + b"\0")
 # 確認コマンドの出どころ（.lanes/check.sh か LANES_CHECK_CMD）。中身は作業ツリーと環境変数の照合に含まれる。
 h.update(f"check_src:{os.environ.get('CHK_CHECK_SRC', '')}\0".encode())
 # 判定処理が変わったとき、旧条件で作った成功記録を流用しない。
-for name in ("chk-run.sh", "_common.sh"):
+for name in ("chk-run.sh", "_common.sh", "_strip-env.zsh"):
     with open(os.path.join(sys.argv[4], name), "rb") as source:
         h.update(source.read() + b"\0")
 IGNORE_ENV = {"PWD", "CHK_CHECK_SRC", "OLDPWD", "SHLVL", "_", "RANDOM", "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME",

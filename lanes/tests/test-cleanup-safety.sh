@@ -8,7 +8,7 @@ T="$(mktemp -d "${LANES_SCRATCH:-$TMPDIR}/cleanup-safety.XXXXXX")"
 export LANES_SCRATCH_ROOT="$T/scratch" LANES_ARCHIVE_ROOT="$T/archive" LANES_NOTIFY=0
 export TEST_DOWNLOADS="$T/downloads"
 mkdir -p "$T/lanes" "$T/bin"
-cp "$SOURCE_DIR"/{_common.sh,lanes.env,cleanup-after-merge.sh,cleanup-merged-worktrees.sh} "$T/lanes/"
+cp "$SOURCE_DIR"/{_common.sh,_strip-env.zsh,lanes.env,cleanup-after-merge.sh,cleanup-merged-worktrees.sh} "$T/lanes/"
 python3 - "$T/lanes/cleanup-after-merge.sh" <<'PY'
 import pathlib,sys
 p=pathlib.Path(sys.argv[1]); p.write_text(p.read_text().replace('local dl="$HOME/Downloads"', 'local dl="$TEST_DOWNLOADS"'))
