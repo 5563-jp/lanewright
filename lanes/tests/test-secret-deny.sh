@@ -164,6 +164,21 @@ count=0
 pass() { count=$(( count + 1 )); print -r -- "ok $count $*"; }
 fail() { print -u2 -- "FAIL: $*（$T）"; exit 1; }
 
+# 内部の拒否一覧 4 変数が _common.sh で実際に定義され、かつ子プロセスへ export されないことを確かめる
+check_no_secret_export() {
+  local dir="$1" out
+  out="$(LANES_CLAUDE_SECRET_DENY=x LANES_CLAUDE_IMPL_DENY=y LANES_CLAUDE_REVIEW_DENY_BASE=z LANES_GEMINI_SECRET_DENY=w \
+    zsh -fc 'set -euo pipefail
+      LANES_DIR="$1"; source "$LANES_DIR/_common.sh"
+      (( ${#LANES_GEMINI_SECRET_DENY} == 29 && ${#LANES_CLAUDE_SECRET_DENY} == 34 ))
+      [[ -n "$LANES_CLAUDE_IMPL_DENY" && -n "$LANES_CLAUDE_REVIEW_DENY_BASE" ]]
+      print -r -- LOADED_OK
+      python3 -I -c "import os
+for k in (\"LANES_CLAUDE_SECRET_DENY\", \"LANES_CLAUDE_IMPL_DENY\", \"LANES_CLAUDE_REVIEW_DENY_BASE\", \"LANES_GEMINI_SECRET_DENY\"):
+    if k in os.environ: print(k)"' _ "$dir" 2>"$T/leak.err")" || return 1
+  [[ "$out" == "LOADED_OK" ]]
+}
+
 # ---- 1. 6 つの雛形に「秘密の値の扱い」（止める形と安全な形）があること ----
 python3 -I -c "$VERIFY_PY" templates "$LANES_DIR/templates" || fail "6 つの雛形に必要な項目が揃っていない"
 pass "6 つの雛形すべてに「秘密の値の扱い」（止める形の代表と安全な形）がある"
@@ -217,11 +232,9 @@ CLAUDE_IMPL_PERMISSION_MODE="" CLAUDE_IMPL_ALLOWED_TOOLS="" \
   zsh -f "$LANES_DIR/run-claude.sh" "$wt" "$T/prompt.md" c-impl-empty > "$T/out" 2>&1 \
   || { cat "$T/out" >&2; fail "空許可設定での run-claude.sh が失敗"; }
 python3 -I -c "$VERIFY_PY" claude-impl "$STUB_LOG" || fail "空許可設定や環境変数で run-claude.sh の拒否一覧が変わった"
-# 子プロセスへ内部の拒否一覧変数を export しないこと
-leak="$(LANES_CLAUDE_SECRET_DENY=x LANES_GEMINI_SECRET_DENY=y zsh -fc 'source "$1/_common.sh"; python3 -I -c "import os
-for k in (\"LANES_CLAUDE_SECRET_DENY\", \"LANES_CLAUDE_IMPL_DENY\", \"LANES_CLAUDE_REVIEW_DENY_BASE\", \"LANES_GEMINI_SECRET_DENY\"):
-    if k in os.environ: print(k)"' _ "$LANES_DIR")"
-[[ -z "$leak" ]] || fail "内部の拒否一覧変数が子プロセスへ export されている: $leak"
+# 子プロセスへ内部の拒否一覧変数を export しないこと（読み込み成功の印も確かめ、読み込み失敗で素通りさせない）
+check_no_secret_export "$LANES_DIR" \
+  || { cat "$T/leak.err" >&2 2>/dev/null || true; fail "内部の拒否一覧変数が子プロセスへ export されているか、_common.sh の読み込みに失敗した"; }
 pass "Claude 実装の拒否一覧は許可設定が空でも常時付き、呼び出し元の環境変数で上書きされず子へも export されない"
 
 # ---- 4. Claude レビュー・QA（run-claude-review.sh・run-qa.sh）: 既存項目との統合と追加拒否 ----
@@ -271,9 +284,12 @@ git -C "$wt" add a.txt
 git -C "$wt" commit -qm 'feat: 2 回目の変更'
 : > "$STUB_LOG"
 STUB_AGY_RESPONSE="$CLEAN" \
-  zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" g-rev-r2 --mode delta > "$T/out" 2>&1 \
+  zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" g-rev-r2 > "$T/out" 2>&1 \
   || { cat "$T/out" >&2; fail "run-gemini-review.sh（r2 delta）が失敗"; }
-grep -q 'delta 再レビュー' "$wt/logs/g-rev-r2.prompt.md" || fail "g-rev-r2 が delta テンプレになっていない"
+python3 -I -c "$VERIFY_PY" gemini-review "$STUB_LOG" || { cat "$STUB_LOG" >&2; fail "run-gemini-review.sh（r2 delta）の permissions.deny が仕様と違う"; }
+grep -qF -- 'モード: delta' "$wt/logs/g-rev-r2.evidence.md" \
+  || { cat "$wt/logs/g-rev-r2.evidence.md" >&2; fail "g-rev-r2 の証跡に「モード: delta」が出ていない"; }
+grep -qF -- 'delta 再レビュー' "$wt/logs/g-rev-r2.prompt.md" || fail "g-rev-r2 が delta テンプレになっていない"
 python3 -I -c "$VERIFY_PY" prompt-file "$wt/logs/g-rev-r2.prompt.md" || fail "run-gemini-review.sh（delta）のプロンプトに秘密の規則が無い"
 
 : > "$STUB_LOG"
@@ -297,16 +313,38 @@ fi
 fake_log="$T/mut/claude.jsonl"
 python3 -I -c '
 import json, sys
-items = [x for x in sys.argv[2].split(",") if x != "Bash(ps -e*)"]
+items = [x for x in sys.argv[2].split(",") if x and x != "Bash(ps -e*)"]
+assert len(items) == 33, items
 open(sys.argv[1], "w", encoding="utf-8").write(json.dumps({"args": ["--strict-mcp-config", "--disallowedTools=" + ",".join(items), "-p"]}) + "\n")
-' "$fake_log" "$(zsh -fc 'LANES_DIR="$1"; source "$1/_common.sh"; print -r -- "$LANES_CLAUDE_IMPL_DENY"' _ "$LANES_DIR")"
+' "$fake_log" "$(zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; print -r -- "$LANES_CLAUDE_IMPL_DENY"' _ "$LANES_DIR")"
 if python3 -I -c "$VERIFY_PY" claude-impl "$fake_log" >/dev/null 2>&1; then
   fail "Claude の拒否一覧から 1 項目（Bash(ps -e*)）を消したのに赤にならない"
 fi
-fake_gem="$(zsh -fc 'LANES_DIR="$1"; source "$1/_common.sh"; a=("mcp(*)" "${(@)LANES_GEMINI_SECRET_DENY:#command(pgrep -lf)}"); python3 -I -c "import json, sys; print(json.dumps({\"permissions\": {\"deny\": sys.argv[1:]}}))" "${a[@]}"' _ "$LANES_DIR")"
+fake_gem="$(zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; python3 -I -c "
+import json, sys
+deny = [\"mcp(*)\"] + [x for x in sys.argv[1:] if x != \"command(pgrep -lf)\"]
+assert len(deny) == 29, deny
+print(json.dumps({\"permissions\": {\"deny\": deny}}))
+" "${LANES_GEMINI_SECRET_DENY[@]}"' _ "$LANES_DIR")"
 if python3 -I -c "$VERIFY_PY" gemini-impl "$fake_gem" >/dev/null 2>&1; then
   fail "Gemini の拒否一覧から 1 項目（command(pgrep -lf)）を消したのに赤にならない"
 fi
-pass "一覧の 1 項目や雛形の安全な形を外すと検査が赤になる"
+if check_no_secret_export "$T/mut/no-such" >/dev/null 2>&1; then
+  fail "_common.sh の読み込みに失敗したのに非 export 検査が赤にならない"
+fi
+mkdir -p "$T/mut/lanes"
+cp "$LANES_DIR/lanes.env" "$T/mut/lanes/lanes.env"
+python3 -I -c '
+import pathlib, sys
+s = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+u = "unset LANES_GEMINI_SECRET_DENY LANES_CLAUDE_SECRET_DENY LANES_CLAUDE_IMPL_DENY LANES_CLAUDE_REVIEW_DENY_BASE"
+assert u in s and "typeset -g +x LANES_CLAUDE_IMPL_DENY=" in s, "守りの行が見つからない"
+s = s.replace(u, "# stripped").replace("typeset -g +x LANES_CLAUDE_IMPL_DENY=", "typeset -g LANES_CLAUDE_IMPL_DENY=")
+pathlib.Path(sys.argv[2]).write_text(s, encoding="utf-8")
+' "$LANES_DIR/_common.sh" "$T/mut/lanes/_common.sh"
+if check_no_secret_export "$T/mut/lanes" >/dev/null 2>&1; then
+  fail "_common.sh の export 防止（unset と typeset -g +x）を外したのに赤にならない"
+fi
+pass "一覧の 1 項目・雛形の安全な形・export 防止を外すと検査が赤になる"
 
 print -r -- "PASS: $count 件 / EXIT:0"
