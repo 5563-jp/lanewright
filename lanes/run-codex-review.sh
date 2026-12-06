@@ -237,6 +237,7 @@ lanes_block_git_transport
 rc=0
 lanes_start_child "$LANES_PY" -I "$LANES_DIR/codex-review-output.py" "$body_log" "$proof" "${cmd[@]}" > /dev/null 2> "$err"
 wait "$LANES_CHILD" || rc=$?
+child_rc=$rc
 lanes_logdir_check
 LANES_CHILD=""
 # 再利用の記録が子の実行中に変わっていたら、まず元の中身に戻す（以後どこで終わっても偽の記録を残さない）
@@ -286,11 +287,12 @@ sevsum="P0:${sev[P0]} P1:${sev[P1]} P2:${sev[P2]} P3:${sev[P3]}"
 [[ "$verdict" == 'VERDICT: NONE' ]] || (( rc != 0 || sev[P0] + sev[P1] == 0 )) || verdict="VERDICT: NEEDS_FIX"
 gate="$(rvd_gate "$round" "$verdict" "${sev[P0]}" "${sev[P1]}")"
 raw_verdict="$verdict"; followups=""
+typeset -a extra_reasons; extra_reasons=()
 # round 3 以降の P2/P3 は、元から CLEAN（P3 だけ）でも残件を必ず後回し票に保存する（run-claude-review.sh・run-gemini-review.sh と同じ）
 if (( round >= 3 && sev[P2] + sev[P3] > 0 )) && [[ "$verdict" != 'VERDICT: NONE' ]]; then
   followups="$logdir/$series.followups.md"
   if ! rvd_write_followups "$log" "$followups" "$round" "$head_after" "$label"; then
-    rc=3; verdict="VERDICT: NONE"; gate=FIX
+    rc=3; verdict="VERDICT: NONE"; gate=FIX; extra_reasons+=(followups-write-failed)
   fi
 fi
 # 指摘があっても、必須検証の成功が明示されなければ昇格させない。
@@ -321,6 +323,11 @@ if [[ -n "$unresolved_note" && "$resolved" != YES ]]; then
     followups="$logdir/$series.followups.md"
   elif (( previous_rc == 2 )); then
     rc=3; verdict="VERDICT: NONE"; gate=FIX
+    if [[ "${RVD_PREVIOUS_FAIL:-}" == write ]]; then
+      extra_reasons+=(followups-write-failed)
+    else
+      extra_reasons+=(previous-record-unreadable)
+    fi
   else
     (( previous_rc != 1 )) || blocking_previous=1
     [[ "$verdict" == 'VERDICT: NONE' ]] || verdict="VERDICT: NEEDS_FIX"
@@ -341,10 +348,16 @@ fi
 (( rc != 0 )) || [[ "$verdict" == 'VERDICT: CLEAN' || "$verdict" == 'VERDICT: NEEDS_FIX' ]] || rc=3
 # 周回の上限を超えて CLEAN にならなければ ESCALATE（人に返す）。続けるなら人が直して LANES_REVIEW_MAX_ROUNDS を上げる
 gate="$(rvd_escalate "$round" "$verdict" "$gate")"
+proof_meta="$(lanes_codex_proof_meta "$body_log" "$proof" "$child_rc" "${(j:,:)extra_reasons}" || true)"
+none_reason="$(lanes_state_value "$proof_meta" reason)"
+[[ "$verdict" != 'VERDICT: NONE' || -n "$none_reason" ]] || none_reason="proof-read-error"
+codex_warn_line="$(lanes_state_value "$proof_meta" warning)"
 
 {
   print -- "## Codex レビュー証跡（$label）"
   print -- "- $verdict"
+  [[ "$verdict" != 'VERDICT: NONE' || -z "$none_reason" ]] || print -r -- "- 判定なしの理由: $none_reason"
+  [[ -z "$codex_warn_line" ]] || print -r -- "- $codex_warn_line"
   print -- "- 対象: $(lanes_git_summary "$wt")"
   print -- "- モード: $mode / base=$base / round=$round"
   lanes_model_effort_evidence codex-review
@@ -363,5 +376,7 @@ cat "$evidence"
 final_rc=$rc
 (( rc == 0 )) && rvd_save_state "$logdir" "$series" "$round" "$(git -C "$wt" rev-parse HEAD)" "$verdict" "$gate" "$label" "$context" "$snapshot_after" "$review_base" "$log" "$pending_note" "$blocking_previous" codex "$(rvd_stable_ignore_case "$wt" "$ignore_case")"
 (( rc == 0 )) && [[ "$verdict" != "VERDICT: CLEAN" && "$verdict" != "VERDICT: NEEDS_FIX" ]] && final_rc=3
-lanes_mark_done "$final_rc" "$verdict" "codex-review rc=$rc gate=$gate $sevsum"
+done_note="codex-review rc=$rc gate=$gate $sevsum"
+[[ "$verdict" != 'VERDICT: NONE' || -z "$none_reason" ]] || done_note+=" reason=$none_reason"
+lanes_mark_done "$final_rc" "$verdict" "$done_note"
 exit $final_rc
