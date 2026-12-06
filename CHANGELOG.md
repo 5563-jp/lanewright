@@ -6,6 +6,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.18] - 後回しの票に指摘の字下げ・コードの囲みをそのまま写し、片付けた後のレーンを見張りがもう一度知らせないようにする / Keep indentation and code fences when copying findings to followups, and stop the watcher from re-reporting archived lanes
+
 ### 直したこと / Fixed
 - `lanes/_common.sh`（`lanes_parse_review`）: 3 回目（round 3）以降のレビュー結果を後回し票（`logs/<series>.followups.md`）へ写す `followups` の出力に残っていた 3 件の不具合を直した（Issue #95）。
   (1) 1〜3 桁字下げされた指摘を左へ寄せるとき、1 行目とコードの囲みの外の箇条書き行（`-`・`*`・`+`・`1.`・`1)`）で記号直後のタブが寄せた分を吸い込んだり伸びたりして項目の本文開始桁がずれ、配下のコード囲み内の行が項目外へ出て落ちることがあったため、記号直後の空白・タブを元の本文の桁で数えた幅の空白に直してから左へ寄せ、本文の桁が「元の桁 − 左寄せ幅」にそろうようにした（左寄せ幅が 0 の塊、囲みの中のコード自身、および箇条書き指摘の本文の桁より 4 桁以上深い字下げコードの行は変えない）。
