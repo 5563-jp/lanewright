@@ -14,9 +14,9 @@
 #   4. 大文字・小文字だけが違う実在の指示書名で、ファイルシステムが同一ファイルを指す環境では止まり、区別する環境では許可される
 #   5. 衝突検査の直後・記録を作る前に、指示書が実在する普通のファイルかを確かめ、未作成（大文字違いの logs/JOB.PID・logs/.LANES-RECORDS を含む）・
 #      ディレクトリ・FIFO（読み手なしでも待たない）・リンク切れでは偽の CLI を呼ばず何も作らず EXIT:2 で止まる
-#   6. 各ランチャ固有の記録・label 省略（別名リンク brief.md → logs/job.log を含む）・.done 等の保護・前回の .pid / .done の不変・振り分け入口経由も仕様どおり
-#   7. ぶつからない実在の通常ファイル（logs/<label>-brief.md・logs/<label>.notes.md、および空白や \ を含む一時フォルダ）では 7 つのランチャすべてで今までどおり起動する
-#   8. 守りを 1 つずつ外した写し・部品差し替え（関数本文の書式に依存しない形）では、それぞれ想定した壊れ方で保護条件が崩れて赤になる（差し替え自体の異常終了は失敗にする）
+#   6. 各ランチャ固有の記録・label 省略（別名リンク brief.md → logs/job.log を含む）・.done 等の保護・前回の .pid / .done の不変・振り分け入口経由（入口自身の label 決定を含む）も仕様どおり
+#   7. ぶつからない実在の通常ファイル（logs/<label>-brief.md・logs/<label>.notes.md、および空白や \ を含む一時フォルダ・リポジトリ名と記録からの読み戻し）では 7 つのランチャすべてで今までどおり起動する
+#   8. 守りを 1 つずつ外した写し・部品差し替え・崩れた表示例（出力命令の書式に依存しない形）では、それぞれ想定した壊れ方で保護条件が崩れて赤になる（差し替えの異常終了や空出力は失敗にする）
 # 偽の CLI（lanes/tests/stubs）と一時リポだけを使い、本物の CLI・ネットワークには触らない。全データを一時領域に置く。
 set -euo pipefail
 source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
@@ -229,8 +229,41 @@ PY
 }
 
 # run-codex.sh の --dry-run 標準出力と logs/<label>.log の prompt 行の照合（print -r のそのままの表示に合わせる）
-codex_dry_matches() { grep -qF -- "< ${(q)2} >" "$1"; }
-codex_log_matches() { grep -qxF -- "prompt: $2" "$1"; }
+codex_dry_matches() {
+  [[ -s "$1" ]] || return 1
+  local line needle="< ${(q)2} >"
+  for line in "${(@f)$(<"$1")}"; do
+    [[ "$line" == "[dry-run] "*"$needle"* ]] && return 0
+  done
+  return 1
+}
+codex_log_matches() {
+  [[ -s "$1" ]] || return 1
+  local line want="prompt: $2"
+  for line in "${(@f)$(<"$1")}"; do
+    [[ "$line" == "$want" ]] && return 0
+  done
+  return 1
+}
+# 直す前（print --）の表示で空白の引用や \t・\\ が実際に崩れた行であること（空の出力や該当行の無いログは通さない）
+codex_dry_garbled() {
+  local want_tail='/lanes test\tdir\\sub/ext\tdir/real brief\t1.md >' line
+  ! codex_dry_matches "$1" "$2" || return 1
+  [[ -s "$1" ]] || return 1
+  for line in "${(@f)$(<"$1")}"; do
+    [[ "$line" == "[dry-run] "*" < "*"$want_tail"* ]] && return 0
+  done
+  return 1
+}
+codex_log_garbled() {
+  local want_tail='/lanes test'$'\t''dir\sub/ext'$'\t''dir/real brief'$'\t''1.md' line
+  ! codex_log_matches "$1" "$2" || return 1
+  [[ -s "$1" ]] || return 1
+  for line in "${(@f)$(<"$1")}"; do
+    [[ "$line" == "prompt: "*"$want_tail" ]] && return 0
+  done
+  return 1
+}
 
 # ぶつからない指示書が正常起動（--dry-run と本実行）して実際の指示書を読み、元の中身のまま残ることの共通検証
 # <説明> <ランチャ> <cwd> <prompt引数> <label> <実際のファイル（realpath）> <期待マーカー> [混入禁止マーカー]
@@ -722,6 +755,27 @@ assert_status_word "$LANES_DIR" brief NONE 14 "run-impl.sh [brief.md -> logs/job
 assert_blocked "run-review.sh [brief.md -> logs/job.log label 省略]" "job.log" job "$wt/logs/job.log" "$body" "$snap_before"
 assert_status_word "$LANES_DIR" job NONE 14 "run-review.sh [brief.md -> logs/job.log job=NONE]"
 assert_status_word "$LANES_DIR" brief NONE 14 "run-review.sh [brief.md -> logs/job.log brief=NONE]"
+# ぶつからない別名リンク（brief.md → other/job.md）を label 省略で run-impl.sh に渡し、入口自身の --engine 誤りで止めたとき、
+# 失敗の記録がリンク先の job（job.done）だけに残り、brief の名前には何も残らない
+rm -rf -- "$wt/logs" "$wt/brief.md" "$wt/other"
+mkdir -p "$wt/logs" "$wt/other"
+print -r -- "別名リンク経由の実装指示" > "$wt/other/job.md"
+ln -s other/job.md "$wt/brief.md"
+: > "$STUB_LOG"; RC=0
+( cd "$wt" && zsh -f "$LANES_DIR/run-impl.sh" "$wt" "brief.md" --engine bogus ) > "$T/out" 2> "$T/err" || RC=$?
+(( RC == 2 )) || { cat "$T/out" "$T/err" >&2; fail "run-impl.sh [brief.md -> other/job.md --engine bogus]: EXIT:2 にならない（$RC）"; }
+[[ "$(cli_exec_calls)" == 0 ]] || { cat "$STUB_LOG" >&2; fail "run-impl.sh [--engine bogus]: 子の CLI が呼ばれた"; }
+grep -qF -- "--engine は claude か gemini" "$T/err" \
+  || { cat "$T/err" >&2; fail "run-impl.sh [--engine bogus]: 入口自身の --engine エラーが出ていない"; }
+[[ -f "$wt/logs/job.done" ]] && grep -qxF -- "EXIT:2" "$wt/logs/job.done" \
+  || { ls -la "$wt/logs" >&2; fail "run-impl.sh [brief.md -> other/job.md]: logs/job.done に EXIT:2 が記録されていない"; }
+grep -qxF -- "label:job" "$wt/logs/.lanes-records" && ! grep -qF -- "brief" "$wt/logs/.lanes-records" \
+  || { cat "$wt/logs/.lanes-records" >&2 2>/dev/null || true; fail "run-impl.sh [brief.md -> other/job.md]: .lanes-records の記録先が job だけになっていない"; }
+impl_brief_recs=("$wt/logs/brief"*(DN))
+(( ${#impl_brief_recs} == 0 )) \
+  || fail "run-impl.sh [brief.md -> other/job.md]: brief 名の記録が作られた: ${impl_brief_recs[*]}"
+assert_status_word "$LANES_DIR" job FAILED 13 "run-impl.sh [brief.md -> other/job.md job=FAILED]"
+assert_status_word "$LANES_DIR" brief NONE 14 "run-impl.sh [brief.md -> other/job.md brief=NONE]"
 # ぶつからない別名リンク（brief.md → other/revlink-r2.md）を label 省略で run-review.sh に渡したとき、入口とランチャで系列・label が一致する
 rm -rf -- "$wt/logs" "$wt/brief.md" "$wt/other"
 mkdir -p "$wt/logs" "$wt/other"
@@ -753,9 +807,9 @@ for launcher in "${ALL_LAUNCHERS[@]}"; do
   pass "$launcher: ぶつからない名前（logs/<label>-brief.md・logs/<label>.notes.md）では今までどおり動く"
 done
 
-# 7b. 空白と \（\t や \\）を含む一時フォルダの下でも、run-codex.sh の表示照合（--dry-run・logs/<label>.log）と本文渡しが通る
-SP_ROOT="$T/lanes test\tdir\\sub"
-SP_BASE="$SP_ROOT/repo base"; SP_WT="$SP_ROOT/wt dir"; SP_EXT="$SP_ROOT/ext\tdir"
+# 7b. 空白と \（\t や \\）を含むリポジトリ名・一時フォルダの下でも、run-codex.sh の表示照合・本文渡しと .lane / .pid / 再取得パスが一致する
+SP_ROOT="$T"'/lanes test\tdir\\sub'
+SP_BASE="$SP_ROOT"'/repo\tbase'; SP_WT="$SP_ROOT"'/wt\tdir'; SP_EXT="$SP_ROOT"'/ext\tdir'
 mkdir -p "$SP_EXT"
 git init -q -b main "$SP_BASE"; lanes_test_assert_repo "$SP_BASE"
 print -rl -- 'logs/' 'brief.md' > "$SP_BASE/.gitignore"
@@ -765,21 +819,79 @@ git -C "$SP_BASE" -c user.name="Test User" -c user.email=you@example.com -c comm
 git -C "$SP_BASE" worktree add -q -b feat/space-backslash "$SP_WT"
 git -C "$SP_WT" config user.name "Test User"; git -C "$SP_WT" config user.email you@example.com; git -C "$SP_WT" config commit.gpgSign false
 saved_wt="$wt"; saved_scratch_root="$LANES_SCRATCH_ROOT"; saved_tmpdir="$TMPDIR"; saved_scratch="$LANES_SCRATCH"; saved_state="$XDG_STATE_HOME"
+restore_sp_env() {
+  wt="$saved_wt"
+  export LANES_SCRATCH_ROOT="$saved_scratch_root" TMPDIR="$saved_tmpdir" LANES_SCRATCH="$saved_scratch" XDG_STATE_HOME="$saved_state"
+}
 wt="$SP_WT"
 export LANES_SCRATCH_ROOT="$SP_ROOT/scratch" TMPDIR="$SP_ROOT/" LANES_SCRATCH="$SP_ROOT" XDG_STATE_HOME="$SP_ROOT/state"
+real_sp_wt="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$SP_WT")"
+real_sp_repo="$(python3 -I -c 'import os, sys; print(os.path.basename(os.path.realpath(sys.argv[1])))' "$SP_BASE")"
+
+# 作成直後の .lane・.pid に書かれたパスと、同じ label でもう一度求めた一時領域が期待パスと一致するかの検証（0=一致 / 1=不一致）
+check_scratch_records() {
+  local d_lanes="$1" cur_wt="$2" lbl="$3" want_scratch="$4" want_wt="$5"
+  [[ -d "$want_scratch" && ! -L "$want_scratch" && -f "$want_scratch/.lane" && ! -L "$want_scratch/.lane" ]] || return 1
+  [[ -f "$cur_wt/logs/$lbl.pid" && ! -L "$cur_wt/logs/$lbl.pid" ]] || return 1
+  python3 -I - "$want_scratch/.lane" "$cur_wt/logs/$lbl.pid" "$want_scratch" "$want_wt" "$lbl" <<'PY' || return 1
+import sys
+lane_path, pid_path, want_scratch, want_wt, want_lbl = sys.argv[1:6]
+def kv(path):
+    out = {}
+    for line in open(path, encoding="utf-8").read().splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out.setdefault(k, v)
+    return out
+ln, pd = kv(lane_path), kv(pid_path)
+ok = (
+    ln.get("worktree") == want_wt
+    and ln.get("label") == want_lbl
+    and pd.get("worktree") == want_wt
+    and pd.get("scratch") == want_scratch
+)
+sys.exit(0 if ok else 1)
+PY
+  local state_vals
+  state_vals="$(zsh -f -c '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$LANES_DIR/_common.sh"
+    ln_raw="$(lanes_state_read "$2")"
+    pd_raw="$(lanes_state_read "$3")"
+    print -r -- "$(lanes_state_value "$ln_raw" worktree)"
+    print -r -- "$(lanes_state_value "$pd_raw" worktree)"
+    print -r -- "$(lanes_state_value "$pd_raw" scratch)"
+    lanes_scratch_path "$4" "$5"
+  ' _ "$d_lanes" "$want_scratch/.lane" "$cur_wt/logs/$lbl.pid" "$cur_wt" "$lbl")" || return 1
+  [[ "$state_vals" == "$want_wt"$'\n'"$want_wt"$'\n'"$want_scratch"$'\n'"$want_scratch" ]] || return 1
+  [[ ! -e "$want_scratch-2" && ! -L "$want_scratch-2" ]] || return 1
+  return 0
+}
+assert_scratch_records() {
+  local desc="$1" lbl="$2" want_scratch
+  want_scratch="$LANES_SCRATCH_ROOT/$real_sp_repo/$lbl"
+  if ! check_scratch_records "$LANES_DIR" "$wt" "$lbl" "$want_scratch" "$real_sp_wt"; then
+    cat "$want_scratch/.lane" "$wt/logs/$lbl.pid" >&2 2>/dev/null || true
+    restore_sp_env
+    fail "$desc: .lane・.pid の記録パスまたは同一 label の再取得パスが期待値（$want_scratch / $real_sp_wt）と一致しない"
+  fi
+}
+
 mkdir -p "$wt/logs"
 sp_marker="空白とバックスラッシュの一時パス指示書"
-sp_keep="$SP_EXT/real brief\t1.md"
+sp_keep="$SP_EXT"'/real brief\t1.md'
 print -r -- "$sp_marker" > "$sp_keep"
 ln -s "$sp_keep" "$wt/brief.md"
 assert_allowed_run_from "run-codex.sh [空白・\\ 一時フォルダ直接]" run-codex.sh "$wt" "$sp_keep" spcdx1 "$sp_keep" "$sp_marker"
+assert_scratch_records "run-codex.sh [空白・\\ 一時フォルダ直接]" spcdx1
 rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
 assert_allowed_run_from "run-codex.sh [空白・\\ 一時フォルダリンク]" run-codex.sh "$wt" "brief.md" spcdx2 "$sp_keep" "$sp_marker"
+assert_scratch_records "run-codex.sh [空白・\\ 一時フォルダリンク]" spcdx2
 rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
 assert_allowed_run_from "run-claude.sh [空白・\\ 一時フォルダ]" run-claude.sh "$wt" "$sp_keep" spcld1 "$sp_keep" "$sp_marker"
-wt="$saved_wt"
-export LANES_SCRATCH_ROOT="$saved_scratch_root" TMPDIR="$saved_tmpdir" LANES_SCRATCH="$saved_scratch" XDG_STATE_HOME="$saved_state"
-pass "空白・\\（\\t・\\\\）を含む一時フォルダでも run-codex.sh・run-claude.sh の表示照合と本文渡しが通る"
+assert_scratch_records "run-claude.sh [空白・\\ 一時フォルダ]" spcld1
+restore_sp_env
+pass "空白・\\（\\t・\\\\）を含むリポジトリ名・一時フォルダでも表示照合・本文渡し・.lane / .pid / 再取得パスが一致する"
 
 # ---- 8. 守りを 1 つずつ外すと想定した壊れ方で赤になることを確かめる（関数本文の書式に依存しない差し替え）----
 REAL_PY="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.executable))')"
@@ -948,35 +1060,114 @@ if ! { (( RC == 0 )) && [[ -f "$wt/logs/brief.dry-run.prompt.md" ]] \
   cat "$T/out" "$T/err" >&2
   fail "lanes_default_label を渡された名前に戻した写しで想定どおり brief として通過・誤読していない（RC=$RC）"
 fi
+# 入口（run-impl.sh）だけが渡された名前（${1:t:r}）を選ぶ退行写しでは、brief.md → other/job.md + --engine bogus で brief.done に書かれ job.done が作られない
+U_IMPL_LBL="$T/unguarded-impl-label"
+cp -R "$LANES_DIR" "$U_IMPL_LBL"
+print -r -- $'\nif [[ "${ZSH_SCRIPT:t}" == run-impl.sh ]]; then lanes_default_label() { typeset -g REPLY="${1:t:r}"; }; fi' >> "$U_IMPL_LBL/_common.sh"
+rm -rf -- "$wt/logs" "$wt/brief.md" "$wt/other"
+mkdir -p "$wt/logs" "$wt/other"
+print -r -- "入口単独退行確認（8e）" > "$wt/other/job.md"
+ln -s other/job.md "$wt/brief.md"
+RC=0
+( cd "$wt" && zsh -f "$U_IMPL_LBL/run-impl.sh" "$wt" "brief.md" --engine bogus ) > "$T/out" 2> "$T/err" || RC=$?
+rm -rf -- "$wt/brief.md" "$wt/other"
+if ! { (( RC == 2 )) && [[ -f "$wt/logs/brief.done" && ! -e "$wt/logs/job.done" ]]; }; then
+  cat "$T/out" "$T/err" >&2
+  fail "run-impl.sh だけが渡された名前を選ぶ写しで想定どおり brief.done のみが作られる壊れ方になっていない（RC=$RC）"
+fi
 
-# 8f. run-codex.sh の表示で print の -r を外した写しでは、空白・\ を含む一時フォルダで --dry-run と logs/<label>.log の照合が両方とも赤になる
-U_CDX="$T/unguarded-codex-print"
-cp -R "$LANES_DIR" "$U_CDX"
-print -r -- $'\nprint() { if [[ "${1:-}" == "-r" && "${2:-}" == "--" && ( "${3:-}" == "[dry-run] "* || "${3:-}" == "prompt: "* ) ]]; then shift 2; builtin print -- "$@"; else builtin print "$@"; fi; }' >> "$U_CDX/_common.sh"
+# 8f. 空白・\（\t・\\）を含むパスで、実ランチャは正しい表示を出し、直す前（print --）の崩れた表示例は崩れた行として区別され、
+#     空の出力や [dry-run]・prompt: 行の無いログではどちらも通らない（出力命令の書き方に非依存）
 saved_wt="$wt"; saved_scratch_root="$LANES_SCRATCH_ROOT"; saved_tmpdir="$TMPDIR"; saved_scratch="$LANES_SCRATCH"; saved_state="$XDG_STATE_HOME"
 wt="$SP_WT"
 export LANES_SCRATCH_ROOT="$SP_ROOT/scratch" TMPDIR="$SP_ROOT/" LANES_SCRATCH="$SP_ROOT" XDG_STATE_HOME="$SP_ROOT/state"
 rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
 real_sp="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$sp_keep")"
-invoke_launcher "$U_CDX" run-codex.sh "$wt" "$sp_keep" ugcdx --dry-run
-if ! { (( RC == 0 )) && ! codex_dry_matches "$T/out" "$real_sp"; }; then
-  wt="$saved_wt"
-  export LANES_SCRATCH_ROOT="$saved_scratch_root" TMPDIR="$saved_tmpdir" LANES_SCRATCH="$saved_scratch" XDG_STATE_HOME="$saved_state"
+invoke_launcher "$LANES_DIR" run-codex.sh "$wt" "$sp_keep" ugcdx --dry-run
+if ! { (( RC == 0 )) && codex_dry_matches "$T/out" "$real_sp" && ! codex_dry_garbled "$T/out" "$real_sp"; }; then
   cat "$T/out" "$T/err" >&2
-  fail "run-codex.sh [--dry-run]: print の -r を外した写しなのに空白・\\ パス照合が赤になっていない（RC=$RC）"
+  restore_sp_env
+  fail "run-codex.sh [--dry-run]: 実ランチャの空白・\\ パス表示が期待どおりでない（RC=$RC）"
 fi
-invoke_launcher "$U_CDX" run-codex.sh "$wt" "$sp_keep" ugcdx
-if (( can_supervise )); then
-  (( RC == 0 )) || { cat "$T/out" "$T/err" >&2; fail "run-codex.sh [run]: print の -r を外した写しが別の理由で落ちた（RC=$RC）"; }
+invoke_launcher "$LANES_DIR" run-codex.sh "$wt" "$sp_keep" ugcdx
+if (( can_supervise )) && (( RC != 0 )); then
+  cat "$SP_WT/logs/ugcdx.log" "$T/out" "$T/err" >&2 2>/dev/null || true
+  restore_sp_env
+  fail "run-codex.sh [run]: 実ランチャが EXIT:0 で完走しない（RC=$RC）"
 fi
-if ! { [[ -f "$wt/logs/ugcdx.pid" && -f "$wt/logs/ugcdx.log" ]] && ! codex_log_matches "$wt/logs/ugcdx.log" "$real_sp"; }; then
-  wt="$saved_wt"
-  export LANES_SCRATCH_ROOT="$saved_scratch_root" TMPDIR="$saved_tmpdir" LANES_SCRATCH="$saved_scratch" XDG_STATE_HOME="$saved_state"
-  cat "$wt/logs/ugcdx.log" >&2 2>/dev/null || true
-  fail "run-codex.sh [run]: print の -r を外した写しなのに logs/ugcdx.log の prompt 照合が赤になっていない（RC=$RC）"
+if ! { [[ -f "$SP_WT/logs/ugcdx.pid" && -f "$SP_WT/logs/ugcdx.log" ]] \
+       && codex_log_matches "$SP_WT/logs/ugcdx.log" "$real_sp" \
+       && ! codex_log_garbled "$SP_WT/logs/ugcdx.log" "$real_sp"; }; then
+  cat "$SP_WT/logs/ugcdx.log" "$T/out" "$T/err" >&2 2>/dev/null || true
+  restore_sp_env
+  fail "run-codex.sh [run]: 実ランチャの logs/ugcdx.log の prompt 表示が期待どおりでない（RC=$RC）"
 fi
-wt="$saved_wt"
-export LANES_SCRATCH_ROOT="$saved_scratch_root" TMPDIR="$saved_tmpdir" LANES_SCRATCH="$saved_scratch" XDG_STATE_HOME="$saved_state"
+builtin print -- "[dry-run] cd ${(q)SP_WT} && ${(q)CODEX_BIN} exec - < ${(q)real_sp} > ${(q)SP_WT}/logs/ugcdx.log 2>&1" > "$T/ugcdx-pre.out"
+{
+  print -r -- "# run-codex: ugcdx"
+  builtin print -- "prompt: $real_sp"
+  print -r -- "----"
+} > "$T/ugcdx-pre.log"
+if ! { ! codex_dry_matches "$T/ugcdx-pre.out" "$real_sp" && codex_dry_garbled "$T/ugcdx-pre.out" "$real_sp"; }; then
+  cat "$T/ugcdx-pre.out" >&2
+  restore_sp_env
+  fail "直す前の --dry-run 表示例（空白の引用崩れ）が想定どおり崩れた行として判定されていない"
+fi
+if ! { ! codex_log_matches "$T/ugcdx-pre.log" "$real_sp" && codex_log_garbled "$T/ugcdx-pre.log" "$real_sp"; }; then
+  cat "$T/ugcdx-pre.log" >&2
+  restore_sp_env
+  fail "直す前の prompt: 行表示例（\\t・\\\\ 崩れ）が想定どおり崩れた行として判定されていない"
+fi
+: > "$T/ugcdx-empty"
+print -r -- "別の出力行のみ" > "$T/ugcdx-nodry.out"
+print -r -- $'# run-codex: ugcdx\nworktree: '"$SP_WT"$'\n----' > "$T/ugcdx-noprompt.log"
+for bad_dry_sample in "$T/ugcdx-empty" "$T/ugcdx-nodry.out"; do
+  if codex_dry_matches "$bad_dry_sample" "$real_sp" || codex_dry_garbled "$bad_dry_sample" "$real_sp"; then
+    restore_sp_env
+    fail "空または [dry-run] 行の無い出力（$bad_dry_sample）が表示検査を通過してしまった"
+  fi
+done
+for bad_log_sample in "$T/ugcdx-empty" "$T/ugcdx-noprompt.log"; do
+  if codex_log_matches "$bad_log_sample" "$real_sp" || codex_log_garbled "$bad_log_sample" "$real_sp"; then
+    restore_sp_env
+    fail "空または prompt: 行の無いログ（$bad_log_sample）が表示検査を通過してしまった"
+  fi
+done
+
+# 8g. リポジトリ名の \t 展開・.lane の worktree= タブ化・.pid の scratch= タブ化では、一時領域の記録・再取得検査が赤になる
+want_ugcdx="$LANES_SCRATCH_ROOT/$real_sp_repo/ugcdx"
+builtin print -- "worktree=$real_sp_wt"$'\n'"scratch=$want_ugcdx" > "$wt/logs/ugcdx.pid"
+if check_scratch_records "$LANES_DIR" "$wt" ugcdx "$want_ugcdx" "$real_sp_wt"; then
+  restore_sp_env
+  fail ".pid の worktree=・scratch= がタブに化けた状態で check_scratch_records が赤になっていない"
+fi
+U_SCR_REPO="$T/unguarded-scratch-repo"
+cp -R "$LANES_DIR" "$U_SCR_REPO"
+print -r -- $'\nlanes_scratch_repo() { local c; c="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || c=""; c="${${c:h}:t}"; builtin print -- "${c:-misc}"; }' >> "$U_SCR_REPO/_common.sh"
+rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
+invoke_launcher "$U_SCR_REPO" run-codex.sh "$wt" "$sp_keep" ugscr1
+want_ugscr1="$LANES_SCRATCH_ROOT/$real_sp_repo/ugscr1"
+tab_repo_dir="$LANES_SCRATCH_ROOT/repo"$'\t'"base/ugscr1"
+if ! { [[ -d "$tab_repo_dir" && ! -e "$want_ugscr1" ]] \
+       && ! check_scratch_records "$U_SCR_REPO" "$wt" ugscr1 "$want_ugscr1" "$real_sp_wt"; }; then
+  cat "$T/out" "$T/err" >&2
+  restore_sp_env
+  fail "lanes_scratch_repo が \\t を展開する写しで一時領域検査が想定どおり赤になっていない（RC=$RC）"
+fi
+U_SCR_LANE="$T/unguarded-scratch-lane"
+cp -R "$LANES_DIR" "$U_SCR_LANE"
+print -r -- $'\n_orig_lsp="$(functions lanes_scratch_prepare)"; eval "${_orig_lsp/lanes_scratch_prepare/_orig_scratch_prepare}"\nlanes_scratch_prepare() { _orig_scratch_prepare "$@"; local top; top="$(lanes_scratch_toplevel "$1")"; { builtin print -- "worktree=$top"; print -r -- "label=$2"; print -r -- "lane=$3"; } > "$LANES_SCRATCH/.lane"; }' >> "$U_SCR_LANE/_common.sh"
+rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
+invoke_launcher "$U_SCR_LANE" run-codex.sh "$wt" "$sp_keep" ugscr2
+want_ugscr2="$LANES_SCRATCH_ROOT/$real_sp_repo/ugscr2"
+again_ugscr2="$(zsh -f -c 'LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; lanes_scratch_path "$2" ugscr2' _ "$U_SCR_LANE" "$wt")"
+if ! { [[ -f "$want_ugscr2/.lane" && "$again_ugscr2" == "$want_ugscr2-2" ]] \
+       && ! check_scratch_records "$U_SCR_LANE" "$wt" ugscr2 "$want_ugscr2" "$real_sp_wt"; }; then
+  cat "$want_ugscr2/.lane" "$T/out" "$T/err" >&2 2>/dev/null || true
+  restore_sp_env
+  fail ".lane の worktree= がタブに化ける写しで再利用パスずれ（-2）と記録不一致を検出できていない（again=$again_ugscr2）"
+fi
+restore_sp_env
 rm -rf -- "$SP_ROOT"
 pass "すべての守りを 1 つずつ外すと想定した壊れ方で赤になることを確認（関数本文の書式に非依存・異常終了は区別）"
 
