@@ -5,32 +5,15 @@ if [ -z "${ZSH_VERSION:-}" ]; then
   printf '%s\n' 'ERROR: _common.sh は zsh から source すること' >&2
   return 2 2>/dev/null || exit 2
 fi
+# lanes.env が LANES_DEFER_CONFIG_ERROR を消す前に、ランチャ等からの保留指定（export されていない 1）を控える
+_lanes_strip_defer=0
+[[ "${LANES_DEFER_CONFIG_ERROR:-}" == 1 && "${(t)LANES_DEFER_CONFIG_ERROR}" != *export* ]] && _lanes_strip_defer=1
+_lanes_strip_skip=0
+[[ "${LANES_DOCTOR_DEFER_STRIP:-}" == 1 && "${(t)LANES_DOCTOR_DEFER_STRIP}" != *export* ]] && _lanes_strip_skip=1
+unset LANES_DOCTOR_DEFER_STRIP
 source "$LANES_DIR/lanes.env"
 
-# サブスク限定ルール: API キー経由で起動させない（従量課金の API キーではなく、各 CLI のサブスクのログインで動かす）
-# 一覧の 2 行目（ANTHROPIC_AUTH_TOKEN 以降）は、Claude の認証経路を API キー / 第三者基盤へ逸らす env（auth status の門は
-# ANTHROPIC_API_KEY を検知できないので unset が実質の担保）
-# 3 行目の接続先（ANTHROPIC_BASE_URL・OPENAI_BASE_URL）も外す。司令塔のシェルをローカルのモデルや中継に向けていても、
-# そこから起動したレーンはサブスクの正規の窓口へつなぐ（レーンはサブスク限定）
-typeset -ga LANES_AUTH_ENV_NAMES=(OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY RESEND_API_KEY XAI_API_KEY GROK_API_KEY
-  ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY ANTHROPIC_PROFILE
-  ANTHROPIC_BASE_URL OPENAI_BASE_URL)
-# 外す前の値（export されていたものだけ）を、export しない変数に持つ。使うのは chk-run.sh --query を親が chk-run.sh を回したのと
-# 同じ環境で呼ぶとき（指紋に環境変数が入る）と、レビューの入口がランチャへ同じ環境を渡すときだけ（lanes_with_caller_auth_env）。
-# CLI の子には渡さない・表示しない
-typeset -gA LANES_SAVED_AUTH_ENV=()
-for _lanes_k in "${LANES_AUTH_ENV_NAMES[@]}"; do
-  [[ "${parameters[$_lanes_k]-}" == *export* ]] && LANES_SAVED_AUTH_ENV[$_lanes_k]="${(P)_lanes_k}"
-done
-unset _lanes_k
-unset "${LANES_AUTH_ENV_NAMES[@]}"
-# 外す前の環境に戻す（今のシェルで export する。exec の直前か、$(...) / ( ) の子シェルの中だけで使う。CLI の子には使わない）
-lanes_restore_caller_auth_env() {
-  local k
-  for k in "${(@k)LANES_SAVED_AUTH_ENV}"; do export "$k=${LANES_SAVED_AUTH_ENV[$k]}"; done
-}
-# 外す前の環境に戻してコマンドを実行する（同じく子シェルの中で使う）
-lanes_with_caller_auth_env() { lanes_restore_caller_auth_env; "$@"; }
+# API キー系と LANES_STRIP_ENV_FILE の環境変数無害化は、普通のファイルだけを読む部品（lanes_state_read）の直後で行う
 
 # 値（パスや渡された引数）に含まれる \ を特殊文字として読まないよう、print -r で出す
 lanes_die() { print -ru2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2; }
@@ -1150,6 +1133,86 @@ lanes_state_value() {   # <中身> <キー>
   done
   return 0
 }
+
+# ---- API キーと追加一覧（LANES_STRIP_ENV_FILE）の無害化 ----
+# サブスク限定ルール: API キー経由で起動させない（従量課金の API キーではなく、各 CLI のサブスクのログインで動かす）
+# 一覧の 2 行目（ANTHROPIC_AUTH_TOKEN 以降）は、Claude の認証経路を API キー / 第三者基盤へ逸らす env（auth status の門は
+# ANTHROPIC_API_KEY を検知できないので unset が実質の担保）
+# 3 行目の接続先（ANTHROPIC_BASE_URL・OPENAI_BASE_URL）も外す。司令塔のシェルをローカルのモデルや中継に向けていても、
+# そこから起動したレーンはサブスクの正規の窓口へつなぐ（レーンはサブスク限定）。
+# LANES_STRIP_ENV_FILE が設定されていれば、普通のファイルだけを読む部品（lanes_state_read）で読み、有効な名前を固定の 15 個に足す。
+# 外す前の値（export されていたものだけ）を、export しない変数に持つ。使うのは chk-run.sh --query を親が chk-run.sh を回したのと
+# 同じ環境で呼ぶとき（指紋に環境変数が入る）と、レビューの入口がランチャへ同じ環境を渡すときだけ（lanes_with_caller_auth_env）。
+# CLI の子には渡さない・表示しない。ファイルを読めないときも固定の 15 個は外したうえで、設定の誤りの道に乗せる
+unset LANES_SAVED_AUTH_ENV
+typeset -gA LANES_SAVED_AUTH_ENV=()
+lanes_strip_env_load() {   # <保留するなら 1> → 0 = 成功または保留 / 2 = 設定の誤りで停止
+  setopt localoptions extendedglob
+  local defer="${1:-0}" raw="" line f="${LANES_STRIP_ENV_FILE:-}" k
+  local -i n=0
+  local -a lines
+  unset LANES_AUTH_ENV_NAMES LANES_STRIP_ENV_EXTRA LANES_STRIP_ENV_IGNORED LANES_STRIP_ENV_ERROR
+  typeset -ga +x LANES_AUTH_ENV_NAMES=(OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY RESEND_API_KEY XAI_API_KEY GROK_API_KEY
+    ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY ANTHROPIC_PROFILE
+    ANTHROPIC_BASE_URL OPENAI_BASE_URL)
+  typeset -ga +x LANES_STRIP_ENV_EXTRA=() LANES_STRIP_ENV_IGNORED=()
+  typeset -g +x LANES_STRIP_ENV_ERROR=""
+  if [[ -n "$f" ]]; then
+    if raw="$(lanes_state_read "$f" && print -n .)"; then
+      raw="${raw%.}"
+      if [[ -n "$raw" ]]; then
+        [[ "$raw" == *$'\n' ]] && raw="${raw%$'\n'}"
+        lines=("${(@ps:\n:)raw}")
+        for line in "${lines[@]}"; do
+          n=$(( n + 1 ))
+          line="${line%%\#*}"
+          line="${line##[$' \t\r']##}"
+          line="${line%%[$' \t\r']##}"
+          [[ -z "$line" ]] && continue
+          if [[ "$line" != [ABCDEFGHIJKLMNOPQRSTUVWXYZ_]* || "$line" == *[^ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]* ]]; then
+            LANES_STRIP_ENV_IGNORED+=("$n")
+            continue
+          fi
+          case "$line" in
+            PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TERM|LANG|PWD|LC_*|LANES_*)
+              LANES_STRIP_ENV_IGNORED+=("$n")
+              continue ;;
+          esac
+          (( ${LANES_STRIP_ENV_EXTRA[(Ie)$line]} )) || LANES_STRIP_ENV_EXTRA+=("$line")
+          (( ${LANES_AUTH_ENV_NAMES[(Ie)$line]} )) || LANES_AUTH_ENV_NAMES+=("$line")
+        done
+      fi
+    else
+      LANES_STRIP_ENV_ERROR="LANES_STRIP_ENV_FILE を読めない（ファイルが無い・普通のファイルでない・権限がない）: ${f//$'\n'/ }"
+      LANES_STRIP_ENV_FILE=""
+    fi
+  fi
+  for k in "${LANES_AUTH_ENV_NAMES[@]}"; do
+    [[ "${parameters[$k]-}" == *export* ]] && LANES_SAVED_AUTH_ENV[$k]="${(P)k}"
+  done
+  unset "${LANES_AUTH_ENV_NAMES[@]}"
+  if [[ -n "$LANES_STRIP_ENV_ERROR" ]]; then
+    if (( defer )); then
+      [[ -n "${LANES_CONFIG_ERROR:-}" ]] || typeset -g LANES_CONFIG_ERROR="$LANES_STRIP_ENV_ERROR"
+      lanes_defer_die "設定の誤り: $LANES_CONFIG_ERROR"
+      return 0
+    fi
+    print -ru2 -- "ERROR: $LANES_STRIP_ENV_ERROR"
+    return 2
+  fi
+  return 0
+}
+# 外す前の環境に戻す（今のシェルで export する。exec の直前か、$(...) / ( ) の子シェルの中だけで使う。CLI の子には使わない）
+lanes_restore_caller_auth_env() {
+  local k
+  for k in "${(@k)LANES_SAVED_AUTH_ENV}"; do export "$k=${LANES_SAVED_AUTH_ENV[$k]}"; done
+}
+# 外す前の環境に戻してコマンドを実行する（同じく子シェルの中で使う）
+lanes_with_caller_auth_env() { lanes_restore_caller_auth_env; "$@"; }
+if (( ! _lanes_strip_skip )); then
+  lanes_strip_env_load "$_lanes_strip_defer" || { unset _lanes_strip_defer _lanes_strip_skip; return 2 2>/dev/null || exit 2; }
+fi
+unset _lanes_strip_defer _lanes_strip_skip
 
 # ---- ランチャの記録の台帳（logs/.lanes-records）----
 # chk-run.sh は、ランチャの記録（logs/ の直下の .pid・ログ・証跡・起動ログなど）を入力の指紋から外す。レーンを起動するたびに増えるので、

@@ -108,6 +108,9 @@ LANES_VERCEL_SCOPE="${LANES_VERCEL_SCOPE:-}"
 # LANES_REVIEW_GEMINI_PCT="${LANES_REVIEW_GEMINI_PCT:-0}"
 
 # ---- そのほか ----
+# レーン起動時に追加で環境から外す変数名の一覧ファイル（1 行 1 名・# からコメント。既定は空＝キット固定の 15 個だけ）。
+# 自分のシェルにある独自の鍵の名前を書いておくと、AI のレーンへ渡さずに済む（chk-run.sh の確認コマンドには効かない。docs/config.md）
+# LANES_STRIP_ENV_FILE="${LANES_STRIP_ENV_FILE:-/Users/you/.config/lanewright/strip-env.list}"
 # 1 なら後片付けのとき ~/Downloads に置き忘れたレビュー出力を警告する
 LANES_DOWNLOADS_SCAN="${LANES_DOWNLOADS_SCAN:-0}"
 # 1 なら after-develop-merge.sh が QA を detach-run.sh で呼び出し元から切り離して起動する（シェルの終了でプロセスの束ごと止める Bot から呼ぶとき用）

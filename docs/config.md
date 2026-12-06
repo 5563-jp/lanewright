@@ -13,7 +13,7 @@
 - 読む場所: 各ランチャが最初に `lanes/lanes.env` を読み、そこが設定ファイルを（あれば）読んでから既定値を埋めます。
   `lanes.env` は `LANES_*` のキーを export（子のプロセスへ渡す）するので、設定ファイルを直接読まない Python のスクリプト（監視・Vercel の自動再デプロイ）にも、
   設定ファイルに書いた値が届きます。bash で書かれた `chk-run.sh` も、最初に `lanes.env` を通してから動きます。
-  CLI のパス・モデル・effort（`CLAUDE_*` / `CODEX_*` / `GEMINI_*`）は export しません（各 CLI が同じ名前の環境変数を読むことがあるため。ランチャが引数で渡します）。
+  CLI のパス・モデル・effort（`CLAUDE_*` / `CODEX_*` / `GEMINI_*`）は export しません（各 CLI が同じ名前の環境変数を読むことがあるため。ランチャが引数で渡します）。`LANES_STRIP_ENV_FILE` など zsh のランチャ側だけが読む設定も export しません。
 
 設定を変えたら `zsh <kit>/lanes/lanes-doctor.sh` で点検してください。
 
@@ -165,6 +165,7 @@ LANES_GENERATED_EXTRA_DIRS="packages/*/dist apps/*/dist packages/*/node_modules/
 
 | キー | 既定 | 意味 |
 |---|---|---|
+| `LANES_STRIP_ENV_FILE` | 空 | レーン起動時に追加で環境から外す変数名の一覧ファイルのパス。自分のシェルにある独自の鍵やトークンを、名前を 1 行ずつ書いたファイルで指すだけで AI レーンの子プロセスへ渡さずに済む。空なら今までどおりキット固定の 15 個だけを外す（下の説明） |
 | `LANES_REVIEW_MAX_ROUNDS` | `5` | レビューの周回の上限（1 以上）。超えた周で `CLEAN` にならなければ `GATE: ESCALATE` で止め、続けるか締めるかを人に返す（系列ごとに数える） |
 | `LANES_CHECK_INTERVAL_MIN` | `10` | 司令塔が定期に回す確認（`lanes-watch.sh --check`）の間隔（分、1〜1440）。`--check` が出す「直近 N 分に終わって次工程を待つレーン」の N に使う。定期実行（Claude の `/loop` や Bot のルーティン）もこの間隔で組む。監視が止まったとみなす時間（心拍が 15 分より古い＝5 分の見回りの 3 回分）とは別 |
 | `LANES_STALL_MINUTES` | `10` | 最終出力からこの分数を超えて更新が無いと、`lanes-status.sh` が `STALLED`（止まっている疑い）と判定 |
@@ -172,6 +173,16 @@ LANES_GENERATED_EXTRA_DIRS="packages/*/dist apps/*/dist packages/*/node_modules/
 | `LANES_PROMPT_MAX_BYTES` | `200000` | 指示書の大きさの上限（バイト）。diff の貼り込み事故を止めるため |
 | `LANES_DOWNLOADS_SCAN` | `0` | `1` にすると、後片付けのときに `~/Downloads` に置き忘れたレビュー出力らしいファイルを一覧で知らせる（消さない） |
 | `LANES_DETACH_QA` | `0` | `1` にすると、`after-develop-merge.sh` が QA を `detach-run.sh` で呼び出し元から切り離して起動する（シェルが終わるとプロセスグループ（まとめて止められるプロセスの束）ごと止める Bot から呼ぶとき用）。`0` なら QA へそのまま切り替わる（exec） |
+
+`LANES_STRIP_ENV_FILE` の書き方と動き:
+
+- 勝つ順番はほかの設定と同じ（**環境変数 > 設定ファイル > 既定の空**）。`lanes.env` はこのキーを子のプロセスへ export しません（環境変数で渡したときだけ、そのまま入口から振り分け先やレビューの問い合わせへ引き継がれます）。
+- ファイルの形は **1 行に 1 つの環境変数名**です。`#` から行末まではコメントとして除き、前後の空白（スペース・タブ・`\r`）と空行は飛ばします。`^[A-Z_][A-Z0-9_]*$` に合わない行（小文字・数字始まり・`NAME=value` など）は無視します。
+- **守る名前**（`PATH`・`HOME`・`USER`・`LOGNAME`・`SHELL`・`TMPDIR`・`TERM`・`LANG`・`PWD`・`LC_` で始まる名前・`LANES_` で始まる名前）は、一覧に書いてあっても外しません（無視します）。
+- 有効な名前はキット固定の 15 個（`LANES_AUTH_ENV_NAMES`）に**足して** `lanes/_common.sh` の読み込み時に外します。足した名前も固定の分と同じく控え（`LANES_SAVED_AUTH_ENV`）と戻し（`lanes_restore_caller_auth_env`）の道に乗るため、親と同じ環境から呼べばレビューは `chk-run.sh` の記録をそのまま使い回せます。
+- 設定されているのに**読めないとき**（ファイルが無い・フォルダや FIFO など普通のファイルでない・読み取り権限がない）は、固定の 15 個を今までどおり外したうえで設定の誤りとして止まります。ランチャ（`run-*.sh`）は CLI を起動する前に `EXIT:2` を `.done`（`logs/` があるとき）に残して止まり、ランチャ以外の `_common.sh` 入口はその場で exit 2 で止まります。読み取りは `LANES_REGULAR_IO`（非閉塞で開き普通のファイルか確かめる部品）で行うため、FIFO を指していても待ち続けません。
+- 環境変数の値や無視した行の中身は一切表示しません。起動のたびには名前も件数も出さず、`lanes-doctor.sh` だけが `外す名前の一覧: <パス>（n 件）`（無視した行があるときは `外す名前の一覧: <パス>（n 件。無視した行 m 件: 行番号 …）`）を出し、読めないときは `設定の誤り:` の `NG` 行として並べます。
+- **`chk-run.sh` には効きません**: `chk-run.sh` は `_common.sh` を本体のシェルに読まないため、確認コマンドの環境変数と入力の指紋は今までどおり変わりません。
 
 数値のキー（`LANES_STALL_MINUTES` `LANES_NOTIFY` `LANES_PROMPT_MAX_BYTES` `LANES_DOWNLOADS_SCAN` `LANES_DETACH_QA` `LANES_REVIEW_REUSE_CHECKS` `LANES_REVIEW_REQUIRE_CHECKS` `LANES_CHECK_INTERVAL_MIN` `LANES_REVIEW_MAX_ROUNDS` `LANES_REVIEW_GEMINI_PCT`）は、使う前に `lanes.env` が整数か確かめます。
 数字以外（`10m`・`-1`・式など）なら、その値を計算に使わずに exit 2 で止まります（zsh の計算は値の中のコマンドを実行してしまうため）。

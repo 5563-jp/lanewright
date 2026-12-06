@@ -74,15 +74,53 @@ fi
 # 誤った値は lanes.env が既定に戻すので、残りの点検は既定値で続ける。export しない変数で頼む（lanes.env「設定の誤りの扱い」）
 typeset +x LANES_DEFER_CONFIG_ERROR=1
 source "$LANES_DIR/lanes.env"
+strip_ok_line=""
+strip_extra_ng=""
+if [[ -n "${LANES_STRIP_ENV_FILE:-}" ]] && (( have_python )); then
+  strip_path="${LANES_STRIP_ENV_FILE//$'\n'/ }"
+  strip_rc=0
+  strip_out="$(LANES_DIR="$LANES_DIR" zsh -fc '
+    typeset +x LANES_DEFER_CONFIG_ERROR=1 LANES_DOCTOR_DEFER_STRIP=1
+    source "$LANES_DIR/_common.sh" >/dev/null 2>&1 || exit 3
+    if [[ -n "$1" ]] && ! lanes_python_pin "$1"; then exit 3; fi
+    LANES_STRIP_ENV_FILE="$2"
+    lanes_strip_env_load 1
+    if [[ -n "$LANES_STRIP_ENV_ERROR" ]]; then
+      print -r -- "$LANES_STRIP_ENV_ERROR"
+      exit 2
+    fi
+    print -r -- "${#LANES_STRIP_ENV_EXTRA}:${#LANES_STRIP_ENV_IGNORED}:${(j:, :)LANES_STRIP_ENV_IGNORED}"
+  ' _ "$worktree" "$LANES_STRIP_ENV_FILE")" || strip_rc=$?
+  if (( strip_rc == 2 )); then
+    if [[ -z "${LANES_CONFIG_ERROR:-}" ]]; then
+      LANES_CONFIG_ERROR="$strip_out"
+    else
+      strip_extra_ng="$strip_out"
+    fi
+    LANES_STRIP_ENV_FILE=""
+  elif (( strip_rc == 0 )); then
+    strip_n="${strip_out%%:*}"
+    strip_rest="${strip_out#*:}"
+    strip_m="${strip_rest%%:*}"
+    strip_ign="${strip_rest#*:}"
+    if (( strip_m > 0 )); then
+      strip_ok_line="外す名前の一覧: ${strip_path}（${strip_n} 件。無視した行 ${strip_m} 件: 行番号 ${strip_ign}）"
+    else
+      strip_ok_line="外す名前の一覧: ${strip_path}（${strip_n} 件）"
+    fi
+  fi
+fi
 [[ -z "${LANES_CONFIG_ERROR:-}" ]] || ng "設定の誤り: $LANES_CONFIG_ERROR（誤った値は既定に戻して残りを点検した。直してから再実行する）"
+[[ -z "$strip_extra_ng" ]] || ng "設定の誤り: $strip_extra_ng（誤った値は既定に戻して残りを点検した。直してから再実行する）"
 if [[ -f "$LANES_CONF" ]]; then ok "設定ファイル: $LANES_CONF"; else note "設定ファイルが無い（既定値で動く）: $LANES_CONF"; fi
+[[ -z "$strip_ok_line" ]] || ok "$strip_ok_line"
 # 生成物の追加（LANES_GENERATED_EXTRA_DIRS）の書き方。chk-run.sh と同じく、子の zsh で _common.sh を読んで lanes_generated_load を呼ぶ
 # （確かめは _common.sh の 1 か所。ほかの設定の誤りは上で並べたので、子では保留して読む）。設定が無ければ何も出さない。
 # _common.sh を読めない（python3 が無いなど）ときも出さない（その原因の NG が並ぶ）
 if (( have_python )); then
   gen_rc=0
   gen_out="$(LANES_DIR="$LANES_DIR" zsh -fc '
-    typeset +x LANES_DEFER_CONFIG_ERROR=1
+    typeset +x LANES_DEFER_CONFIG_ERROR=1 LANES_DOCTOR_DEFER_STRIP=1
     source "$LANES_DIR/_common.sh" >/dev/null 2>&1 || exit 3
     lanes_generated_load 2>&1 || exit 2
     print -r -- "${LANES_GENERATED_EXTRA[*]}"
@@ -113,8 +151,9 @@ fi
 if (( roles_ok )); then
   # ログイン判定の関数は _common.sh にある（ランチャと同じ判定を使う）。python3 が無いと読み込めない
   if (( have_python )); then
-    # _common.sh も lanes.env を読み直す。上で並べた設定の誤りで止まらないよう、同じく保留を頼む
-    typeset +x LANES_DEFER_CONFIG_ERROR=1
+    # _common.sh も lanes.env を読み直す。上で並べた設定の誤りで止まらないよう、同じく保留を頼む。
+    # 作業ツリーを渡されたときは、作業ツリーの外の python3 を確かめてから LANES_STRIP_ENV_FILE を読む（中の python3 を動かさない）
+    typeset +x LANES_DEFER_CONFIG_ERROR=1 LANES_DOCTOR_DEFER_STRIP=1
     source "$LANES_DIR/_common.sh"
     # 点検の途中で止まっても .done 等を書かない（_common.sh の終了処理はランチャ用）
     unfunction TRAPEXIT TRAPZERR 2>/dev/null || true
@@ -122,7 +161,9 @@ if (( roles_ok )); then
     if [[ -n "$worktree" ]] && ! lanes_python_pin "$worktree"; then
       ng "python3: 作業ツリーの外の python3 を決められない（${LANES_PY_GIVEN:+渡された python3 が作業ツリーの中にある・実行できない。}PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: $worktree"
       have_python=0
+      LANES_STRIP_ENV_FILE=""
     fi
+    lanes_strip_env_load 1
   fi
   # <tool> <変数名> <コマンド名> <ログインのやり直し方>
   check_cli() {
