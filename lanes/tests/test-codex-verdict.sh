@@ -815,7 +815,7 @@ fi
 # 未完了時は既知一覧の固定語の理由だけを残し、run-codex-review.sh は証跡と .done に理由・警告を出す（パスや自由文は非転記）。
 issue103_rc=0
 "$LANES_PY" -I - "$LANES_DIR" "$T" <<'PY_ISSUE103' || issue103_rc=$?
-import ast, hashlib, json, os, pathlib, subprocess, sys
+import ast, hashlib, json, os, pathlib, secrets, subprocess, sys
 lanes, root = map(pathlib.Path, sys.argv[1:])
 work = root / 'issue103'
 work.mkdir(parents=True, exist_ok=True)
@@ -1142,8 +1142,13 @@ def run_review(label, events_bytes, *, rc=0, round_num=1, force=True, stub_run='
     return r.returncode, ev, dn, st
 
 # 6a. [P1] 架空のパスを含む警告 2 件 + NEEDS_FIX 本文 → 印・証跡・.done にそのパスが 1 文字も出ず、件数と種類だけが出る
-secret_p1 = '/srv/secret-workspace/internal-repo/AGENTS.md'
-secret_p2 = '/srv/secret-workspace/internal-repo/extra-note.txt'
+#     証跡の「ログ」「作業場所」欄に入る一時フォルダ名と重ならないよう、実行ごとに固有の印を埋め込む
+warn_tok = secrets.token_hex(8)
+ws_mark, repo_mark, doc_mark, note_mark = (
+    f'secret-workspace-{warn_tok}', f'internal-repo-{warn_tok}', f'AGENTS-{warn_tok}.md', f'extra-note-{warn_tok}.txt'
+)
+secret_p1 = f'/srv/{ws_mark}/{repo_mark}/{doc_mark}'
+secret_p2 = f'/srv/{ws_mark}/{repo_mark}/{note_mark}'
 rc, ev, dn, st = run_review('warn-nf-r1', jlines(
     {'type': 'turn.started'},
     {'type': 'item.completed', 'item': {'id': 'w1', 'type': 'error', 'message': f'Project doc {secret_p1} exceeds project_doc_max_bytes (32768)'}},
@@ -1154,7 +1159,7 @@ rc, ev, dn, st = run_review('warn-nf-r1', jlines(
 pf_nf = (repo / 'logs' / 'warn-nf-r1.completion.json').read_text(encoding='utf-8')
 assert rc == 0 and 'EXIT:0\nVERDICT: NEEDS_FIX\n' in dn and 'reason=' not in dn, (rc, dn)
 assert '- Codex の警告 2 件（種類: project-doc-over-limit,other）\n' in ev and '判定なしの理由' not in ev, ev
-for leaked in (secret_p1, secret_p2, 'secret-workspace', 'internal-repo', 'AGENTS.md', 'extra-note.txt'):
+for leaked in (secret_p1, secret_p2, ws_mark, repo_mark, doc_mark, note_mark):
     assert leaked not in pf_nf and leaked not in ev and leaked not in dn, (leaked, pf_nf, ev, dn)
 assert st.returncode == 0 and st.stdout.startswith('DONE'), st.stdout
 
@@ -1167,7 +1172,8 @@ rc, ev, dn, st = run_review('warn-clean-r1', jlines(
 ))
 pf_cl = (repo / 'logs' / 'warn-clean-r1.completion.json').read_text(encoding='utf-8')
 assert rc == 0 and 'EXIT:0\nVERDICT: CLEAN\n' in dn and '- Codex の警告 1 件（種類: project-doc-over-limit）\n' in ev, (rc, dn, ev)
-assert 'secret-workspace' not in pf_cl and 'secret-workspace' not in ev and 'secret-workspace' not in dn
+for leaked in (secret_p1, ws_mark, repo_mark, doc_mark):
+    assert leaked not in pf_cl and leaked not in ev and leaked not in dn, (leaked, pf_cl, ev, dn)
 
 # 6c. 警告 + turn.completed 欠落（末尾 NEEDS_FIX でも NONE）→ EXIT:3・証跡と .done に理由・証跡に警告種類
 rc, ev, dn, st = run_review('warn-noturn-r1', jlines(
