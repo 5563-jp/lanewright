@@ -6,8 +6,11 @@ source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lan
 LANES_DIR="${0:A:h:h}"
 scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "$scratch_base" && -d "$scratch_base" ]] || { print -u2 'LANES_SCRATCH か TMPDIR の既存ディレクトリが必要'; exit 2; }
-T="$(mktemp -d "${scratch_base%/}/test-strip-env.XXXXXX")"; T="${T:A}"
-trap 'st=$?; (( st != 0 )) || rm -rf -- "$T"' EXIT
+T_ROOT="$(mktemp -d "${scratch_base%/}/test-strip-env.XXXXXX")"; T_ROOT="${T_ROOT:A}"
+trap 'st=$?; (( st != 0 )) || rm -rf -- "$T_ROOT"' EXIT
+# 一時フォルダ名にシングルクォートと空白を含め、生成コードやコマンドへのパス直埋め込みが無いことも全節を通して確かめる
+T="$T_ROOT/dir with 'quote'"
+mkdir -p "$T"
 STUBS="$LANES_DIR/tests/stubs"
 
 H="$T/home"
@@ -20,6 +23,8 @@ for t in python3 git zsh; do
     ln -s "$(command -v "$t")" "$base_bin/$t"
   fi
 done
+PY_BIN="$base_bin/python3"
+GIT_BIN="$base_bin/git"
 stub_bin="$T/stub-bin"; mkdir -p "$stub_bin"
 for t in claude codex agy; do ln -s "$STUBS/$t" "$stub_bin/$t"; done
 clean_path="$stub_bin:$base_bin:/usr/bin:/bin"
@@ -27,6 +32,15 @@ clean_path="$stub_bin:$base_bin:/usr/bin:/bin"
 count=0
 pass() { count=$(( count + 1 )); print -r -- "ok $count $*"; }
 fail() { print -u2 -- "FAIL: $*（$T）"; exit 1; }
+
+# 設定ファイルに LANES_STRIP_ENV_FILE の既定値（環境変数未指定時）を安全にクォートして書く
+write_strip_default_conf() {   # <conf_path> <list_path>
+  print -r -- "[[ -n \"\${LANES_STRIP_ENV_FILE:-}\" ]] || LANES_STRIP_ENV_FILE=${(qq)2}" > "$1"
+}
+# 設定ファイルに LANES_STRIP_ENV_FILE の固定値を安全にクォートして書く
+write_strip_fixed_conf() {   # <conf_path> <list_path>
+  print -r -- "LANES_STRIP_ENV_FILE=${(qq)2}" > "$1"
+}
 
 # env -i で最小の作り物の環境からコマンドを時間上限付きで回す
 run_clean() {   # <秒> <env KEY=VAL ...> -- <cmd...>
@@ -59,15 +73,15 @@ run_clean() {   # <秒> <env KEY=VAL ...> -- <cmd...>
 # テスト用の一時 git リポと worktree を作る
 mkrepo() {   # <名前> → REPLY に worktree のパス
   local base="$T/$1-base" wt="$T/$1"
-  git init -q -b main "$base"; lanes_test_assert_repo "$base"
+  "$GIT_BIN" init -q -b main "$base"; lanes_test_assert_repo "$base"
   print -r -- 'logs/' > "$base/.gitignore"
   print -r -- 'hello' > "$base/README.txt"
-  git -C "$base" add -A
-  git -C "$base" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'test: 初期化'
-  git -C "$base" worktree add -q -b "feat/$1" "$wt"
-  git -C "$wt" update-ref refs/remotes/origin/develop HEAD
-  print -r -- 'change' > "$wt/README.txt"; git -C "$wt" add -A
-  git -C "$wt" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'feat: 変更'
+  "$GIT_BIN" -C "$base" add -A
+  "$GIT_BIN" -C "$base" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'test: 初期化'
+  "$GIT_BIN" -C "$base" worktree add -q -b "feat/$1" "$wt"
+  "$GIT_BIN" -C "$wt" update-ref refs/remotes/origin/develop HEAD
+  print -r -- 'change' > "$wt/README.txt"; "$GIT_BIN" -C "$wt" add -A
+  "$GIT_BIN" -C "$wt" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'feat: 変更'
   REPLY="$wt"
 }
 print -r -- 'テスト用の指示書。' > "$T/prompt.md"
@@ -75,22 +89,21 @@ print -r -- 'テスト用の指示書。' > "$T/prompt.md"
 # ---- 1. 一覧の名前・固定の名前・一覧に無い名前・コメント・空白・不正行・守る名前 ----
 list1="$T/strip1.list"
 mark_inj="$T/injected"
-python3 -I - "$list1" "$mark_inj" <<'PY'
+"$PY_BIN" -I - "$list1" <<'PY'
 import sys
-path, mark = sys.argv[1], sys.argv[2]
-# CRLF・インラインコメント・前後タブ・空行・不正行・NUL バイト・守る名前・重複・末尾改行なしを含める
+path = sys.argv[1]
+# CRLF・インラインコメント・前後タブ・空行・不正行・NUL バイト・守る名前・重複・末尾改行なしを含める（パスは埋め込まず環境変数参照）
 data = (
-    "# 1: comment\n"
-    "\n"
-    "  \t  \r\n"
-    "  DUMMY_STRIP_A   # 4: inline comment and CRLF\r\n"
-    "\t_DUMMY_STRIP_2\t\n"
-    "dummy_lower_case\n"
-    "DUMMY_WITH_EQ=dummy-secret-in-file\n"
-    "1DUMMY_DIGIT_START\n"
-    "DUMMY-HYPHEN\n"
-    f"DUMMY_ARR[$(touch {mark})]\n"
-).encode("utf-8") + (
+    b"# 1: comment\n"
+    b"\n"
+    b"  \t  \r\n"
+    b"  DUMMY_STRIP_A   # 4: inline comment and CRLF\r\n"
+    b"\t_DUMMY_STRIP_2\t\n"
+    b"dummy_lower_case\n"
+    b"DUMMY_WITH_EQ=dummy-secret-in-file\n"
+    b"1DUMMY_DIGIT_START\n"
+    b"DUMMY-HYPHEN\n"
+    b'DUMMY_ARR[$(: > "$TEST_INJ_MARK")]\n'
     b"DUMMY\x00NUL\n"
     b"PATH\n"
     b"HOME\n"
@@ -112,6 +125,7 @@ open(path, "wb").write(data)
 PY
 
 out="$(run_clean 15 \
+  TEST_INJ_MARK="$mark_inj" \
   LANES_STRIP_ENV_FILE="$list1" \
   DUMMY_STRIP_A="val-a-should-not-leak" \
   _DUMMY_STRIP_2="val-2-should-not-leak" \
@@ -148,7 +162,7 @@ conf_strip="$T/conf-strip.list"
 env_strip="$T/env-strip.list"
 print -r -- 'DUMMY_FROM_CONF' > "$conf_strip"
 print -r -- 'DUMMY_FROM_ENV' > "$env_strip"
-print -r -- "LANES_STRIP_ENV_FILE=\"\${LANES_STRIP_ENV_FILE:-$conf_strip}\"" > "$T/strip.conf"
+write_strip_default_conf "$T/strip.conf" "$conf_strip"
 
 # 設定ファイル指定: DUMMY_FROM_CONF が消え、LANES_STRIP_ENV_FILE 自体は子へ export されない
 out="$(run_clean 15 \
@@ -195,7 +209,7 @@ launch_out="$(run_clean 30 \
   STUB_RUN="$stub_cmd" \
   -- zsh -f "$LANES_DIR/run-impl.sh" "$wt" "$T/prompt.md" impl-1 2>&1)"
 [[ -f "$child_env_report" ]] || fail "スタブの CLI が STUB_RUN を実行していない: $launch_out"
-python3 -I - "$child_env_report" <<'PY' || fail "CLI の子プロセスの環境変数の有無が期待と違う: $(< "$child_env_report")"
+"$PY_BIN" -I - "$child_env_report" <<'PY' || fail "CLI の子プロセスの環境変数の有無が期待と違う: $(< "$child_env_report")"
 import json, sys
 d = json.loads(open(sys.argv[1], encoding="utf-8").read())
 assert d == {
@@ -211,21 +225,45 @@ for leak in "secret-val-a" "secret-val-2" "secret-val-openai" "DUMMY_STRIP_A" "_
 done
 pass "ランチャ（run-impl.sh）経由で一覧の名前と固定名は CLI の子へ届かず、一覧外と LANES_* は残り、起動出力に名前や値を出さない"
 
-# ---- 4. ファイルが無い・フォルダ・FIFO・読めないとき: CLI を起動せず EXIT:2 を .done に残し、固定 15 個は外れる ----
+# ---- 4. 不在・フォルダ・FIFO・大きすぎるファイル（> 64 KiB）・読めないとき: CLI 未起動で EXIT:2 を .done に残し、固定 15 個は外れる ----
 mkfifo "$T/strip.fifo"
 mkdir -p "$T/strip.dir"
 unreadable="$T/strip.noperm"
 print -r -- 'DUMMY_STRIP_A' > "$unreadable"
 chmod 000 "$unreadable"
+exact_64k="$T/strip-64k.list"
+over_64k="$T/strip-64k-plus1.list"
+over_64k_utf8="$T/strip-64k-utf8.list"
+"$PY_BIN" -I - "$exact_64k" "$over_64k" "$over_64k_utf8" <<'PY'
+import sys
+p_exact, p_over, p_utf8 = sys.argv[1:4]
+head = b"DUMMY_64K_EXACT\n#"
+open(p_exact, "wb").write(head + b"x" * (65536 - len(head) - 1) + b"\n")
+open(p_over, "wb").write(head + b"x" * (65537 - len(head) - 1) + b"\n")
+# 文字数は 23000 未満だがバイト数が 65536 を超える UTF-8 ファイル
+open(p_utf8, "wb").write(b"DUMMY_64K_UTF8\n#" + ("\u3042" * 22000).encode("utf-8") + b"\n")
+PY
+ln -s "$exact_64k" "$T/strip-64k-sym.list"
+
+# 64 KiB ちょうど（および通常ファイルへの symlink）は読めて外れること
+exact_chk="$(run_clean 15 \
+  LANES_STRIP_ENV_FILE="$T/strip-64k-sym.list" \
+  DUMMY_64K_EXACT="val-64k" \
+  -- zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; [[ -z "${parameters[DUMMY_64K_EXACT]-}" ]] && print OK' _ "$LANES_DIR")"
+[[ "$exact_chk" == "OK" ]] || fail "64 KiB ちょうど（symlink 経由）の一覧ファイルが読めない: $exact_chk"
 
 typeset -a bad_cases
-bad_cases=("missing:$T/no-such-strip.list" "dir:$T/strip.dir" "fifo:$T/strip.fifo")
+bad_cases=(
+  "missing:$T/no-such-strip.list"
+  "dir:$T/strip.dir"
+  "fifo:$T/strip.fifo"
+  "over64k:$over_64k"
+  "over64kutf8:$over_64k_utf8"
+)
 # root 以外なら chmod 000 で読み取り不可も確かめる
 if [[ ! -r "$unreadable" ]]; then bad_cases+=("noperm:$unreadable"); fi
 
-idx=0
 for spec in "${bad_cases[@]}"; do
-  idx=$(( idx + 1 ))
   kind="${spec%%:*}"
   bad_path="${spec#*:}"
   stub_log="$T/stub-$kind.jsonl"
@@ -262,7 +300,7 @@ for spec in "${bad_cases[@]}"; do
   (( rc2 == 2 )) || fail "[$kind] lanes-status.sh が exit 2 で止まらない（rc=$rc2）"
 done
 chmod 600 "$unreadable" 2>/dev/null || true
-pass "読めない設定（不在・フォルダ・FIFO・権限なし）は FIFO で止まらず CLI 未起動で EXIT:2 を .done に残し、固定 15 個は外す"
+pass "64 KiB 以下（リンク含む）は読め、不在・フォルダ・FIFO・64 KiB 超過・権限なしは待たずに CLI 未起動で EXIT:2 を残し固定 15 個は外す"
 
 # ---- 5. lanes_restore_caller_auth_env での復元と、レビューにおける親の chk-run 記録の使い回し ----
 restore_out="$(run_clean 15 \
@@ -281,14 +319,13 @@ restore_out="$(run_clean 15 \
     [[ -z "${parameters[DUMMY_STRIP_A]-}" ]] || exit 1
     print -r -- "$out"
   ' _ "$LANES_DIR")"
-python3 -I -c 'import json, sys; d = json.loads(sys.argv[1]); assert d == {"DUMMY_STRIP_A": "restore-val-a", "_DUMMY_STRIP_2": "", "OPENAI_API_KEY": "restore-openai", "DUMMY_STRIP_LAST": None}, d' "$restore_out" \
+"$PY_BIN" -I -c 'import json, sys; d = json.loads(sys.argv[1]); assert d == {"DUMMY_STRIP_A": "restore-val-a", "_DUMMY_STRIP_2": "", "OPENAI_API_KEY": "restore-openai", "DUMMY_STRIP_LAST": None}, d' "$restore_out" \
   || fail "lanes_restore_caller_auth_env の復元結果が期待と違う: $restore_out"
 pass "足した名前（空文字の export を含む）も LANES_SAVED_AUTH_ENV に控えられ、lanes_restore_caller_auth_env で戻る（非 export は戻さない）"
 
 # test-review-reuse-launch.sh と同じ形で、足した名前がある環境で chk-run.sh → detach-run.sh → run-review.sh が記録を使い回す
-# （chk-run.sh の指紋には環境変数が入るので、スタブ検証用の STUB_* も記録時とレビュー時で同じ値を渡す）
 mkrepo wt-reuse; wt_r="$REPLY"
-print -r -- "LANES_STRIP_ENV_FILE=\"\${LANES_STRIP_ENV_FILE:-$list1}\"" > "$T/reuse.conf"
+write_strip_default_conf "$T/reuse.conf" "$list1"
 chk_cache="$T/chk-cache/passed.tsv"
 rev_child_env="$T/rev-child-env.txt"
 rev_stub_cmd='python3 -I -c '\''import os; open(os.environ["STUB_ENV_OUT"],"w",encoding="utf-8").write("present" if "DUMMY_STRIP_A" in os.environ else "absent")'\'''
@@ -338,11 +375,9 @@ grep -q '親の chk-run の記録は使わない: input-changed' "$wt_r/logs/rev
 pass "足した名前がある環境でも、CLI の子からは消しつつ run-review.sh は親の chk-run.sh の記録を使い回す"
 
 # ---- 6. lanes-doctor.sh の表示（件数・無視行番号・値や無視行の中身を出さない・誤設定は NG）----
-# 未設定なら出さない
 doc0="$(run_clean 15 -- zsh -f "$LANES_DIR/lanes-doctor.sh" 2>&1)"
 [[ "$doc0" != *"外す名前の一覧"* ]] || fail "LANES_STRIP_ENV_FILE 未設定なのに一覧の行を出した"
 
-# 無視行なしの一覧ファイル
 clean_list="$T/clean.list"
 print -r -- $'# comment\nDUMMY_CLEAN_1\nDUMMY_CLEAN_2\n' > "$clean_list"
 doc_clean="$(run_clean 15 LANES_STRIP_ENV_FILE="$clean_list" DUMMY_CLEAN_1="never-show-1" -- zsh -f "$LANES_DIR/lanes-doctor.sh" 2>&1)"
@@ -363,32 +398,39 @@ for secret_piece in "never-show-secret-value" "DUMMY_STRIP_A" "_DUMMY_STRIP_2" "
   [[ "$doc_ign" != *"$secret_piece"* ]] || fail "doctor が値または無視した行の中身・変数名を出した: $secret_piece"
 done
 
-# 読めない設定（不在・FIFO）は doctor の LANES_CONFIG_ERROR（NG   設定の誤り: ...）で exit 2
-for bad_p in "$T/no-such-strip.list" "$T/strip.fifo"; do
+# 読めない設定（不在・FIFO・64 KiB 超過）は doctor の LANES_CONFIG_ERROR（NG   設定の誤り: ...）で exit 2
+for bad_p in "$T/no-such-strip.list" "$T/strip.fifo" "$over_64k"; do
   drc=0
   doc_bad="$(run_clean 15 LANES_STRIP_ENV_FILE="$bad_p" -- zsh -f "$LANES_DIR/lanes-doctor.sh" 2>&1)" || drc=$?
   (( drc == 2 )) || fail "doctor が誤った LANES_STRIP_ENV_FILE で exit 2 にならない（rc=$drc）: $bad_p"
   [[ "$doc_bad" == *"NG   設定の誤り: "*"LANES_STRIP_ENV_FILE"*"$bad_p"* ]] || fail "doctor が設定の誤りの NG を出さない: $doc_bad"
 done
 
-# 作業ツリー内の python3 が LANES_PY_FIXED で渡されたとき、LANES_STRIP_ENV_FILE があっても中の python3 を動かさない
+# 作業ツリー内の python3 が LANES_PY_FIXED で渡されたとき、中の python3 を動かさない（コード固定・スクリプト自身の場所へ印を書く）
 mkdir -p "$wt/.venv/bin"
-venv_mark="$T/venv-ran"
-print -r -- $'#!/bin/sh\n: > "'"$venv_mark"$'"\nexit 0' > "$wt/.venv/bin/python3"
+cat > "$wt/.venv/bin/python3" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(dirname);
+if (open(my $fh, '>', dirname($0) . "/venv-ran")) { close($fh); }
+exit 0;
+EOF
 chmod +x "$wt/.venv/bin/python3"
 vrc=0
 doc_venv="$(run_clean 15 LANES_STRIP_ENV_FILE="$clean_list" LANES_PY_FIXED="$wt/.venv/bin/python3" -- zsh -f "$LANES_DIR/lanes-doctor.sh" --quiet "$wt" 2>&1)" || vrc=$?
 (( vrc == 2 )) || fail "doctor が作業ツリー内の python3 で exit 2 にならない（rc=$vrc）"
-[[ ! -e "$venv_mark" ]] || fail "doctor が LANES_STRIP_ENV_FILE 読取で作業ツリー内の python3 を実行した"
+[[ ! -e "$wt/.venv/bin/venv-ran" ]] || fail "doctor が作業ツリー内の python3 を実行した"
 rm -rf "$wt/.venv"
 pass "lanes-doctor.sh は件数と無視行番号だけを表示して値・中身を出さず、読めない設定と作業ツリー内 python3 は exit 2 にする"
 
-# ---- 7. 固定 15 個＋引き継ぎ名の先行除外（lanes.env より前）と、一覧読み取り子プロセスの空環境（/usr/bin/env -i）----
+# ---- 7. 先行除外（lanes.env より前）・一覧読み取りが python3 を起動しないこと・doctor の python3 不在経路での除外 ----
 order_out="$T/order-before-lanes-env.txt"
-cat > "$T/order.conf" <<EOF
-print -r -- "\${parameters[OPENAI_API_KEY]-unset}:\${parameters[ANTHROPIC_BASE_URL]-unset}:\${parameters[DUMMY_PIN_EARLY]-unset}" > "$order_out"
+cat > "$T/order.conf" <<'EOF'
+print -r -- "${parameters[OPENAI_API_KEY]-unset}:${parameters[ANTHROPIC_BASE_URL]-unset}:${parameters[DUMMY_PIN_EARLY]-unset}" > "$ORDER_OUT"
 EOF
 early_chk="$(run_clean 15 \
+  ORDER_OUT="$order_out" \
   LANES_CONF="$T/order.conf" \
   LANES_STRIP_ENV_PINNED="DUMMY_PIN_EARLY" \
   OPENAI_API_KEY="dummy-early-oa" \
@@ -405,26 +447,29 @@ early_chk="$(run_clean 15 \
 [[ "$early_chk" == '["dummy-early-oa", "dummy-early-pin"]' ]] \
   || fail "先行除外した変数が lanes_with_caller_auth_env で戻らない: $early_chk"
 
-# 偽の python3（環境変数を足さない /usr/bin/perl 製）で、一覧読み取りの子プロセスに環境変数が 1 つも渡らないことを確かめる
-real_py_exe="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+# 一覧の読み取りが python3 を起動しないこと（env -i でも印を残せるよう、スクリプト自身の場所へ書く固定コードで確かめる）
+# あわせて、read に対して空出力で exit 0 する偽 python3 が PATH 先頭にあっても、同じ名前が確実に外れることを確かめる
+real_py_exe="$("$PY_BIN" -I -c 'import os, sys; print(os.path.realpath(sys.executable))')"
 fake_py_bin="$T/fake-py-bin"; mkdir -p "$fake_py_bin"
-reader_env_dump="$T/reader-env-keys.txt"
+ln -s "$real_py_exe" "$fake_py_bin/real-python3"
 reader_list="$T/reader-target.list"
 print -r -- $'DUMMY_READER_LISTED\n' > "$reader_list"
-cat > "$fake_py_bin/python3" <<EOF
+cat > "$fake_py_bin/python3" <<'EOF'
 #!/usr/bin/perl
 use strict;
 use warnings;
-if (@ARGV >= 2 && \$ARGV[-2] eq 'read') {
-  open(my \$eh, '>', '$reader_env_dump') or exit 1;
-  for my \$k (sort keys %ENV) { print \$eh "\$k\\n"; }
-  close(\$eh);
-  open(my \$fh, '<', \$ARGV[-1]) or exit 1;
-  local \$/;
-  print <\$fh>;
+use File::Basename qw(dirname);
+my $dir = dirname($0);
+if (open(my $mh, '>>', "$dir/called.log")) {
+  print $mh join(" ", @ARGV), "\n";
+  close($mh);
+}
+if (@ARGV >= 2 && $ARGV[-2] eq 'read') {
+  # もし python3 で一覧を読んでいたら空出力を返して除外漏れを起こさせる罠
   exit 0;
 }
-exec '$real_py_exe', @ARGV;
+exec "$dir/real-python3", @ARGV;
+die "exec failed: $!";
 EOF
 chmod +x "$fake_py_bin/python3"
 
@@ -439,10 +484,135 @@ reader_chk="$(run_clean 15 \
     LANES_DIR="$1"; source "$LANES_DIR/_common.sh"
     [[ -z "${parameters[OPENAI_API_KEY]-}" && -z "${parameters[DUMMY_READER_LISTED]-}" && "${DUMMY_READER_OTHER:-}" == "other-env-for-reader" ]] && print OK
   ' _ "$LANES_DIR")"
-[[ "$reader_chk" == "OK" ]] || fail "一覧読み取り後の変数状態が期待と違う: $reader_chk"
-[[ -f "$reader_env_dump" ]] || fail "偽の python3 が一覧読み取りで呼ばれていない"
-[[ ! -s "$reader_env_dump" ]] || fail "一覧読み取りの子プロセスに環境変数が渡っている: $(< "$reader_env_dump")"
-pass "固定 15 個と引き継ぎ名は lanes.env 読込前に外れ、一覧読み取りの子プロセスには環境変数が 1 つも渡らない"
+[[ "$reader_chk" == "OK" ]] || fail "一覧読み取り後の変数状態が期待と違う（空出力ラッパに騙された可能性）: $reader_chk"
+[[ ! -e "$fake_py_bin/called.log" ]] || fail "_common.sh の読み込み・一覧読み取りで python3 が起動された: $(< "$fake_py_bin/called.log")"
+
+# ランチャ本実行でも、read に空出力を返す偽 python3 ラッパや作業ツリー内 .venv/bin/python3 に左右されず同じ名前が外れること
+# （stubs/claude 自身の #!/usr/bin/env python3 が .venv/bin/python3 を拾わないよう、python3 を使わない固定 Perl スタブを CLAUDE_BIN に渡す）
+nopy_claude_stub="$T/nopy-claude-stub"
+cat > "$nopy_claude_stub" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+if (@ARGV >= 2 && $ARGV[0] eq 'auth' && $ARGV[1] eq 'status') {
+  print qq({"loggedIn":true,"authMethod":"claude.ai"}\n);
+  exit 0;
+}
+if (grep { $_ eq '-p' || $_ eq '--print' } @ARGV) {
+  local $/; my $_in = <STDIN>;
+  if (defined $ENV{STUB_ENV_OUT}) {
+    if (open(my $oh, '>', $ENV{STUB_ENV_OUT})) {
+      my $a = exists($ENV{DUMMY_READER_LISTED}) ? 'true' : 'false';
+      my $b = exists($ENV{OPENAI_API_KEY}) ? 'true' : 'false';
+      print $oh "[$a, $b]";
+      close($oh);
+    }
+  }
+  print qq({"type":"system","subtype":"init"}\n);
+  print qq({"type":"result","result":"完了。\\n\\nVERDICT: CLEAN","is_error":false,"num_turns":1}\n);
+  exit 0;
+}
+exit 0;
+EOF
+chmod +x "$nopy_claude_stub"
+
+mkdir -p "$wt/.venv/bin"
+cat > "$wt/.venv/bin/python3" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(dirname);
+if (open(my $fh, '>>', dirname($0) . "/venv-called.log")) { close($fh); }
+exit 0;
+EOF
+chmod +x "$wt/.venv/bin/python3"
+wrap_child_env="$T/wrap-child-env.txt"
+run_clean 30 \
+  PATH="$wt/.venv/bin:$fake_py_bin:$clean_path" \
+  LANES_TOOLS="claude" \
+  CLAUDE_BIN="$nopy_claude_stub" \
+  LANES_STRIP_ENV_FILE="$reader_list" \
+  DUMMY_READER_LISTED="must-be-stripped" \
+  OPENAI_API_KEY="must-be-stripped-fixed" \
+  STUB_ENV_OUT="$wrap_child_env" \
+  -- zsh -f "$LANES_DIR/run-impl.sh" "$wt" "$T/prompt.md" impl-wrap-1 >/dev/null 2>&1
+[[ ! -e "$wt/.venv/bin/venv-called.log" ]] || fail "run-impl.sh が作業ツリー内の .venv/bin/python3 を起動した"
+[[ "$(< "$wrap_child_env")" == "[false, false]" ]] || fail "空出力ラッパや作業ツリー内 python3 があるときに CLI へ変数が残った: $(< "$wrap_child_env")"
+rm -rf "$wt/.venv"
+
+# python3 が PATH に一切無い環境でも、lanes-doctor.sh（および実行不可 LANES_PY_FIXED 指定時）が設定を読む前に固定名・引き継ぎ名を外し、
+# 設定読込直後に一覧の追加名も外して後段の git 等へ渡さないこと
+nopy_bin="$T/nopy-bin"; mkdir -p "$nopy_bin"
+ln -s "$base_bin/zsh" "$nopy_bin/zsh"
+ln -s "$GIT_BIN" "$nopy_bin/real-git"
+ln -s "$nopy_claude_stub" "$nopy_bin/claude"
+cat > "$nopy_bin/git" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(dirname);
+my $dir = dirname($0);
+if (open(my $gh, '>>', "$dir/git-env.txt")) {
+  my @leaked = grep { exists $ENV{$_} } qw(OPENAI_API_KEY ANTHROPIC_BASE_URL DUMMY_DOC_PIN DUMMY_READER_LISTED);
+  print $gh (@leaked ? join(",", @leaked) : "clean"), "\n";
+  close($gh);
+}
+exec "$dir/real-git", @ARGV;
+die "exec failed: $!";
+EOF
+chmod +x "$nopy_bin/git"
+
+nopy_conf_out="$T/nopy-conf-state.txt"
+cat > "$T/nopy.conf" <<'EOF'
+print -r -- "${parameters[OPENAI_API_KEY]-unset}:${parameters[ANTHROPIC_BASE_URL]-unset}:${parameters[DUMMY_DOC_PIN]-unset}" > "$NOPY_CONF_OUT"
+EOF
+
+for nopy_mode in "no-path-py" "bad-py-fixed"; do
+  rm -f "$nopy_bin/git-env.txt" "$nopy_conf_out"
+  typeset -a extra_nopy_env=()
+  if [[ "$nopy_mode" == "no-path-py" ]]; then
+    extra_nopy_env=(PATH="$nopy_bin")
+  else
+    extra_nopy_env=(PATH="$nopy_bin:$base_bin:/usr/bin:/bin" LANES_PY_FIXED="$T/no-such-python3")
+  fi
+  nopy_rc=0
+  nopy_out="$(run_clean 15 \
+    "${extra_nopy_env[@]}" \
+    NOPY_CONF_OUT="$nopy_conf_out" \
+    LANES_CONF="$T/nopy.conf" \
+    LANES_TOOLS="claude" \
+    LANES_STRIP_ENV_PINNED="DUMMY_DOC_PIN" \
+    LANES_STRIP_ENV_FILE="$reader_list" \
+    OPENAI_API_KEY="nopy-fixed-oa" \
+    ANTHROPIC_BASE_URL="http://127.0.0.1:9" \
+    DUMMY_DOC_PIN="nopy-pinned" \
+    DUMMY_READER_LISTED="nopy-listed" \
+    -- zsh -f "$LANES_DIR/lanes-doctor.sh" "$wt" 2>&1)" || nopy_rc=$?
+  (( nopy_rc == 2 )) || fail "[$nopy_mode] python3 無しの doctor が exit 2 にならない（rc=$nopy_rc）: $nopy_out"
+  [[ "$(< "$nopy_conf_out")" == "unset:unset:unset" ]] \
+    || fail "[$nopy_mode] doctor の python3 不在経路で設定（lanes.conf）読込前に固定名・引き継ぎ名が外れていない: $(< "$nopy_conf_out")"
+  [[ -f "$nopy_bin/git-env.txt" ]] || fail "[$nopy_mode] 一覧が正常なのに後段の git 点検が走っていない: $nopy_out"
+  ! grep -qv '^clean$' "$nopy_bin/git-env.txt" \
+    || fail "[$nopy_mode] doctor の後段の git に固定名・引き継ぎ名・一覧追加名が漏れた: $(< "$nopy_bin/git-env.txt")"
+  [[ "$nopy_out" == *"ok   外す名前の一覧: $reader_list（1 件）"* ]] \
+    || fail "[$nopy_mode] python3 不在時の doctor が一覧件数の ok 行を出さない: $nopy_out"
+done
+
+# python3 不在かつ一覧読取失敗のときは、固定名を外したうえで後段の git も呼ばないこと
+rm -f "$nopy_bin/git-env.txt" "$nopy_conf_out"
+nopy_bad_rc=0
+run_clean 15 \
+  PATH="$nopy_bin" \
+  NOPY_CONF_OUT="$nopy_conf_out" \
+  LANES_CONF="$T/nopy.conf" \
+  LANES_TOOLS="claude" \
+  LANES_STRIP_ENV_FILE="$T/no-such-strip.list" \
+  OPENAI_API_KEY="nopy-bad-oa" \
+  -- zsh -f "$LANES_DIR/lanes-doctor.sh" "$wt" >/dev/null 2>&1 || nopy_bad_rc=$?
+(( nopy_bad_rc == 2 )) || fail "python3 不在・一覧不在で doctor が exit 2 にならない（rc=$nopy_bad_rc）"
+[[ "$(< "$nopy_conf_out")" == "unset:unset:unset" ]] || fail "python3 不在・一覧不在時に設定読込前の固定名除外が効いていない"
+[[ ! -e "$nopy_bin/git-env.txt" ]] || fail "一覧読取失敗なのに doctor が後段の git を呼んだ"
+pass "先行除外は設定読込前に効き、一覧読取は python3 を起動せず、python3 が使えない doctor でも固定名・引き継ぎ名・一覧名がすべて外れる"
 
 # ---- 8. LANES_STRIP_ENV_FILE は絶対パスだけを受け付ける（相対パスは実在しても設定の誤り、lanes.conf の ~/… は展開され通る）----
 rel_dir="$T/rel-cwd"; mkdir -p "$rel_dir"
@@ -451,7 +621,6 @@ print -r -- 'DUMMY_TILDE_VAR' > "$H/tilde-strip.list"
 print -r -- 'LANES_STRIP_ENV_FILE=~/tilde-strip.list' > "$T/tilde.conf"
 
 for rel_p in "rel-strip.list" "./rel-strip.list" "../rel-cwd/rel-strip.list" "~/tilde-strip.list"; do
-  # 非ランチャ入口はその場で exit 2
   rrc=0
   rel_err="$(run_clean 15 LANES_STRIP_ENV_FILE="$rel_p" -- zsh -fc '
     set -euo pipefail
@@ -460,7 +629,6 @@ for rel_p in "rel-strip.list" "./rel-strip.list" "../rel-cwd/rel-strip.list" "~/
   (( rrc == 2 )) || fail "相対パス ($rel_p) で _common.sh が exit 2 にならない（rc=$rrc）: $rel_err"
   [[ "$rel_err" == *"絶対パス"* ]] || fail "相対パス ($rel_p) のエラー文言に絶対パスの案内が無い: $rel_err"
 
-  # ランチャは CLI 未起動で EXIT:2 を .done に残し、固定 15 個は外れる
   rel_stub_log="$T/rel-stub.jsonl"; rm -f "$rel_stub_log"
   rel_lbl="bad-rel-${#rel_p}"
   rm -f "$wt/logs/$rel_lbl.done"
@@ -475,7 +643,6 @@ for rel_p in "rel-strip.list" "./rel-strip.list" "../rel-cwd/rel-strip.list" "~/
   grep -qx 'EXIT:2' "$wt/logs/$rel_lbl.done" || fail "相対パス ($rel_p) で .done に EXIT:2 が残らない"
 done
 
-# lanes.conf で引用符なしの ~/… は zsh が絶対パスへ広げるので通る
 tilde_ok="$(run_clean 15 LANES_CONF="$T/tilde.conf" DUMMY_TILDE_VAR="tilde-secret" -- zsh -fc '
   set -euo pipefail
   LANES_DIR="$1"; source "$LANES_DIR/_common.sh"
@@ -485,7 +652,6 @@ tilde_ok="$(run_clean 15 LANES_CONF="$T/tilde.conf" DUMMY_TILDE_VAR="tilde-secre
 pass "LANES_STRIP_ENV_FILE は相対パスを実在ファイルでも設定の誤り（exit 2）とし、lanes.conf の ~/… 展開は通す"
 
 # ---- 9. レビュー入口（run-review.sh）から振り分け先へ外した名前を引き継ぐ（途中で一覧が空になっても漏れない）----
-# LANES_STRIP_ENV_PINNED の単体検査: 有効名は外し、不正名・守る名前・設定キーは無視し、LANES_STRIP_ENV_PINNED 自身も消す
 pin_unit="$(run_clean 15 \
   LANES_STRIP_ENV_PINNED="DUMMY_PIN_VALID bad-name lower_pin PATH HOME LANES_TOOLS CODEX_MODEL GEMINI_EFFORT" \
   DUMMY_PIN_VALID="secret-pin" \
@@ -499,28 +665,23 @@ pin_unit="$(run_clean 15 \
   ' _ "$LANES_DIR")"
 [[ "$pin_unit" == "OK" ]] || fail "LANES_STRIP_ENV_PINNED の単体検査が期待と違う: $pin_unit"
 
-# 1 回目（run-review.sh の読み込み）の直後に一覧ファイルを空にする python3 ラッパで、振り分け先のレビュー CLI に漏れないことを確かめる
+# run-review.sh が先頭で一覧を読んだ後、lanes_python_pin で python3 を呼んだ時点で一覧を空にする固定ラッパ（パス埋め込みなし）
 mkrepo wt-pin; wt_pin="$REPLY"
 pin_list="$T/pin-once.list"
-print -r -- 'DUMMY_PIN_ONCE' > "$pin_list"
 pin_py_bin="$T/pin-py-bin"; mkdir -p "$pin_py_bin"
-cat > "$pin_py_bin/python3" <<EOF
+ln -s "$real_py_exe" "$pin_py_bin/real-python3"
+cat > "$pin_py_bin/python3" <<'EOF'
 #!/usr/bin/perl
 use strict;
 use warnings;
-if (@ARGV >= 2 && \$ARGV[-2] eq 'read' && \$ARGV[-1] eq '$pin_list') {
-  open(my \$fh, '<', '$pin_list') or exit 1;
-  local \$/;
-  my \$content = <\$fh>;
-  close(\$fh);
-  if (length(\$content) > 0) {
-    open(my \$wh, '>', '$pin_list') or exit 1;
-    close(\$wh);
-  }
-  print \$content;
-  exit 0;
+use File::Basename qw(dirname);
+my $dir = dirname($0);
+my $target = readlink("$dir/target-list");
+if (defined($target) && -f $target && -s $target) {
+  if (open(my $wh, '>', $target)) { close($wh); }
 }
-exec '$real_py_exe', @ARGV;
+exec "$dir/real-python3", @ARGV;
+die "exec failed: $!";
 EOF
 chmod +x "$pin_py_bin/python3"
 
@@ -538,6 +699,9 @@ pin_chk_out="$(run_clean 30 \
   -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/pin-chk-out" 2>&1)"
 [[ "$pin_chk_out" == *'recorded=tree '* ]] || fail "引き継ぎ検証用の chk-run.sh が記録しない: $pin_chk_out"
 
+print -r -- 'DUMMY_PIN_ONCE' > "$pin_list"
+ln -s "$pin_list" "$pin_py_bin/target-list"
+
 run_clean 60 \
   PATH="$pin_py_bin:$clean_path" \
   LANES_STRIP_ENV_FILE="$pin_list" \
@@ -552,11 +716,11 @@ run_clean 60 \
 grep -qx 'EXIT:0' "$wt_pin/logs/rev-pin-r1.done" || fail "引き継ぎ検証の run-review.sh が EXIT:0 でない: $(< "$wt_pin/logs/rev-pin-r1.done")"
 grep -q '^- 必須検証: 親の chk-run の記録を使用（head ' "$wt_pin/logs/rev-pin-r1.evidence.md" \
   || fail "LANES_STRIP_ENV_PINNED 引き継ぎ時に親の chk-run 記録を使い回せない: $(grep '必須検証' "$wt_pin/logs/rev-pin-r1.evidence.md" || true)"
-python3 -I -c 'import json, sys; d = json.loads(open(sys.argv[1], encoding="utf-8").read()); assert d == {"secret": False, "pinned_var": False}, d' "$pin_child_env" \
+"$PY_BIN" -I -c 'import json, sys; d = json.loads(open(sys.argv[1], encoding="utf-8").read()); assert d == {"secret": False, "pinned_var": False}, d' "$pin_child_env" \
   || fail "一覧が空になった後に振り分け先のレビュー CLI へ秘密または LANES_STRIP_ENV_PINNED が漏れた: $(< "$pin_child_env")"
 pass "レビュー入口（run-review.sh）の後で一覧ファイルが空になっても、外した名前は振り分け先の CLI へ渡らず chk-run 記録も使い回せる"
 
-# ---- 10. lanes-doctor.sh は一覧を 1 回だけ読み、読めないときはログイン確認 CLI を 1 回も呼ばない ----
+# ---- 10. lanes-doctor.sh は作業ツリー指定時も一覧を 1 回だけ読み（python3 の read や作業ツリー内 python3 を呼ばない）、読めないときは CLI 未起動 ----
 doc_cli_log="$T/doc-bad-cli.jsonl"
 no_agy_stub="$T/no-agy-stub"; mkdir -p "$no_agy_stub"
 for t in claude codex; do ln -s "$STUBS/$t" "$no_agy_stub/$t"; done
@@ -577,31 +741,60 @@ for bad_doc_p in "$T/no-such-strip.list" "$T/strip.fifo" "rel-strip.list"; do
   [[ "$doc_no_cli" == *"NG   gemini: agy が見つからない"* ]] || fail "一覧読取失敗時に静的なファイル有無点検を続けていない: $doc_no_cli"
 done
 
-# 正常時は source 時の 1 回だけ読むこと（2 回読み直さない）
-doc_count_file="$T/doc-read-count.txt"
-count_py_bin="$T/count-py-bin"; mkdir -p "$count_py_bin"
-cat > "$count_py_bin/python3" <<EOF
+# 作業ツリー指定（lanes-doctor.sh "$wt"）で PATH 先頭に作業ツリー内 .venv/bin/python3 があっても:
+# 1) 作業ツリー内 python3 を 1 回も起動しない
+# 2) 外の python3 に read を 1 回も呼ばず、そのタイミングで一覧ファイルが書き換わっても再読込せず 1 回目の件数と除外結果を保つ
+doc_once_list="$T/doc-once.list"
+print -r -- $'DUMMY_DOC_ONCE_1\nDUMMY_DOC_ONCE_2\n' > "$doc_once_list"
+mkdir -p "$wt/.venv/bin"
+cat > "$wt/.venv/bin/python3" <<'EOF'
 #!/usr/bin/perl
 use strict;
 use warnings;
-if (@ARGV >= 2 && \$ARGV[-2] eq 'read' && \$ARGV[-1] eq '$clean_list') {
-  open(my \$ch, '>>', '$doc_count_file') or exit 1;
-  print \$ch "1\\n";
-  close(\$ch);
+use File::Basename qw(dirname);
+if (open(my $fh, '>', dirname($0) . "/venv-doc-called")) { close($fh); }
+exit 0;
+EOF
+chmod +x "$wt/.venv/bin/python3"
+
+count_py_bin="$T/count-py-bin"; mkdir -p "$count_py_bin"
+ln -s "$real_py_exe" "$count_py_bin/real-python3"
+ln -s "$doc_once_list" "$count_py_bin/mutate-list"
+cat > "$count_py_bin/python3" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(dirname);
+my $dir = dirname($0);
+if (@ARGV >= 2 && $ARGV[-2] eq 'read') {
+  if (open(my $rh, '>', "$dir/py-read-called")) { close($rh); }
 }
-exec '$real_py_exe', @ARGV;
+# lanes_python_pin "$wt" が外の python3 を呼んだ時点で一覧を 0 件に書き換える（もし再読込していたら 0 件にずれる）
+my $m = readlink("$dir/mutate-list");
+if (defined($m) && -f $m) {
+  if (open(my $wh, '>', $m)) { close($wh); }
+}
+exec "$dir/real-python3", @ARGV;
+die "exec failed: $!";
 EOF
 chmod +x "$count_py_bin/python3"
-rm -f "$doc_count_file"
-doc_once="$(run_clean 15 \
-  PATH="$count_py_bin:$clean_path" \
-  LANES_STRIP_ENV_FILE="$clean_list" \
-  -- zsh -f "$LANES_DIR/lanes-doctor.sh" 2>&1)"
-[[ "$doc_once" == *"ok   外す名前の一覧: $clean_list（2 件）"* ]] || fail "doctor の 1 回読取時の ok 表示が期待と違う: $doc_once"
-[[ "$(wc -l < "$doc_count_file" | tr -d ' ')" == "1" ]] || fail "doctor が一覧ファイルを 1 回でなく複数回読んだ: $(wc -l < "$doc_count_file")"
-pass "lanes-doctor.sh は一覧を source 時に 1 回だけ読み、読めないときは CLI を 1 回も呼ばず静的点検だけ続けて exit 2 で終わる"
 
-# ---- 11. chk-run.sh は一覧を扱わず（--query が一覧の有無・相対パス・不在に左右されない）、975 行の監督役読込失敗で止まる ----
+doc_once="$(run_clean 15 \
+  PATH="$wt/.venv/bin:$count_py_bin:$clean_path" \
+  LANES_TOOLS="claude" \
+  CLAUDE_BIN="$nopy_claude_stub" \
+  LANES_STRIP_ENV_FILE="$doc_once_list" \
+  DUMMY_DOC_ONCE_1="secret-doc-1" \
+  -- zsh -f "$LANES_DIR/lanes-doctor.sh" "$wt" 2>&1)"
+[[ ! -e "$wt/.venv/bin/venv-doc-called" ]] || fail "doctor が作業ツリー内の .venv/bin/python3 を起動した"
+[[ ! -e "$count_py_bin/py-read-called" ]] || fail "doctor が一覧読み取りで python3 の read を呼んだ"
+[[ ! -s "$doc_once_list" ]] || fail "検証用意の誤り: lanes_python_pin 通過後に一覧が書き換わっていない"
+[[ "$doc_once" == *"ok   外す名前の一覧: $doc_once_list（2 件）"* ]] \
+  || fail "doctor が作業ツリー指定時に一覧を再読込して件数がずれた、または表示が期待と違う: $doc_once"
+rm -rf "$wt/.venv"
+pass "lanes-doctor.sh は作業ツリー指定時も zsh で 1 回だけ読み（再読込も python3 読取もしない）、読めないときは CLI を呼ばず exit 2 で終わる"
+
+# ---- 11. chk-run.sh は一覧を扱わず、lanes.env の読込失敗（監督役が非空のときを含む）および監督役空で止まる ----
 mkrepo wt-chk-skip; wt_cs="$REPLY"
 cs_cache="$T/cs-cache/passed.tsv"
 cs_env_check="$T/cs-check-env.txt"
@@ -612,9 +805,9 @@ cs_out="$(run_clean 30 \
   -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-out" 2>&1)"
 [[ "$cs_out" == *'recorded=tree '* ]] || fail "chk-run.sh 基準記録に失敗: $cs_out"
 
-print -r -- 'LANES_STRIP_ENV_FILE="rel-in-conf.list"' > "$T/cs-rel.conf"
-print -r -- "LANES_STRIP_ENV_FILE=\"$T/no-such-in-conf.list\"" > "$T/cs-missing.conf"
-print -r -- "LANES_STRIP_ENV_FILE=\"$T/strip.fifo\"" > "$T/cs-fifo.conf"
+write_strip_fixed_conf "$T/cs-rel.conf" "rel-in-conf.list"
+write_strip_fixed_conf "$T/cs-missing.conf" "$T/no-such-in-conf.list"
+write_strip_fixed_conf "$T/cs-fifo.conf" "$T/strip.fifo"
 
 for q_env in \
   "LANES_STRIP_ENV_FILE=$clean_list" \
@@ -649,12 +842,14 @@ for cs_conf in "$T/cs-rel.conf" "$T/cs-missing.conf" "$T/cs-fifo.conf"; do
   [[ "$q_out" == reuse=yes* ]] || fail "chk-run.sh --query が LANES_CONF=$cs_conf で reuse=yes にならない: $q_out"
 done
 
-# 本実行でも相対パス設定で止まらず、確認コマンドに DUMMY_STRIP_A は残り LANES_STRIP_ENV_FILE は渡らない
+# 本実行でも相対パス設定で止まらず、確認コマンドに DUMMY_STRIP_A は残り LANES_STRIP_ENV_FILE は渡らない（コード固定・パスは環境変数）
+cs_check_cmd='python3 -I -c '\''import json, os; open(os.environ["TEST_CS_ENV_OUT"],"w",encoding="utf-8").write(json.dumps(["DUMMY_STRIP_A" in os.environ, "LANES_STRIP_ENV_FILE" in os.environ]))'\'''
 run_clean 30 \
+  TEST_CS_ENV_OUT="$cs_env_check" \
   LANES_CONF="$T/cs-rel.conf" \
   LANES_STRIP_ENV_FILE="relative-strip.list" \
   CHK_CACHE="$cs_cache" \
-  LANES_CHECK_CMD="python3 -I -c 'import json, os; open(\"$cs_env_check\",\"w\").write(json.dumps([\"DUMMY_STRIP_A\" in os.environ, \"LANES_STRIP_ENV_FILE\" in os.environ]))'" \
+  LANES_CHECK_CMD="$cs_check_cmd" \
   DUMMY_STRIP_A="present-in-chk" \
   -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-out2" --force >/dev/null 2>&1 \
   || fail "chk-run.sh 本実行が相対パス LANES_STRIP_ENV_FILE で失敗した"
@@ -668,21 +863,65 @@ run_clean 15 \
   -- zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$LANES_DIR/_common.sh"' _ "$LANES_DIR" >/dev/null 2>&1 || skip_spoof_rc=$?
 (( skip_spoof_rc == 2 )) || fail "外部から export した LANES_STRIP_ENV_SKIP=1 で一覧検査が飛ばされた（rc=$skip_spoof_rc）"
 
-# chk-run.sh の 975 行付近（LANES_PROCESS_GUARD 読込）で空または失敗のときに確認コマンドを素通りせず止まること
+# lanes.env の読み込み失敗が _common.sh で打ち消されず返ること（chk-run.sh と同じ補助シェル形式・LANES_PROCESS_GUARD が事前に非空でも失敗）
+env_fail_rc=0
+env_fail_out="$(run_clean 15 \
+  LANES_NOTIFY="invalid-int" \
+  LANES_PROCESS_GUARD="preexisting-non-empty-guard" \
+  -- zsh -fc 'typeset +x LANES_STRIP_ENV_SKIP=1; source "$1/_common.sh" && print -r -- "$LANES_PROCESS_GUARD"' _ "$LANES_DIR" 2>/dev/null)" || env_fail_rc=$?
+(( env_fail_rc == 2 )) || fail "lanes.env の失敗時に _common.sh が exit 2 を返さない（rc=$env_fail_rc, out=$env_fail_out）"
+[[ -z "$env_fail_out" ]] || fail "lanes.env が失敗したのに LANES_PROCESS_GUARD が出力された"
+
+# chk-run.sh が _common.sh を読む 4 か所（100・110・181・977 行目＝lanes.env の 2〜5 回目の読み込み）のどれで lanes.env が失敗しても、
+# LANES_PROCESS_GUARD 自体が非空であっても素通りせず確認コマンド実行前に exit 2 で止まること
+nth_fail_conf="$T/nth-fail.conf"
+nth_count_file="$T/nth-count.txt"
+cat > "$nth_fail_conf" <<'EOF'
+_c=0
+if [[ -f "$CONF_LOAD_COUNT_FILE" ]]; then _c="$(< "$CONF_LOAD_COUNT_FILE")"; fi
+_c=$(( _c + 1 ))
+print -r -- "$_c" > "$CONF_LOAD_COUNT_FILE"
+if (( _c >= CONF_FAIL_AT )); then
+  LANES_NOTIFY="bad-on-nth"
+fi
+unset _c
+EOF
+guard_touch_cmd='python3 -I -c '\''import os; open(os.environ["TEST_GUARD_RAN"],"w",encoding="utf-8").close()'\'''
+guard_ran_envfail="$T/guard-ran-envfail"
+for fail_at in 2 3 4 5; do
+  rm -f "$nth_count_file" "$guard_ran_envfail"
+  ef_rc=0
+  ef_err="$(run_clean 20 \
+    CONF_LOAD_COUNT_FILE="$nth_count_file" \
+    CONF_FAIL_AT="$fail_at" \
+    TEST_GUARD_RAN="$guard_ran_envfail" \
+    LANES_CONF="$nth_fail_conf" \
+    LANES_PROCESS_GUARD="preexisting-non-empty" \
+    CHK_CACHE="$T/ef-cache/passed.tsv" \
+    LANES_CHECK_CMD="$guard_touch_cmd" \
+    -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/ef-out-$fail_at" --force 2>&1)" || ef_rc=$?
+  (( ef_rc == 2 )) || fail "chk-run.sh の $fail_at 回目の lanes.env 読込失敗（監督役は非空）で exit 2 にならない（rc=$ef_rc）: $ef_err"
+  [[ "$(< "$nth_count_file")" == "$fail_at" ]] \
+    || fail "chk-run.sh の停止位置が $fail_at 回目ではない: count=$(< "$nth_count_file") err=$ef_err"
+  [[ ! -e "$guard_ran_envfail" ]] || fail "$fail_at 回目の lanes.env 読込が失敗したのに確認コマンドが実行された"
+done
+
+# chk-run.sh の 977 行付近で LANES_PROCESS_GUARD が空のときも確認コマンドを素通りせず止まること
 broken_lanes="$T/broken-lanes"; mkdir -p "$broken_lanes"
-cp "$LANES_DIR/chk-run.sh" "$LANES_DIR/lanes.env" "$broken_lanes/"
+cp "$LANES_DIR/chk-run.sh" "$LANES_DIR/lanes.env" "$LANES_DIR/_strip-env.zsh" "$broken_lanes/"
 cat "$LANES_DIR/_common.sh" > "$broken_lanes/_common.sh"
 print -r -- '[[ -z "${BREAK_GUARD:-}" ]] || LANES_PROCESS_GUARD=""' >> "$broken_lanes/_common.sh"
 guard_ran="$T/guard-check-ran"
 grc=0
 guard_err="$(run_clean 20 \
   BREAK_GUARD=1 \
+  TEST_GUARD_RAN="$guard_ran" \
   CHK_CACHE="$T/guard-cache/passed.tsv" \
-  LANES_CHECK_CMD="touch $guard_ran" \
+  LANES_CHECK_CMD="$guard_touch_cmd" \
   -- bash "$broken_lanes/chk-run.sh" "$wt_cs" 49997 "$T/guard-out" --force 2>&1)" || grc=$?
 (( grc != 0 )) || fail "LANES_PROCESS_GUARD が空なのに chk-run.sh が成功終了した: $guard_err"
 [[ ! -e "$guard_ran" ]] || fail "LANES_PROCESS_GUARD が空なのに確認コマンドが実行された"
-pass "chk-run.sh は一覧の有無・相対パス・不在に左右されず、外部 export の SKIP 印は無効で、監督役読込失敗時は停止する"
+pass "chk-run.sh は一覧に左右されず、外部 export の SKIP 印は無効で、lanes.env 失敗時（監督役非空を含む）と監督役空の両方で停止する"
 
 # ---- 12. キットの設定キー（lanes.env の既定値キー）は一覧に書いても外さず、doctor に行番号を出す ----
 cfg_list="$T/cfg-keys.list"

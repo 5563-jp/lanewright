@@ -72,7 +72,8 @@ fi
 # ---- 設定と構成 ----
 # 設定値の誤りがあってもここで止めず、NG の 1 行として並べ、ほかの不足も全部並べてから exit 2 にする。
 # 誤った値は lanes.env が既定に戻すので、残りの点検は既定値で続ける。export しない変数で頼む（lanes.env「設定の誤りの扱い」）。
-# python3 が使えれば _common.sh をここで 1 回だけ読み、LANES_STRIP_ENV_FILE の結果も表示と CLI 起動可否の両方に使う
+# python3 の有無によらず _strip-env.zsh（_common.sh の先頭でも読む共通部品）を通して設定読込前に固定名・引き継ぎ名を外し、
+# 設定読込直後に LANES_STRIP_ENV_FILE を zsh だけで 1 回読んで表示と CLI 起動可否の両方に使う
 py_ng_msg=""
 can_source_common=0
 if (( have_python )); then
@@ -108,29 +109,15 @@ if (( can_source_common )); then
   unfunction TRAPEXIT TRAPZERR 2>/dev/null || true
   # 作業ツリーを渡されたら、ログイン状態の解析に使う python3 をその外のものに決める（一覧が読めなかったときは子を起動しない）
   if [[ -z "${LANES_STRIP_ENV_ERROR:-}" && -n "$worktree" ]]; then
-    _doc_prev_py="$LANES_PY"
     if ! lanes_python_pin "$worktree"; then
       py_ng_msg="python3: 作業ツリーの外の python3 を決められない（${LANES_PY_GIVEN:+渡された python3 が作業ツリーの中にある・実行できない。}PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: $worktree"
       have_python=0
-    elif [[ -n "$_doc_prev_py" && -n "${_lanes_strip_file_orig:-}" && ( "${_doc_prev_py:h:A}/" == "${worktree:A}/"* || "${_doc_prev_py:A}/" == "${worktree:A}/"* ) ]]; then
-      LANES_STRIP_ENV_FILE="$_lanes_strip_file_orig"
-      lanes_strip_env_load 1
     fi
-    unset _doc_prev_py
   fi
 else
+  unset LANES_PY_FIXED
   typeset +x LANES_DEFER_CONFIG_ERROR=1
-  source "$LANES_DIR/lanes.env"
-  if [[ -n "${LANES_STRIP_ENV_FILE:-}" ]]; then
-    strip_ok=0
-    if [[ "$LANES_STRIP_ENV_FILE" != /* ]]; then
-      LANES_STRIP_ENV_ERROR="LANES_STRIP_ENV_FILE は絶対パスで指定する: ${LANES_STRIP_ENV_FILE//$'\n'/ }"
-    else
-      LANES_STRIP_ENV_ERROR="LANES_STRIP_ENV_FILE を読めない（使える python3 が無い）: ${LANES_STRIP_ENV_FILE//$'\n'/ }"
-    fi
-    [[ -n "${LANES_CONFIG_ERROR:-}" ]] || LANES_CONFIG_ERROR="$LANES_STRIP_ENV_ERROR"
-    LANES_STRIP_ENV_FILE=""
-  fi
+  source "$LANES_DIR/_strip-env.zsh"
 fi
 
 strip_ok_line=""
@@ -138,7 +125,7 @@ strip_extra_ng=""
 if [[ -n "${LANES_STRIP_ENV_ERROR:-}" ]]; then
   strip_ok=0
   [[ "${LANES_CONFIG_ERROR:-}" == "$LANES_STRIP_ENV_ERROR" ]] || strip_extra_ng="$LANES_STRIP_ENV_ERROR"
-elif (( can_source_common )) && [[ -n "${LANES_STRIP_ENV_FILE:-}" ]]; then
+elif [[ -n "${LANES_STRIP_ENV_FILE:-}" ]]; then
   strip_path="${LANES_STRIP_ENV_FILE//$'\n'/ }"
   if (( ${#LANES_STRIP_ENV_IGNORED} > 0 )); then
     strip_ok_line="外す名前の一覧: ${strip_path}（${#LANES_STRIP_ENV_EXTRA} 件。無視した行 ${#LANES_STRIP_ENV_IGNORED} 件: 行番号 ${(j:, :)LANES_STRIP_ENV_IGNORED}）"
