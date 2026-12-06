@@ -15,8 +15,8 @@
 #      run_command 自体は gem_audit で禁止道具扱いにならず完走すること。GEMINI_REVIEW_DENY の追加も効くこと
 #   5. 6 つの雛形の「秘密の値の扱い」節、手本 2 つ（templates/AGENTS.md.example・templates/CLAUDE.md.example）の「---- ここから ----」より後ろの
 #      秘密の箇条、docs/operating-rules.md の秘密の箇条書きと対応表の節、および full / delta を含む結合プロンプトについて、
-#      守る文面が写しと文字どおりひと続きで一致し（HTML コメントの中に無く、運用文書の表の未エスケープ | 数も見出し行と揃う）、
-#      守る塊の欠落・1 文字変更・コメント囲み・区切り前移動・表の未エスケープ | 混入では赤に、塊の外への追記では緑のまま通ること
+#      守る文面が写しと文字どおりひと続きで一致し（CR 改行を含まず、HTML コメントの中に無く、運用文書の表の未エスケープ | 数も見出し行と揃う）、
+#      守る塊の欠落・1 文字変更・CR 改行混入・コメント囲み・区切り前移動・表の未エスケープ | 混入では赤に、塊の外への追記や対象外ファイルの追加では緑のまま通ること
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
 source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
@@ -83,7 +83,8 @@ EXAMPLES = [
 ]
 
 def read_lines(path):
-    t = path.read_text(encoding="utf-8")
+    with path.open(encoding="utf-8", newline="") as f:
+        t = f.read()
     assert "\r" not in t, f"{path} に CR 改行がある"
     if not t:
         return []
@@ -141,6 +142,94 @@ def count_unescaped_pipes(line):
         else:
             i += 1
     return n
+
+def apply_mutate(op, doc_path, fix_path, rest):
+    doc_lines = read_lines(doc_path)
+    fix_lines = read_lines(fix_path)
+    hits = find_block_hits(doc_lines, fix_lines)
+    assert hits, f"{doc_path} に {fix_path.name} の塊が見つからない"
+    start = hits[0]
+    m = len(fix_lines)
+    if op == "drop-line":
+        rel = int(rest[0]) if rest else 0
+        out = doc_lines[: start + rel] + doc_lines[start + rel + 1 :]
+        write_lines(doc_path, out)
+    elif op == "dup-block":
+        out = doc_lines[: start + m] + [""] + fix_lines + doc_lines[start + m :]
+        write_lines(doc_path, out)
+    elif op == "replace-text":
+        old, new = rest[0], rest[1]
+        blk = list(doc_lines[start : start + m])
+        changed = False
+        for i, l in enumerate(blk):
+            if old in l:
+                blk[i] = l.replace(old, new, 1)
+                changed = True
+                break
+        if not changed:
+            for i, l in enumerate(blk):
+                if l:
+                    blk[i] = l[:-1] + ("x" if l[-1] != "x" else "y")
+                    changed = True
+                    break
+        assert changed, "書き換え対象の行が無い"
+        write_lines(doc_path, doc_lines[:start] + blk + doc_lines[start + m :])
+    elif op == "wrap-comment":
+        out = doc_lines[:start] + ["<!--"] + doc_lines[start : start + m] + ["-->"] + doc_lines[start + m :]
+        write_lines(doc_path, out)
+    elif op == "crlf-block":
+        raw = (
+            "".join(l + "\n" for l in doc_lines[:start])
+            + "".join(l + "\r\n" for l in doc_lines[start : start + m])
+            + "".join(l + "\n" for l in doc_lines[start + m :])
+        )
+        with doc_path.open("w", encoding="utf-8", newline="") as f:
+            f.write(raw)
+    elif op == "add-outside":
+        where = rest[0]
+        extra = ["", "### 追加の小見出し", "", "守る塊の外に足した説明段落。", ""]
+        if where == "before":
+            out = doc_lines[:start] + extra + doc_lines[start:]
+        elif where == "after":
+            out = doc_lines[: start + m] + extra + doc_lines[start + m :]
+        else:
+            raise SystemExit(f"unknown where: {where}")
+        write_lines(doc_path, out)
+    elif op == "example-before-sep":
+        seps = [i for i, l in enumerate(doc_lines) if l == "---- ここから ----"]
+        assert len(seps) == 1 and start > seps[0]
+        blk = doc_lines[start : start + m]
+        rest_lines = doc_lines[:start] + doc_lines[start + m :]
+        sep_idx = seps[0]
+        write_lines(doc_path, rest_lines[:sep_idx] + blk + rest_lines[sep_idx:])
+    elif op == "example-drop-sep":
+        seps = [i for i, l in enumerate(doc_lines) if l == "---- ここから ----"]
+        assert len(seps) == 1
+        write_lines(doc_path, doc_lines[: seps[0]] + doc_lines[seps[0] + 1 :])
+    elif op == "example-dup-sep":
+        seps = [i for i, l in enumerate(doc_lines) if l == "---- ここから ----"]
+        assert len(seps) == 1
+        write_lines(doc_path, doc_lines[: seps[0] + 1] + ["---- ここから ----"] + doc_lines[seps[0] + 1 :])
+    elif op == "break-table-pipe":
+        new_fix = list(fix_lines)
+        tbl_idxs = [i for i, l in enumerate(new_fix) if l.startswith("|")]
+        assert len(tbl_idxs) >= 3
+        data_idxs = tbl_idxs[2:]
+        done = False
+        for i in data_idxs:
+            if "\\|" in new_fix[i]:
+                new_fix[i] = new_fix[i].replace("\\|", "|", 1)
+                done = True
+                break
+        if not done:
+            i = data_idxs[0]
+            pos = new_fix[i].rfind("|")
+            assert pos > 0
+            new_fix[i] = new_fix[i][:pos] + "| extra " + new_fix[i][pos:]
+        write_lines(fix_path, new_fix)
+        write_lines(doc_path, doc_lines[:start] + new_fix + doc_lines[start + m :])
+    else:
+        raise SystemExit(f"unknown mutate op: {op}")
 
 mode = sys.argv[1]
 if mode == "claude-impl":
@@ -234,87 +323,11 @@ elif mode == "prompt-file":
             f"{sys.argv[2]} の雛形の写しが HTML コメントの中にある"
         )
 elif mode == "mutate":
-    op = sys.argv[2]
-    doc_path = pathlib.Path(sys.argv[3])
-    fix_path = pathlib.Path(sys.argv[4])
-    doc_lines = read_lines(doc_path)
-    fix_lines = read_lines(fix_path)
-    hits = find_block_hits(doc_lines, fix_lines)
-    assert hits, f"{doc_path} に {fix_path.name} の塊が見つからない"
-    start = hits[0]
-    m = len(fix_lines)
-    if op == "drop-line":
-        rel = int(sys.argv[5]) if len(sys.argv) > 5 else 0
-        out = doc_lines[: start + rel] + doc_lines[start + rel + 1 :]
-        write_lines(doc_path, out)
-    elif op == "dup-block":
-        out = doc_lines[: start + m] + [""] + fix_lines + doc_lines[start + m :]
-        write_lines(doc_path, out)
-    elif op == "replace-text":
-        old, new = sys.argv[5], sys.argv[6]
-        blk = list(doc_lines[start : start + m])
-        changed = False
-        for i, l in enumerate(blk):
-            if old in l:
-                blk[i] = l.replace(old, new, 1)
-                changed = True
-                break
-        if not changed:
-            for i, l in enumerate(blk):
-                if l:
-                    blk[i] = l[:-1] + ("x" if l[-1] != "x" else "y")
-                    changed = True
-                    break
-        assert changed, "書き換え対象の行が無い"
-        write_lines(doc_path, doc_lines[:start] + blk + doc_lines[start + m :])
-    elif op == "wrap-comment":
-        out = doc_lines[:start] + ["<!--"] + doc_lines[start : start + m] + ["-->"] + doc_lines[start + m :]
-        write_lines(doc_path, out)
-    elif op == "add-outside":
-        where = sys.argv[5]
-        extra = ["", "### 追加の小見出し", "", "守る塊の外に足した説明段落。", ""]
-        if where == "before":
-            out = doc_lines[:start] + extra + doc_lines[start:]
-        elif where == "after":
-            out = doc_lines[: start + m] + extra + doc_lines[start + m :]
-        else:
-            raise SystemExit(f"unknown where: {where}")
-        write_lines(doc_path, out)
-    elif op == "example-before-sep":
-        seps = [i for i, l in enumerate(doc_lines) if l == "---- ここから ----"]
-        assert len(seps) == 1 and start > seps[0]
-        blk = doc_lines[start : start + m]
-        rest = doc_lines[:start] + doc_lines[start + m :]
-        sep_idx = seps[0]
-        write_lines(doc_path, rest[:sep_idx] + blk + rest[sep_idx:])
-    elif op == "example-drop-sep":
-        seps = [i for i, l in enumerate(doc_lines) if l == "---- ここから ----"]
-        assert len(seps) == 1
-        write_lines(doc_path, doc_lines[: seps[0]] + doc_lines[seps[0] + 1 :])
-    elif op == "example-dup-sep":
-        seps = [i for i, l in enumerate(doc_lines) if l == "---- ここから ----"]
-        assert len(seps) == 1
-        write_lines(doc_path, doc_lines[: seps[0] + 1] + ["---- ここから ----"] + doc_lines[seps[0] + 1 :])
-    elif op == "break-table-pipe":
-        new_fix = list(fix_lines)
-        tbl_idxs = [i for i, l in enumerate(new_fix) if l.startswith("|")]
-        assert len(tbl_idxs) >= 3
-        data_idxs = tbl_idxs[2:]
-        done = False
-        for i in data_idxs:
-            if "\\|" in new_fix[i]:
-                new_fix[i] = new_fix[i].replace("\\|", "|", 1)
-                done = True
-                break
-        if not done:
-            i = data_idxs[0]
-            pos = new_fix[i].rfind("|")
-            assert pos > 0
-            new_fix[i] = new_fix[i][:pos] + "| extra " + new_fix[i][pos:]
-        write_lines(fix_path, new_fix)
-        write_lines(doc_path, doc_lines[:start] + new_fix + doc_lines[start + m :])
-    else:
-        raise SystemExit(f"unknown mutate op: {op}")
+    apply_mutate(sys.argv[2], pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]), sys.argv[5:])
+elif mode == "mutate-templates":
+    tpl_dir, fix_path = pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4])
+    for name in TEMPLATES:
+        apply_mutate(sys.argv[2], tpl_dir / name, fix_path, sys.argv[5:])
 else:
     raise SystemExit(f"unknown mode: {mode}")
 '
@@ -483,16 +496,17 @@ pass "Gemini レビューは permissions.deny に 18 + 29 = 47 件を渡し、ru
 prepare_mut() {
   rm -rf "$T/mut"; mkdir -p "$T/mut/templates" "$T/mut/kit/templates" "$T/mut/kit/docs" "$T/mut/fixtures"
   cp "$LANES_DIR/templates/"*.md "$T/mut/templates/"
+  print -r -- $'# 無関係なメモ\n- 対象外のファイル' > "$T/mut/templates/unrelated-note.md"
   cp "${LANES_DIR:h}/templates/AGENTS.md.example" "${LANES_DIR:h}/templates/CLAUDE.md.example" "$T/mut/kit/templates/"
   cp "${LANES_DIR:h}/docs/operating-rules.md" "$T/mut/kit/docs/"
   cp "$FIXTURES_DIR/"*.md "$T/mut/fixtures/"
 }
 
-# (a) 守る塊の外に小見出しや段落・無関係な Markdown を足しても緑のまま通ること
+# (a) 守る塊の外に小見出しや段落・無関係な Markdown を足しても緑のまま通ること（6 件すべてへの追記を含む）
 prepare_mut
-print -r -- $'# 無関係なメモ\n- 対象外のファイル' > "$T/mut/templates/unrelated-note.md"
 python3 -I -c "$VERIFY_PY" mutate add-outside "$T/mut/templates/claude-impl-preamble.md" "$T/mut/fixtures/template-secret-section.md" before
-python3 -I -c "$VERIFY_PY" mutate add-outside "$T/mut/templates/codex-review-focus.md" "$T/mut/fixtures/template-secret-section.md" after
+python3 -I -c "$VERIFY_PY" mutate-templates add-outside "$T/mut/templates" "$T/mut/fixtures/template-secret-section.md" after
+[[ -f "$T/mut/templates/unrelated-note.md" ]] || fail "対象外の unrelated-note.md が消えた"
 python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" "$T/mut/fixtures" \
   || fail "雛形の守る塊の外に小見出し・段落や無関係な Markdown を足しただけで赤になった"
 
@@ -504,36 +518,39 @@ python3 -I -c "$VERIFY_PY" mutate add-outside "$T/mut/kit/docs/operating-rules.m
 python3 -I -c "$VERIFY_PY" docs "$T/mut/kit" "$T/mut/fixtures" \
   || fail "手本・docs/operating-rules.md の守る塊の外に小見出しや段落を足しただけで赤になった"
 
-# (b) 雛形（1 つだけ・6 つ同時）: 1 行削除・1 文字変更・重複・HTML コメント囲みで赤になること
+# (b) 雛形（1 つだけ・6 つ同時、対象外ファイルを残したまま）: 1 行削除・1 文字変更・重複・HTML コメント囲み・守る塊の CRLF 化で赤になること
+typeset -a op_args
 for mut_op in \
   "drop-line:0" \
   "replace-text:ps:ls" \
   "dup-block:" \
-  "wrap-comment:"; do
+  "wrap-comment:" \
+  "crlf-block:"; do
   op_name="${mut_op%%:*}"; op_rest="${mut_op#*:}"
-  prepare_mut
+  op_args=()
   if [[ "$op_name" == "replace-text" ]]; then
-    python3 -I -c "$VERIFY_PY" mutate "$op_name" "$T/mut/templates/qa-bot.md" "$T/mut/fixtures/template-secret-section.md" "${op_rest%%:*}" "${op_rest#*:}"
+    op_args=("${op_rest%%:*}" "${op_rest#*:}")
   elif [[ -n "$op_rest" ]]; then
-    python3 -I -c "$VERIFY_PY" mutate "$op_name" "$T/mut/templates/qa-bot.md" "$T/mut/fixtures/template-secret-section.md" "$op_rest"
-  else
-    python3 -I -c "$VERIFY_PY" mutate "$op_name" "$T/mut/templates/qa-bot.md" "$T/mut/fixtures/template-secret-section.md"
+    op_args=("$op_rest")
   fi
-  if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" "$T/mut/fixtures" >/dev/null 2>&1; then
+  prepare_mut
+  python3 -I -c "$VERIFY_PY" mutate "$op_name" "$T/mut/templates/qa-bot.md" "$T/mut/fixtures/template-secret-section.md" "${op_args[@]}"
+  if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" "$T/mut/fixtures" >"$T/mut/tpl.out" 2>&1; then
     fail "qa-bot.md の ${mut_op} で templates 検査が赤にならない"
   fi
+  if [[ "$op_name" == "crlf-block" ]] && ! grep -qF -- 'CR 改行がある' "$T/mut/tpl.out"; then
+    cat "$T/mut/tpl.out" >&2
+    fail "qa-bot.md の crlf-block が CR 改行検査以外で落ちた"
+  fi
   prepare_mut
-  for tpl_f in "$T/mut/templates/"*.md; do
-    if [[ "$op_name" == "replace-text" ]]; then
-      python3 -I -c "$VERIFY_PY" mutate "$op_name" "$tpl_f" "$T/mut/fixtures/template-secret-section.md" "${op_rest%%:*}" "${op_rest#*:}"
-    elif [[ -n "$op_rest" ]]; then
-      python3 -I -c "$VERIFY_PY" mutate "$op_name" "$tpl_f" "$T/mut/fixtures/template-secret-section.md" "$op_rest"
-    else
-      python3 -I -c "$VERIFY_PY" mutate "$op_name" "$tpl_f" "$T/mut/fixtures/template-secret-section.md"
-    fi
-  done
-  if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" "$T/mut/fixtures" >/dev/null 2>&1; then
+  python3 -I -c "$VERIFY_PY" mutate-templates "$op_name" "$T/mut/templates" "$T/mut/fixtures/template-secret-section.md" "${op_args[@]}"
+  [[ -f "$T/mut/templates/unrelated-note.md" ]] || fail "対象外の unrelated-note.md が消えた"
+  if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" "$T/mut/fixtures" >"$T/mut/tpl-all.out" 2>&1; then
     fail "6 つの雛形すべての ${mut_op} で templates 検査が赤にならない"
+  fi
+  if [[ "$op_name" == "crlf-block" ]] && ! grep -qF -- 'CR 改行がある' "$T/mut/tpl-all.out"; then
+    cat "$T/mut/tpl-all.out" >&2
+    fail "6 つの雛形すべての crlf-block が CR 改行検査以外で落ちた"
   fi
 done
 
@@ -632,6 +649,6 @@ pathlib.Path(sys.argv[2]).write_text(s, encoding="utf-8")
 if check_no_secret_export "$T/mut/lanes" >/dev/null 2>&1; then
   fail "_common.sh の export 防止（unset と typeset -g +x）を外したのに赤にならない"
 fi
-pass "写しとの一致・HTML コメント外・手本区切り・表の列数・拒否一覧・export 防止の守りを 1 つ外すと検査が赤になる"
+pass "写しとの一致・CR 改行なし・HTML コメント外・手本区切り・表の列数・拒否一覧・export 防止の守りを 1 つ外すと検査が赤になる"
 
 print -r -- "PASS: $count 件 / EXIT:0"
