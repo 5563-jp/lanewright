@@ -1102,18 +1102,20 @@ if ! { [[ -f "$SP_WT/logs/ugcdx.pid" && -f "$SP_WT/logs/ugcdx.log" ]] \
   restore_sp_env
   fail "run-codex.sh [run]: 実ランチャの logs/ugcdx.log の prompt 表示が期待どおりでない（RC=$RC）"
 fi
-builtin print -- "[dry-run] cd ${(q)SP_WT} && ${(q)CODEX_BIN} exec - < ${(q)real_sp} > ${(q)SP_WT}/logs/ugcdx.log 2>&1" > "$T/ugcdx-pre.out"
+sample_wt='/lanes-sample/lanes test\tdir\\sub/wt\tdir'
+sample_sp='/lanes-sample/lanes test\tdir\\sub/ext\tdir/real brief\t1.md'
+builtin print -- "[dry-run] cd ${(q)sample_wt} && /lanes-sample/bin/codex exec - < ${(q)sample_sp} > ${(q)sample_wt}/logs/ugcdx.log 2>&1" > "$T/ugcdx-pre.out"
 {
   print -r -- "# run-codex: ugcdx"
-  builtin print -- "prompt: $real_sp"
+  builtin print -- "prompt: $sample_sp"
   print -r -- "----"
 } > "$T/ugcdx-pre.log"
-if ! { ! codex_dry_matches "$T/ugcdx-pre.out" "$real_sp" && codex_dry_garbled "$T/ugcdx-pre.out" "$real_sp"; }; then
+if ! { ! codex_dry_matches "$T/ugcdx-pre.out" "$sample_sp" && codex_dry_garbled "$T/ugcdx-pre.out" "$sample_sp"; }; then
   cat "$T/ugcdx-pre.out" >&2
   restore_sp_env
   fail "直す前の --dry-run 表示例（空白の引用崩れ）が想定どおり崩れた行として判定されていない"
 fi
-if ! { ! codex_log_matches "$T/ugcdx-pre.log" "$real_sp" && codex_log_garbled "$T/ugcdx-pre.log" "$real_sp"; }; then
+if ! { ! codex_log_matches "$T/ugcdx-pre.log" "$sample_sp" && codex_log_garbled "$T/ugcdx-pre.log" "$sample_sp"; }; then
   cat "$T/ugcdx-pre.log" >&2
   restore_sp_env
   fail "直す前の prompt: 行表示例（\\t・\\\\ 崩れ）が想定どおり崩れた行として判定されていない"
@@ -1134,12 +1136,21 @@ for bad_log_sample in "$T/ugcdx-empty" "$T/ugcdx-noprompt.log"; do
   fi
 done
 
-# 8g. リポジトリ名の \t 展開・.lane の worktree= タブ化・.pid の scratch= タブ化では、一時領域の記録・再取得検査が赤になる
+# 8g. リポジトリ名の \t 展開・.lane の worktree= タブ化・.pid の scratch= 単独タブ化では、完走または想定値書き込みのうえで一時領域の記録・再取得検査が赤になる
+tab_ch=$'\t'
 want_ugcdx="$LANES_SCRATCH_ROOT/$real_sp_repo/ugcdx"
-builtin print -- "worktree=$real_sp_wt"$'\n'"scratch=$want_ugcdx" > "$wt/logs/ugcdx.pid"
-if check_scratch_records "$LANES_DIR" "$wt" ugcdx "$want_ugcdx" "$real_sp_wt"; then
+if ! check_scratch_records "$LANES_DIR" "$wt" ugcdx "$want_ugcdx" "$real_sp_wt"; then
+  cat "$want_ugcdx/.lane" "$wt/logs/ugcdx.pid" >&2 2>/dev/null || true
   restore_sp_env
-  fail ".pid の worktree=・scratch= がタブに化けた状態で check_scratch_records が赤になっていない"
+  fail "壊す前の ugcdx の一時領域記録が期待値と一致していない"
+fi
+tab_ugcdx="${want_ugcdx//\\t/$tab_ch}"
+ugcdx_pid_lines=("${(@f)$(cat -- "$wt/logs/ugcdx.pid")}")
+print -rl -- "${(@)ugcdx_pid_lines/#scratch=*/scratch=$tab_ugcdx}" > "$wt/logs/ugcdx.pid"
+if check_scratch_records "$LANES_DIR" "$wt" ugcdx "$want_ugcdx" "$real_sp_wt"; then
+  cat "$wt/logs/ugcdx.pid" >&2 2>/dev/null || true
+  restore_sp_env
+  fail ".pid の scratch= だけがタブに化けた状態で check_scratch_records が赤になっていない"
 fi
 U_SCR_REPO="$T/unguarded-scratch-repo"
 cp -R "$LANES_DIR" "$U_SCR_REPO"
@@ -1148,24 +1159,50 @@ rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
 invoke_launcher "$U_SCR_REPO" run-codex.sh "$wt" "$sp_keep" ugscr1
 want_ugscr1="$LANES_SCRATCH_ROOT/$real_sp_repo/ugscr1"
 tab_repo_dir="$LANES_SCRATCH_ROOT/repo"$'\t'"base/ugscr1"
-if ! { [[ -d "$tab_repo_dir" && ! -e "$want_ugscr1" ]] \
+if ! { (( ! can_supervise || RC == 0 )) \
+       && [[ ! -e "$want_ugscr1" && ! -L "$want_ugscr1" && -f "$wt/logs/ugscr1.log" ]] \
+       && codex_log_matches "$wt/logs/ugscr1.log" "$real_sp" \
+       && check_scratch_records "$U_SCR_REPO" "$wt" ugscr1 "$tab_repo_dir" "$real_sp_wt" \
        && ! check_scratch_records "$U_SCR_REPO" "$wt" ugscr1 "$want_ugscr1" "$real_sp_wt"; }; then
-  cat "$T/out" "$T/err" >&2
+  cat "$tab_repo_dir/.lane" "$wt/logs/ugscr1.pid" "$wt/logs/ugscr1.log" "$T/out" "$T/err" >&2 2>/dev/null || true
   restore_sp_env
-  fail "lanes_scratch_repo が \\t を展開する写しで一時領域検査が想定どおり赤になっていない（RC=$RC）"
+  fail "lanes_scratch_repo が \\t を展開する写しで正常進行のうえ一時領域検査が赤になっていない（RC=$RC）"
 fi
 U_SCR_LANE="$T/unguarded-scratch-lane"
 cp -R "$LANES_DIR" "$U_SCR_LANE"
-print -r -- $'\n_orig_lsp="$(functions lanes_scratch_prepare)"; eval "${_orig_lsp/lanes_scratch_prepare/_orig_scratch_prepare}"\nlanes_scratch_prepare() { _orig_scratch_prepare "$@"; local top; top="$(lanes_scratch_toplevel "$1")"; { builtin print -- "worktree=$top"; print -r -- "label=$2"; print -r -- "lane=$3"; } > "$LANES_SCRATCH/.lane"; }' >> "$U_SCR_LANE/_common.sh"
+cat >> "$U_SCR_LANE/_common.sh" <<'EOF'
+_orig_lsp="$(functions lanes_scratch_prepare)"
+eval "${_orig_lsp/lanes_scratch_prepare/_orig_scratch_prepare}"
+lanes_scratch_prepare() {
+  _orig_scratch_prepare "$@"
+  local top tab=$'\t'
+  top="$(lanes_scratch_toplevel "$1")"
+  top="${top//\\t/$tab}"
+  { print -r -- "worktree=$top"; print -r -- "label=$2"; print -r -- "lane=$3"; } > "$LANES_SCRATCH/.lane"
+}
+EOF
 rm -rf -- "$wt/logs"; mkdir -p "$wt/logs"
 invoke_launcher "$U_SCR_LANE" run-codex.sh "$wt" "$sp_keep" ugscr2
 want_ugscr2="$LANES_SCRATCH_ROOT/$real_sp_repo/ugscr2"
-again_ugscr2="$(zsh -f -c 'LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; lanes_scratch_path "$2" ugscr2' _ "$U_SCR_LANE" "$wt")"
-if ! { [[ -f "$want_ugscr2/.lane" && "$again_ugscr2" == "$want_ugscr2-2" ]] \
+tab_sp_wt="${real_sp_wt//\\t/$tab_ch}"
+ugscr2_vals="$(zsh -f -c '
+  set -euo pipefail
+  LANES_DIR="$1"; source "$LANES_DIR/_common.sh"
+  ln_raw="$(lanes_state_read "$2")"
+  pd_raw="$(lanes_state_read "$3")"
+  print -r -- "$(lanes_state_value "$ln_raw" worktree)"
+  print -r -- "$(lanes_state_value "$ln_raw" label)"
+  print -r -- "$(lanes_state_value "$pd_raw" scratch)"
+  lanes_scratch_path "$4" ugscr2
+' _ "$U_SCR_LANE" "$want_ugscr2/.lane" "$wt/logs/ugscr2.pid" "$wt")" || ugscr2_vals=""
+if ! { (( ! can_supervise || RC == 0 )) \
+       && [[ -f "$want_ugscr2/.lane" && ! -L "$want_ugscr2/.lane" && -f "$wt/logs/ugscr2.log" ]] \
+       && codex_log_matches "$wt/logs/ugscr2.log" "$real_sp" \
+       && [[ "$ugscr2_vals" == "$tab_sp_wt"$'\n'"ugscr2"$'\n'"$want_ugscr2"$'\n'"$want_ugscr2-2" ]] \
        && ! check_scratch_records "$U_SCR_LANE" "$wt" ugscr2 "$want_ugscr2" "$real_sp_wt"; }; then
-  cat "$want_ugscr2/.lane" "$T/out" "$T/err" >&2 2>/dev/null || true
+  cat "$want_ugscr2/.lane" "$wt/logs/ugscr2.pid" "$wt/logs/ugscr2.log" "$T/out" "$T/err" >&2 2>/dev/null || true
   restore_sp_env
-  fail ".lane の worktree= がタブに化ける写しで再利用パスずれ（-2）と記録不一致を検出できていない（again=$again_ugscr2）"
+  fail ".lane の worktree= がタブに化ける写しで正常進行・タブ入り値書き込み・再利用ずれ（-2）・記録不一致を確認できていない（RC=$RC）"
 fi
 restore_sp_env
 rm -rf -- "$SP_ROOT"
