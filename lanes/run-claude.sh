@@ -27,13 +27,13 @@ done
 prompt_arg="$prompt"
 wt="${wt:A}"; prompt="${prompt:A}"
 [[ -n "$label" ]] || label="${prompt:t:r}"
+lanes_require_label "$label"
+lanes_python_require "$wt"
+logdir="$wt/logs"
+lanes_require_prompt_name "$logdir" "$label" "$dry" "$prompt_arg" "$prompt" prompt.md dry-run.prompt.md stderr.log json
 # ここから排他を取るまでの誤りは、取れれば今回の .done に残す（前回の DONE を残したまま止まらない）
 lanes_early_target "$wt" "$label" "$dry"
-lanes_require_label "$label"
 lanes_require_worktree "$wt"
-
-logdir="$wt/logs"
-lanes_require_prompt_name "$logdir" "$label" "$prompt_arg" "$prompt" stderr.log json
 log="$logdir/$label.log"; json="$logdir/$label.json"; err="$logdir/$label.stderr.log"
 final="$logdir/$label.prompt.md"; evidence="$logdir/$label.evidence.md"
 if (( dry )); then

@@ -19,6 +19,7 @@ set -euo pipefail
 # 設定値の誤りもすぐには止めず、label が決まってから今回の失敗として .done に残す（lanes.env「設定の誤りの扱い」）
 typeset +x LANES_DEFER_CONFIG_ERROR=1
 LANES_DIR="${0:A:h}"; source "$LANES_DIR/_common.sh"
+source "$LANES_DIR/review-dedup.zsh"
 
 usage="使い方: run-codex-review.sh <worktree> <prompt.md> [label] [--mode auto|full|delta] [--base <sha|branch>] [--round N] [--force] [--allow-missing-checks] [--dry-run]"
 wt="${1:-}"; prompt="${2:-}"
@@ -40,19 +41,17 @@ done
 prompt_arg="$prompt"
 wt="${wt:A}"; prompt="${prompt:A}"
 [[ -n "$label" ]] || label="${prompt:t:r}"
-# ここから排他を取るまでの誤り（--mode・--round の値など）は、取れれば今回の .done に残す
-lanes_early_target "$wt" "$label" "$dry"
 lanes_require_label "$label"
-lanes_require_worktree "$wt"
-[[ "$mode" == "auto" || "$mode" == "full" || "$mode" == "delta" ]] || lanes_die "--mode は auto|full|delta"
-
-# 起点はレビュー開始前に commit へ固定し、再利用判定にも含める。
-source "$LANES_DIR/review-dedup.zsh"
-[[ "$round" == <-> && ${#round} -le 6 ]] || lanes_die "--round は 0〜999999 の整数"
+lanes_python_require "$wt"
 logdir="$wt/logs"
 # 系列の記録（再利用の記録・後回し票・「使い回し禁止」の印）は label では名前が決まらないので、ランチャの記録の台帳へ名前で載せる
 series="$(rvd_series "$label")"
-lanes_require_prompt_name "$logdir" "$label" "$prompt_arg" "$prompt" stderr.log last.md completion.json "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+lanes_require_prompt_name "$logdir" "$label" "$dry" "$prompt_arg" "$prompt" prompt.md dry-run.prompt.md stderr.log last.md completion.json "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+# ここから排他を取るまでの誤り（--mode・--round の値など）は、取れれば今回の .done に残す
+lanes_early_target "$wt" "$label" "$dry"
+lanes_require_worktree "$wt"
+[[ "$mode" == "auto" || "$mode" == "full" || "$mode" == "delta" ]] || lanes_die "--mode は auto|full|delta"
+[[ "$round" == <-> && ${#round} -le 6 ]] || lanes_die "--round は 0〜999999 の整数"
 # 必須検証の使い回しの問い合わせ。指紋に環境変数が入るので、scratch や git の通信止めを export する前に、
 # 親が chk-run.sh を回したのと同じ環境で呼ぶ。ランチャの記録（logs/ の直下の .pid・ログ・起動ログなど）は指紋に入らない
 rvd_checks_query "$LANES_DIR" "$wt"

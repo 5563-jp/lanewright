@@ -47,12 +47,13 @@ done
 prompt_arg="$prompt"
 wt="${wt:A}"; prompt="${prompt:A}"
 [[ -n "$label" ]] || label="${prompt:t:r}"
+lanes_require_label "$label"
+lanes_python_require "$wt"
+logdir="$wt/logs"
+lanes_require_prompt_name "$logdir" "$label" "$dry" "$prompt_arg" "$prompt" prompt.md dry-run.prompt.md stderr.log json try1.json try1.stderr.log verify.log
 # ここから排他を取るまでの誤り（GEMINI_* の値など）は、取れれば今回の .done に残す
 lanes_early_target "$wt" "$label" "$dry"
-lanes_require_label "$label"
 lanes_require_worktree "$wt"
-logdir="$wt/logs"
-lanes_require_prompt_name "$logdir" "$label" "$prompt_arg" "$prompt" stderr.log json try1.json try1.stderr.log verify.log
 
 # 保存範囲は文章から推測しない。末尾 / はディレクトリ全体、それ以外は完全一致。
 # 起動前の変更、範囲外の変更、リンクで外へ向く変更は保存しない。Git のパスは NUL 区切りで扱う。

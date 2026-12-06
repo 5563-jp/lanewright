@@ -489,87 +489,119 @@ lanes_require_worktree() {
 }
 
 # 渡された指示書の実体が、このランチャが logs/ に書く・回転する記録と同じなら起動前に EXIT:2 で止める（Issue #107）。
-# <logdir> <label> <元の引数> <解決後の prompt> [追加の拡張子 または file:<logs/ 直下の名前>...]
-# 共通で確かめる記録: .lanes-records と <label>.{prompt.md,dry-run.prompt.md,log,evidence.md,pid,done,lock}
-# ファイルを open せず（FIFO でも止まらない）、リンクをたどったパスと inode の両方で照合する。
+# <logdir> <label> <dry-run なら 1> <元の引数> <解決後の prompt> [追加の拡張子 または file:<logs/ 直下の名前>...]
+# 共通で確かめる記録: .lanes-records と <label>.{log,evidence.md,pid,done,lock}（prompt.md / dry-run.prompt.md は書くランチャだけで渡す）
+# ファイルを open せず（FIFO でも止まらない）、実在時は識別番号（st_dev, st_ino）、未作成時は親を realpath でたどったパスで照合する。
+# ぶつかったときは既存の記録を 1 つも動かさず・上書きせず、前回の .pid / .done が無く指示書が .done 等でもない通常起動のときだけ新しい .done を書く。
 lanes_require_prompt_name() {
-  local logdir="$1" label="$2" raw="$3" resolved="$4"; shift 4
-  local out="" hit="" guard=""
-  out="$("$LANES_PY" -I - "$logdir" "$label" "$raw" "$resolved" "$@" <<'PY'
+  local logdir="$1" label="$2" dry="${3:-0}" raw="$4" resolved="$5"; shift 5
+  local out="" hit="" can_done="" msg="" done_body=""
+  if ! out="$("$LANES_PY" -I - "$logdir" "$label" "$raw" "$resolved" "$@" <<'PY'
 import os, stat, sys
 logdir, label, raw, resolved = sys.argv[1:5]
-COMMON = ("prompt.md", "dry-run.prompt.md", "log", "evidence.md", "pid", "done", "lock")
-EARLY = {".lanes-records", f"{label}.lock", f"{label}.pid", f"{label}.done"}
+COMMON = ("log", "evidence.md", "pid", "done", "lock")
+NO_DONE = {".lanes-records", f"{label}.lock", f"{label}.pid", f"{label}.done"}
 names = [f"{label}.{s}" for s in COMMON] + [".lanes-records"]
 for arg in sys.argv[5:]:
     names.append(arg[5:] if arg.startswith("file:") else f"{label}.{arg}")
 names = list(dict.fromkeys(names))
-def top_key(p):
-    ap = os.path.abspath(p)
-    try:
-        st = os.lstat(ap)
-        lk = (st.st_dev, st.st_ino)
-    except OSError:
-        lk = None
-    return ap, lk
-def chain(p):
-    ap, rp = os.path.abspath(p), os.path.realpath(p)
-    paths, inodes = {ap, rp}, set()
-    for cur in (ap, rp):
-        seen = set()
-        for _ in range(40):
-            parent, base = os.path.split(cur)
-            if base:
-                cur = os.path.join(os.path.realpath(parent), base)
-            paths.add(cur)
-            try:
-                st = os.lstat(cur)
-            except OSError:
-                break
-            key = (st.st_dev, st.st_ino)
-            inodes.add(key)
-            if key in seen or not stat.S_ISLNK(st.st_mode):
-                break
-            seen.add(key)
-            try:
-                target = os.readlink(cur)
-            except OSError:
-                break
-            cur = os.path.abspath(os.path.join(os.path.dirname(cur), target))
-        paths.add(os.path.realpath(cur))
+def leaf_path(p):
+    s = p.rstrip(os.sep)
+    if not s or p.endswith(os.sep):
+        return os.path.realpath(p)
+    parent, base = os.path.split(s)
+    if base in ("", ".", ".."):
+        return os.path.realpath(p)
+    return os.path.join(os.path.realpath(parent or "."), base)
+def inspect_path(p):
     try:
         st = os.stat(p)
-        inodes.add((st.st_dev, st.st_ino))
+        real = (st.st_dev, st.st_ino)
     except OSError:
-        pass
-    return paths, inodes
-p_tops = {top_key(raw), top_key(resolved)}
-p_ap_set = {ap for ap, _ in p_tops}
-p_lk_set = {lk for _, lk in p_tops if lk is not None}
-r_paths, r_inodes = chain(raw)
-s_paths, s_inodes = chain(resolved)
-p_paths = r_paths | s_paths
-p_inodes = r_inodes | s_inodes
+        real = None
+    paths, links, seen, cur = set(), set(), set(), p
+    for _ in range(40):
+        leaf = leaf_path(cur)
+        paths.add(leaf)
+        try:
+            lst = os.lstat(leaf)
+        except OSError:
+            break
+        key = (lst.st_dev, lst.st_ino)
+        links.add(key)
+        if key in seen or not stat.S_ISLNK(lst.st_mode):
+            break
+        seen.add(key)
+        try:
+            target = os.readlink(leaf)
+        except OSError:
+            break
+        cur = target if os.path.isabs(target) else os.path.join(os.path.dirname(leaf), target)
+    paths.add(os.path.realpath(cur))
+    return real, links, paths
+def top_info(p):
+    leaf = leaf_path(p)
+    try:
+        lst = os.lstat(leaf)
+        return leaf, (lst.st_dev, lst.st_ino)
+    except OSError:
+        return leaf, None
+def collides(a, b):
+    if a[0] is not None and b[0] is not None:
+        return a[0] == b[0] or bool(a[1] & b[1])
+    return bool((a[1] & b[1]) or (a[2] & b[2]))
+p_infos = [inspect_path(raw)] + ([] if resolved == raw else [inspect_path(resolved)])
+p_tops = [top_info(raw)] + ([] if resolved == raw else [top_info(resolved)])
 direct = None
 hits = []
 for name in names:
     cand = os.path.join(logdir, name)
-    c_ap, c_lk = top_key(cand)
-    if direct is None and (c_ap in p_ap_set or (c_lk is not None and c_lk in p_lk_set)):
-        direct = name
-    c_paths, c_inodes = chain(cand)
-    if (p_paths & c_paths) or (p_inodes & c_inodes):
+    c_info = inspect_path(cand)
+    if any(collides(pi, c_info) for pi in p_infos):
         hits.append(name)
+        if direct is None:
+            c_leaf, c_lk = top_info(cand)
+            for p_leaf, p_lk in p_tops:
+                if (c_lk is not None and p_lk is not None and c_lk == p_lk) or (c_lk is None and p_lk is None and c_leaf == p_leaf):
+                    direct = name
+                    break
 if hits:
     chosen = direct if direct in hits else hits[0]
-    guard = "1" if any(n in EARLY for n in hits) else "0"
-    sys.stdout.buffer.write(os.fsencode(f"{guard}:{chosen}"))
+    can = "0" if any(n in NO_DONE for n in hits) else "1"
+    sys.stdout.buffer.write(os.fsencode(f"{can}:{chosen}"))
 PY
-)" || lanes_die "指示書の名前の確認に失敗: $raw"
+)"; then
+    ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $raw" ) || true
+    exit 2
+  fi
   [[ -z "$out" ]] && return 0
-  guard="${out%%:*}"; hit="${out#*:}"
-  [[ "$guard" == 1 ]] && unset LANES_EARLY_LABEL LANES_EARLY_LOGDIR
-  lanes_die "指示書の名前がランチャの記録（logs/$hit）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）"
+  can_done="${out%%:*}"; hit="${out#*:}"
+  msg="指示書の名前がランチャの記録（logs/$hit）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）"
+  ( print -ru2 -- "ERROR: $msg" ) || true
+  if [[ "$dry" != 1 && "$can_done" == 1 && -d "$logdir" && ! -L "$logdir" \
+     && ! -e "$logdir/$label.pid" && ! -L "$logdir/$label.pid" \
+     && ! -e "$logdir/$label.done" && ! -L "$logdir/$label.done" ]] \
+     && lanes_logdir_entries_ok "$logdir" 2>/dev/null; then
+    done_body="EXIT:2"$'\n'"VERDICT: NONE"$'\n'"finished=$(lanes_now)"$'\n'"elapsed_min=0"$'\n'"note=起動前の誤り: ${${msg//$'\n'/ }//$'\r'/ }"$'\n'
+    if "$LANES_PY" -I -c 'import os, sys
+d = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=d)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(os.fsencode(sys.argv[3]))
+    except BaseException:
+        try:
+            os.unlink(sys.argv[2], dir_fd=d)
+        except OSError:
+            pass
+        raise
+finally:
+    os.close(d)' "$logdir" "$label.done" "$done_body" 2>/dev/null; then
+      ( print -u2 -- "NOTE: 今回の失敗を $logdir/$label.done に残した（lanes-status.sh は FAILED を返す）" ) || true
+    fi
+  fi
+  exit 2
 }
 
 lanes_require_prompt() {
