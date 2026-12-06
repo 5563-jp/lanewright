@@ -619,10 +619,7 @@ print -r -- "LANES_STRIP_ENV_FILE=\"$T/strip.fifo\"" > "$T/cs-fifo.conf"
 for q_env in \
   "LANES_STRIP_ENV_FILE=$clean_list" \
   "LANES_STRIP_ENV_FILE=relative-strip.list" \
-  "LANES_STRIP_ENV_FILE=$T/no-such-strip.list" \
-  "LANES_CONF=$T/cs-rel.conf" \
-  "LANES_CONF=$T/cs-missing.conf" \
-  "LANES_CONF=$T/cs-fifo.conf"; do
+  "LANES_STRIP_ENV_FILE=$T/no-such-strip.list"; do
   q_out="$(run_clean 15 \
     "$q_env" \
     CHK_CACHE="$cs_cache" \
@@ -630,6 +627,26 @@ for q_env in \
     DUMMY_STRIP_A="present-in-chk" \
     -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" --query 2>&1)" || fail "chk-run.sh --query が $q_env で失敗: $q_out"
   [[ "$q_out" == reuse=yes* ]] || fail "chk-run.sh --query が $q_env で reuse=yes にならない: $q_out"
+done
+
+# LANES_CONF は確認の指紋に入るので、同じ LANES_CONF で先に記録を取ってから --query で reuse=yes を確かめる
+for cs_conf in "$T/cs-rel.conf" "$T/cs-missing.conf" "$T/cs-fifo.conf"; do
+  cs_conf_out="$(run_clean 30 \
+    LANES_CONF="$cs_conf" \
+    CHK_CACHE="$cs_cache" \
+    LANES_CHECK_CMD="/usr/bin/true" \
+    DUMMY_STRIP_A="present-in-chk" \
+    -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-out" 2>&1)" \
+    || fail "chk-run.sh 記録が LANES_CONF=$cs_conf で失敗: $cs_conf_out"
+  [[ "$cs_conf_out" == *'recorded=tree '* ]] || fail "chk-run.sh が LANES_CONF=$cs_conf で記録しない: $cs_conf_out"
+  q_out="$(run_clean 15 \
+    LANES_CONF="$cs_conf" \
+    CHK_CACHE="$cs_cache" \
+    LANES_CHECK_CMD="/usr/bin/true" \
+    DUMMY_STRIP_A="present-in-chk" \
+    -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" --query 2>&1)" \
+    || fail "chk-run.sh --query が LANES_CONF=$cs_conf で失敗: $q_out"
+  [[ "$q_out" == reuse=yes* ]] || fail "chk-run.sh --query が LANES_CONF=$cs_conf で reuse=yes にならない: $q_out"
 done
 
 # 本実行でも相対パス設定で止まらず、確認コマンドに DUMMY_STRIP_A は残り LANES_STRIP_ENV_FILE は渡らない
