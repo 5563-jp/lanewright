@@ -107,8 +107,9 @@ if (( can_source_common )); then
   source "$LANES_DIR/_common.sh"
   # 点検の途中で止まっても .done 等を書かない（_common.sh の終了処理はランチャ用）
   unfunction TRAPEXIT TRAPZERR 2>/dev/null || true
-  # 作業ツリーを渡されたら、ログイン状態の解析に使う python3 をその外のものに決める（一覧が読めなかったときは子を起動しない）
-  if [[ -z "${LANES_STRIP_ENV_ERROR:-}" && -n "$worktree" ]]; then
+  [[ -z "${LANES_CONF_ERROR:-}" && -z "${LANES_STRIP_ENV_ERROR:-}" ]] || strip_ok=0
+  # 作業ツリーを渡されたら、ログイン状態の解析に使う python3 をその外のものに決める（設定ファイルや一覧を読み切れなかったときは子を起動しない）
+  if (( strip_ok )) && [[ -n "$worktree" ]]; then
     if ! lanes_python_pin "$worktree"; then
       py_ng_msg="python3: 作業ツリーの外の python3 を決められない（${LANES_PY_GIVEN:+渡された python3 が作業ツリーの中にある・実行できない。}PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: $worktree"
       have_python=0
@@ -118,14 +119,16 @@ else
   unset LANES_PY_FIXED
   typeset +x LANES_DEFER_CONFIG_ERROR=1
   source "$LANES_DIR/_strip-env.zsh"
+  [[ -z "${LANES_CONF_ERROR:-}" && -z "${LANES_STRIP_ENV_ERROR:-}" ]] || strip_ok=0
 fi
 
 strip_ok_line=""
+conf_extra_ng=""
 strip_extra_ng=""
+[[ -z "${LANES_CONF_ERROR:-}" || "${LANES_CONFIG_ERROR:-}" == "$LANES_CONF_ERROR" ]] || conf_extra_ng="$LANES_CONF_ERROR"
 if [[ -n "${LANES_STRIP_ENV_ERROR:-}" ]]; then
-  strip_ok=0
   [[ "${LANES_CONFIG_ERROR:-}" == "$LANES_STRIP_ENV_ERROR" ]] || strip_extra_ng="$LANES_STRIP_ENV_ERROR"
-elif [[ -n "${LANES_STRIP_ENV_FILE:-}" ]]; then
+elif (( strip_ok )) && [[ -n "${LANES_STRIP_ENV_FILE:-}" ]]; then
   strip_path="${LANES_STRIP_ENV_FILE//$'\n'/ }"
   if (( ${#LANES_STRIP_ENV_IGNORED} > 0 )); then
     strip_ok_line="外す名前の一覧: ${strip_path}（${#LANES_STRIP_ENV_EXTRA} 件。無視した行 ${#LANES_STRIP_ENV_IGNORED} 件: 行番号 ${(j:, :)LANES_STRIP_ENV_IGNORED}）"
@@ -134,8 +137,11 @@ elif [[ -n "${LANES_STRIP_ENV_FILE:-}" ]]; then
   fi
 fi
 [[ -z "${LANES_CONFIG_ERROR:-}" ]] || ng "設定の誤り: $LANES_CONFIG_ERROR（誤った値は既定に戻して残りを点検した。直してから再実行する）"
+[[ -z "$conf_extra_ng" ]] || ng "設定の誤り: $conf_extra_ng（誤った値は既定に戻して残りを点検した。直してから再実行する）"
 [[ -z "$strip_extra_ng" ]] || ng "設定の誤り: $strip_extra_ng（誤った値は既定に戻して残りを点検した。直してから再実行する）"
-if [[ -f "$LANES_CONF" ]]; then ok "設定ファイル: $LANES_CONF"; else note "設定ファイルが無い（既定値で動く）: $LANES_CONF"; fi
+if [[ -n "${LANES_CONF_ERROR:-}" ]]; then :
+elif [[ -f "$LANES_CONF" ]]; then ok "設定ファイル: $LANES_CONF"
+else note "設定ファイルが無い（既定値で動く）: $LANES_CONF"; fi
 [[ -z "$strip_ok_line" ]] || ok "$strip_ok_line"
 # 生成物の追加（LANES_GENERATED_EXTRA_DIRS）の書き方。確かめは _common.sh の 1 か所。設定が無ければ何も出さない。
 # _common.sh を読めない（python3 が無いなど）ときも出さない（その原因の NG が並ぶ）
@@ -181,7 +187,11 @@ if (( roles_ok )); then
     fi
     typeset -g "$var"="$bin"
     if (( ! strip_ok )); then
-      note "$tool: $bin あり（外す名前の一覧を読めないのでログイン確認は省略）"
+      if [[ -n "${LANES_CONF_ERROR:-}" && -z "${LANES_STRIP_ENV_ERROR:-}" ]]; then
+        note "$tool: $bin あり（設定ファイルを読めないのでログイン確認は省略）"
+      else
+        note "$tool: $bin あり（外す名前の一覧を読めないのでログイン確認は省略）"
+      fi
       return 0
     fi
     if (( ! have_python )); then

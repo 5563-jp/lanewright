@@ -1135,4 +1135,344 @@ run_clean 15 LANES_DIR="$T/no-such-lanes-dir" -- zsh -fc 'set -e; source "$1/_st
 (( bad_strip_rc != 0 )) || fail "存在しない LANES_DIR で _strip-env.zsh が止まらない"
 pass "LANES_DIR 未設定・空では _common.sh / _strip-env.zsh 自身の置き場所から設定と一覧を読み、不正な LANES_DIR 指定時は非 0 で止まる"
 
+# ---- 14. r3b 指摘 5 件の回帰確認（設定読込失敗時の doctor・REPLY 除外・復元直後シェル固定・空配列等の型検査・readonly 変数）----
+# 14-1. 設定ファイル自体を読み切れなかったとき（環境変数に有効な一覧がある場合を含む）、doctor は CLI・python3(pin)・git を起動しない
+cf_cli_log="$T/cf-doc-cli.jsonl"
+cf_py_bin="$T/cf-py-bin"; mkdir -p "$cf_py_bin"
+ln -s "$real_py_exe" "$cf_py_bin/real-python3"
+cat > "$cf_py_bin/python3" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(dirname);
+my $dir = dirname($0);
+if (open(my $fh, '>>', "$dir/py-called")) { print $fh join(" ", @ARGV), "\n"; close($fh); }
+exec "$dir/real-python3", @ARGV;
+die "exec failed: $!";
+EOF
+chmod +x "$cf_py_bin/python3"
+ln -s "$base_bin/zsh" "$cf_py_bin/zsh"
+ln -s "$GIT_BIN" "$cf_py_bin/real-git"
+cat > "$cf_py_bin/git" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(dirname);
+my $dir = dirname($0);
+if (open(my $fh, '>>', "$dir/git-called")) { print $fh join(" ", @ARGV), "\n"; close($fh); }
+exec "$dir/real-git", @ARGV;
+die "exec failed: $!";
+EOF
+chmod +x "$cf_py_bin/git"
+
+cf_early="$T/cf-early.conf"
+print -r -- $'return 1\nLANES_STRIP_ENV_FILE="/never/reached"' > "$cf_early"
+cf_noperm="$T/cf-noperm.conf"
+print -r -- 'LANES_STRIP_ENV_FILE="/never/read"' > "$cf_noperm"
+chmod 000 "$cf_noperm"
+typeset -a cf_bad_confs=("$cf_early")
+[[ ! -r "$cf_noperm" ]] && cf_bad_confs+=("$cf_noperm")
+
+for bad_cf in "${cf_bad_confs[@]}"; do
+  rm -f "$cf_cli_log" "$cf_py_bin/py-called" "$cf_py_bin/git-called"
+  cfrc=0
+  cf_out="$(run_clean 15 \
+    PATH="$no_agy_stub:$cf_py_bin:/usr/bin:/bin" \
+    LANES_CONF="$bad_cf" \
+    LANES_STRIP_ENV_FILE="$clean_list" \
+    LANES_TOOLS="claude codex gemini" \
+    GEMINI_BIN="$T/no-such-agy" \
+    DUMMY_UNSTRIPPED_IN_CONF="secret-when-conf-unreadable" \
+    STUB_LOG="$cf_cli_log" \
+    -- zsh -f "$LANES_DIR/lanes-doctor.sh" "$wt" 2>&1)" || cfrc=$?
+  (( cfrc == 2 )) || fail "設定読込失敗 ($bad_cf) で doctor が exit 2 にならない（rc=$cfrc）: $cf_out"
+  [[ ! -e "$cf_cli_log" ]] || fail "設定読込失敗 ($bad_cf) なのに doctor がログイン確認 CLI を呼んだ: $(< "$cf_cli_log")"
+  [[ ! -e "$cf_py_bin/py-called" ]] || fail "設定読込失敗 ($bad_cf) なのに doctor が lanes_python_pin で python3 を呼んだ"
+  [[ ! -e "$cf_py_bin/git-called" ]] || fail "設定読込失敗 ($bad_cf) なのに doctor が後段の git を呼んだ"
+  [[ "$cf_out" == *"NG   設定の誤り: 設定ファイルを読めない: $bad_cf"* ]] || fail "設定読込失敗 ($bad_cf) の NG が出ない: $cf_out"
+  [[ "$cf_out" != *"ok   設定ファイル:"* && "$cf_out" != *"ok   外す名前の一覧:"* ]] \
+    || fail "設定読込失敗 ($bad_cf) なのに設定ファイルや一覧の ok 行が出た: $cf_out"
+  [[ "$cf_out" == *"NG   gemini: agy が見つからない"* ]] || fail "設定読込失敗 ($bad_cf) で静的な点検が続いていない: $cf_out"
+  [[ "$cf_out" != *"secret-when-conf-unreadable"* ]] || fail "設定読込失敗 ($bad_cf) で環境変数の値が出た"
+done
+chmod 600 "$cf_noperm" 2>/dev/null || true
+pass "設定ファイルを読み切れなかった doctor は CLI・python3・git を起動せず静的な点検だけを続けて exit 2 になる"
+
+# 14-2. REPLY などの名前を一覧に書いて親が export したとき、内部 local に隠されず本当に消え、控えと復元にも乗る
+reply_list="$T/reply-names.list"
+printf '%s\n' REPLY RAW LINE DEFER LINES > "$reply_list"
+reply_chk="$(run_clean 15 \
+  LANES_STRIP_ENV_FILE="$reply_list" \
+  REPLY="secret-reply-value" \
+  RAW="secret-raw-value" \
+  LINE="secret-line-value" \
+  DEFER="secret-defer-value" \
+  -- zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$LANES_DIR/_common.sh"
+    for v in REPLY RAW LINE DEFER; do
+      [[ -z "${parameters[$v]-}" ]] || { print -r -- "STILL_IN_SHELL:$v=${parameters[$v]}"; exit 1; }
+    done
+    child_env="$(python3 -I -c "import json, os; print(json.dumps({k: (k in os.environ) for k in (\"REPLY\",\"RAW\",\"LINE\",\"DEFER\")}))")"
+    restored="$(lanes_with_caller_auth_env python3 -I -c "import json, os; print(json.dumps({k: os.environ.get(k) for k in (\"REPLY\",\"RAW\",\"LINE\",\"DEFER\")}))")"
+    [[ -z "${parameters[REPLY]-}" ]] || { print -r -- "LEAKED_AFTER_RESTORE"; exit 1; }
+    print -r -- "$child_env|$restored"
+  ' _ "$LANES_DIR")"
+"$PY_BIN" -I -c '
+import json, sys
+c_str, r_str = sys.argv[1].split("|", 1)
+assert json.loads(c_str) == {"REPLY": False, "RAW": False, "LINE": False, "DEFER": False}, c_str
+assert json.loads(r_str) == {"REPLY": "secret-reply-value", "RAW": "secret-raw-value", "LINE": "secret-line-value", "DEFER": "secret-defer-value"}, r_str
+' "$reply_chk" || fail "一覧の REPLY 等が消えていないか控えに入っていない: $reply_chk"
+
+doc_reply="$(run_clean 15 LANES_TOOLS="claude codex" LANES_STRIP_ENV_FILE="$reply_list" REPLY="secret-reply-value" -- zsh -f "$LANES_DIR/lanes-doctor.sh" 2>&1)"
+[[ "$doc_reply" == *"ok   外す名前の一覧: $reply_list（5 件）"* && "$doc_reply" != *"secret-reply-value"* ]] \
+  || fail "REPLY を含む一覧に対する doctor の出力が期待と違う: $doc_reply"
+pass "一覧の REPLY 等は内部変数と衝突せず子のシェル・環境から消え、LANES_SAVED_AUTH_ENV と復元にも正しく乗る"
+
+# 14-3. レビューで値を戻した直後に起動する zsh・bash を、相対パスや作業ツリー内（リンク先を含む）から選ばない
+rel_sh_root="$T/rel-sh-cwd"; mkdir -p "$rel_sh_root/rel-bin" "$wt/.venv/bin"
+sym_sh_bin="$T/sym-to-wt-bin"; mkdir -p "$sym_sh_bin"
+for d in "$rel_sh_root/rel-bin" "$wt/.venv/bin"; do
+  for sh_name in zsh bash; do
+    cat > "$d/$sh_name" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(basename dirname);
+my $me = basename($0);
+if (open(my $fh, '>>', dirname($0) . "/fake-$me-called")) {
+  print $fh ($ENV{DUMMY_S3_SECRET} // "UNSET"), "\n";
+  close($fh);
+}
+exit 99;
+EOF
+    chmod +x "$d/$sh_name"
+  done
+done
+ln -s "$wt/.venv/bin/zsh" "$sym_sh_bin/zsh"
+ln -s "$wt/.venv/bin/bash" "$sym_sh_bin/bash"
+s3_list="$T/s3.list"
+print -r -- 'DUMMY_S3_SECRET' > "$s3_list"
+
+# run-review.sh（--dry-run でも 195 行目の復元 + exec zsh を通る）で偽 zsh 群を起動せず外の絶対パス zsh で振り分け先へ届くこと
+s3_dry_out="$(run_clean 20 \
+  LANES_STRIP_ENV_FILE="$s3_list" \
+  LANES_REVIEW_REUSE_CHECKS=0 \
+  DUMMY_S3_SECRET="s3-never-to-fake-zsh" \
+  -- zsh -fc '
+    set -euo pipefail
+    cd "$1"
+    export PATH=":rel-bin:$2/.venv/bin:$3:$PATH"
+    exec /bin/zsh -f "$4/run-review.sh" "$2" "$5" rev-s3-dry --base origin/develop --round 1 --dry-run
+  ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$LANES_DIR" "$T/prompt.md" 2>&1)" \
+  || fail "偽 zsh が PATH 先頭にあるとき run-review.sh --dry-run が失敗した: $s3_dry_out"
+for trap_f in "$rel_sh_root/rel-bin/fake-zsh-called" "$wt/.venv/bin/fake-zsh-called"; do
+  [[ ! -e "$trap_f" ]] || fail "run-review.sh が相対パスまたは作業ツリー内の偽 zsh を起動して秘密を渡した: $trap_f"
+done
+
+# 作業ツリー外に zsh が無い PATH（python3 等はある）では、偽 zsh を起動せず EXIT:2 を .done に残して止まること
+nozsh_ext_bin="$T/nozsh-ext-bin"; mkdir -p "$nozsh_ext_bin"
+ln -s "$PY_BIN" "$nozsh_ext_bin/python3"
+ln -s /bin/date "$nozsh_ext_bin/date"
+s3_nozsh_rc=0
+run_clean 15 \
+  LANES_STRIP_ENV_FILE="$s3_list" \
+  DUMMY_S3_SECRET="s3-no-outside-zsh" \
+  -- /bin/zsh -fc '
+    cd "$1"
+    export PATH=":rel-bin:$2/.venv/bin:$3:$6"
+    exec /bin/zsh -f "$4/run-review.sh" "$2" "$5" rev-s3-nozsh --base origin/develop --round 1
+  ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$LANES_DIR" "$T/prompt.md" "$nozsh_ext_bin" >/dev/null 2>&1 || s3_nozsh_rc=$?
+(( s3_nozsh_rc == 2 )) || fail "作業ツリー外に zsh が無いとき run-review.sh が exit 2 にならない（rc=$s3_nozsh_rc）"
+[[ ! -e "$rel_sh_root/rel-bin/fake-zsh-called" && ! -e "$wt/.venv/bin/fake-zsh-called" ]] \
+  || fail "作業ツリー外に zsh が無いとき偽 zsh が起動された"
+grep -qx 'EXIT:2' "$wt/logs/rev-s3-nozsh.done" || fail "作業ツリー外に zsh が無いとき .done に EXIT:2 が残らない"
+
+# review-dedup.zsh（rvd_checks_query）で偽 bash 群を起動せず外の絶対パス bash で chk-run.sh に到達し、PATH 自体は変えず秘密値を復元して渡すこと
+s3_kit="$T/s3-kit"; mkdir -p "$s3_kit"
+cp "$LANES_DIR"/{_common.sh,_strip-env.zsh,lanes.env,review-dedup.zsh} "$s3_kit/"
+wt_head_short="$("$GIT_BIN" -C "$wt" rev-parse --short=12 HEAD)"
+cat > "$s3_kit/chk-run.sh" <<'EOF'
+#!/bin/bash
+printf '%s\n%s\n%s\n' "${BASH:-}" "${DUMMY_S3_SECRET:-UNSET}" "${PATH:-}" > "$TEST_S3_CHK_SEEN"
+printf 'reuse=yes\nhead=%s\nrecorded=2026-12-07 00:00 JST\ncheck=LANES_CHECK_CMD\nfp=abcd1234\n' "$TEST_S3_HEAD"
+EOF
+chmod +x "$s3_kit/chk-run.sh"
+s3_seen="$T/s3-chk-seen.txt"
+
+for mode_s3 in "with-common" "dedup-only"; do
+  rm -f "$s3_seen" "$rel_sh_root/rel-bin/fake-bash-called" "$wt/.venv/bin/fake-bash-called"
+  q_res="$(run_clean 15 \
+    TEST_S3_CHK_SEEN="$s3_seen" \
+    TEST_S3_HEAD="$wt_head_short" \
+    LANES_STRIP_ENV_FILE="$s3_list" \
+    DUMMY_S3_SECRET="s3-restored-for-chk" \
+    -- zsh -fc '
+      set -euo pipefail
+      cd "$1"
+      orig_path=":rel-bin:$2/.venv/bin:$3:$PATH"
+      export PATH="$orig_path"
+      if [[ "$5" == "with-common" ]]; then
+        LANES_DIR="$4"; source "$4/_common.sh"
+        lanes_python_pin "$2"
+      fi
+      source "$4/review-dedup.zsh"
+      rvd_checks_query "$4" "$2"
+      [[ "$PATH" == "$orig_path" ]] || { print "PATH_MUTATED"; exit 1; }
+      print -r -- "$RVD_CHECKS_REUSE"
+    ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$s3_kit" "$mode_s3")"
+  [[ "$q_res" == "yes" ]] || fail "[$mode_s3] rvd_checks_query が reuse=yes にならない: $q_res"
+  [[ ! -e "$rel_sh_root/rel-bin/fake-bash-called" && ! -e "$wt/.venv/bin/fake-bash-called" ]] \
+    || fail "[$mode_s3] rvd_checks_query が相対パスまたは作業ツリー内の偽 bash を起動した"
+  "$PY_BIN" -I - "$s3_seen" "$wt" "$mode_s3" <<'PY' || fail "[$mode_s3] chk-run.sh が受け取った bash パスまたは環境が期待と違う: $(< "$s3_seen")"
+import os, sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+wt_real = os.path.realpath(sys.argv[2])
+mode = sys.argv[3]
+bash_used, secret_val, path_val = lines[0], lines[1], lines[2]
+assert bash_used.startswith("/"), bash_used
+assert not os.path.realpath(bash_used).startswith(wt_real + os.sep), bash_used
+assert secret_val == "s3-restored-for-chk", secret_val
+assert path_val.startswith(":rel-bin:"), path_val
+PY
+done
+
+# 作業ツリー外に bash が無い PATH では偽 bash を起動せず RVD_CHECKS_REUSE=no になること
+nobash_res="$(run_clean 15 \
+  LANES_STRIP_ENV_FILE="$s3_list" \
+  DUMMY_S3_SECRET="s3-no-outside-bash" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$4"; source "$4/_common.sh"
+    lanes_python_pin "$2"
+    source "$4/review-dedup.zsh"
+    cd "$1"
+    export PATH=":rel-bin:$2/.venv/bin:$3"
+    rvd_checks_query "$4" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$s3_kit")"
+[[ "$nobash_res" == "no:"* && ! -e "$rel_sh_root/rel-bin/fake-bash-called" && ! -e "$wt/.venv/bin/fake-bash-called" ]] \
+  || fail "作業ツリー外に bash が無いときの rvd_checks_query の挙動が不正: $nobash_res"
+rm -rf "$wt/.venv"
+pass "run-review.sh と review-dedup.zsh は PATH を変えずに作業ツリー外の絶対パス zsh・bash だけを起動する"
+
+# 14-4. LANES_STRIP_ENV_FILE の型検査（空配列・非空配列・未代入配列・連想配列・整数型はすべて設定の誤り、未定義・空文字列は正常）
+cat > "$T/type-empty-arr.conf" <<'EOF'
+LANES_STRIP_ENV_FILE=()
+EOF
+cat > "$T/type-nonempty-arr.conf" <<'EOF'
+LANES_STRIP_ENV_FILE=("/abs/one" "/abs/two")
+EOF
+cat > "$T/type-decl-arr.conf" <<'EOF'
+typeset -a LANES_STRIP_ENV_FILE
+EOF
+cat > "$T/type-assoc.conf" <<'EOF'
+typeset -A LANES_STRIP_ENV_FILE=()
+EOF
+cat > "$T/type-int.conf" <<'EOF'
+typeset -i LANES_STRIP_ENV_FILE=0
+EOF
+
+for t_conf in "$T/type-empty-arr.conf" "$T/type-nonempty-arr.conf" "$T/type-decl-arr.conf" "$T/type-assoc.conf" "$T/type-int.conf"; do
+  trc=0
+  t_err="$(run_clean 15 LANES_CONF="$t_conf" OPENAI_API_KEY="fixed-on-bad-type" -- zsh -fc '
+    set -euo pipefail; LANES_DIR="$1"; source "$1/_common.sh"
+  ' _ "$LANES_DIR" 2>&1)" || trc=$?
+  (( trc == 2 )) && [[ "$t_err" == *"LANES_STRIP_ENV_FILE"*"配列は不可"* ]] \
+    || fail "非スカラー設定 ($t_conf) で _common.sh が exit 2（配列は不可）にならない（rc=$trc）: $t_err"
+
+  tdrc=0
+  td_out="$(run_clean 15 LANES_CONF="$t_conf" LANES_TOOLS="claude" STUB_LOG="$T/type-doc-cli.jsonl" -- zsh -f "$LANES_DIR/lanes-doctor.sh" 2>&1)" || tdrc=$?
+  (( tdrc == 2 )) && [[ ! -e "$T/type-doc-cli.jsonl" ]] \
+    || fail "非スカラー設定 ($t_conf) で doctor が CLI 未起動の exit 2 にならない（rc=$tdrc）: $td_out"
+
+  tlbl="bad-type-${${t_conf:t}%.conf}"
+  print -r -- $'EXIT:0\nVERDICT: CLEAN' > "$wt/logs/$tlbl.done"
+  tlrc=0
+  run_clean 15 LANES_CONF="$t_conf" STUB_LOG="$T/type-cli.jsonl" -- zsh -f "$LANES_DIR/run-impl.sh" "$wt" "$T/prompt.md" "$tlbl" >/dev/null 2>&1 || tlrc=$?
+  (( tlrc == 2 )) && [[ ! -e "$T/type-cli.jsonl" ]] && grep -qx 'EXIT:2' "$wt/logs/$tlbl.done" \
+    || fail "非スカラー設定 ($t_conf) で run-impl.sh が EXIT:2 を .done に記録して止まらない（rc=$tlrc）"
+done
+pass "LANES_STRIP_ENV_FILE の空配列・非空配列・未代入配列・連想配列・整数型はすべて設定の誤り（EXIT:2）として止まる"
+
+# 14-5. 読み取り専用（readonly）の変数: 正しい一覧パスはそのまま使え、誤ったパスや外せない一覧変数は 126 で落ちず EXIT:2 を記録する
+ro_ok_conf="$T/ro-valid-path.conf"
+print -r -- "readonly LANES_STRIP_ENV_FILE=${(qq)clean_list}" > "$ro_ok_conf"
+ro_ok_out="$(run_clean 15 \
+  LANES_CONF="$ro_ok_conf" \
+  DUMMY_CLEAN_1="ro-valid-secret" \
+  -- zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"
+    [[ -z "${parameters[DUMMY_CLEAN_1]-}" && "$LANES_STRIP_ENV_FILE" == "$2" ]] && print OK
+  ' _ "$LANES_DIR" "$clean_list")" || fail "readonly の正しい LANES_STRIP_ENV_FILE で _common.sh が失敗した: $ro_ok_out"
+[[ "$ro_ok_out" == "OK" ]] || fail "readonly の正しい LANES_STRIP_ENV_FILE の結果が期待と違う: $ro_ok_out"
+ro_ok_doc="$(run_clean 15 LANES_CONF="$ro_ok_conf" LANES_TOOLS="claude codex" -- zsh -f "$LANES_DIR/lanes-doctor.sh" 2>&1)" \
+  || fail "readonly の正しい LANES_STRIP_ENV_FILE で doctor が失敗した: $ro_ok_doc"
+[[ "$ro_ok_doc" == *"ok   外す名前の一覧: $clean_list（2 件）"* ]] || fail "readonly の正しい LANES_STRIP_ENV_FILE で doctor の一覧 ok 行が出ない: $ro_ok_doc"
+
+# 誤ったパス・空配列が readonly のときも 126 で落ちず EXIT:2 を .done に残すこと
+print -r -- 'readonly LANES_STRIP_ENV_FILE="rel-ro.list"' > "$T/ro-bad-rel.conf"
+print -r -- "readonly LANES_STRIP_ENV_FILE=${(qq):-$T/no-such-ro.list}" > "$T/ro-bad-missing.conf"
+print -r -- 'readonly -a LANES_STRIP_ENV_FILE=()' > "$T/ro-bad-arr.conf"
+for ro_bad_c in "$T/ro-bad-rel.conf" "$T/ro-bad-missing.conf" "$T/ro-bad-arr.conf"; do
+  rlbl="ro-bad-${${ro_bad_c:t}%.conf}"
+  print -r -- $'EXIT:0\nVERDICT: CLEAN' > "$wt/logs/$rlbl.done"
+  rb_rc=0
+  run_clean 15 LANES_CONF="$ro_bad_c" STUB_LOG="$T/ro-bad-cli.jsonl" -- zsh -f "$LANES_DIR/run-impl.sh" "$wt" "$T/prompt.md" "$rlbl" >/dev/null 2>&1 || rb_rc=$?
+  (( rb_rc == 2 )) || fail "[$ro_bad_c] 終了コードが 2 ではない（rc=$rb_rc）"
+  [[ ! -e "$T/ro-bad-cli.jsonl" ]] || fail "[$ro_bad_c] CLI が起動された"
+  grep -qx 'EXIT:2' "$wt/logs/$rlbl.done" || fail "[$ro_bad_c] 前回の DONE が残り EXIT:2 が .done に記録されなかった: $(< "$wt/logs/$rlbl.done")"
+done
+
+# 外す対象の変数（一覧の独自変数・固定 15 個・zsh 組み込み PPID・引き継ぎ名）が readonly のときも 126 や素通りにならず EXIT:2 を記録し、値は出さず他の変数は外すこと
+ro_var_list="$T/ro-var.list"
+printf '%s\n' DUMMY_RO_TARGET DUMMY_NORMAL_TARGET > "$ro_var_list"
+cat > "$T/ro-listed-var.conf" <<EOF
+readonly DUMMY_RO_TARGET="ro-secret-never-print"
+LANES_STRIP_ENV_FILE=${(qq)ro_var_list}
+EOF
+cat > "$T/ro-fixed-var.conf" <<'EOF'
+readonly OPENAI_API_KEY="ro-openai-never-print"
+EOF
+ppid_list="$T/ppid.list"
+print -r -- 'PPID' > "$ppid_list"
+print -r -- "LANES_STRIP_ENV_FILE=${(qq)ppid_list}" > "$T/ro-ppid.conf"
+
+for ro_v_spec in "listed:$T/ro-listed-var.conf:" "fixed:$T/ro-fixed-var.conf:" "ppid:$T/ro-ppid.conf:" "pinned:$T/no-such.conf:PPID"; do
+  v_kind="${ro_v_spec%%:*}"; v_rest="${ro_v_spec#*:}"
+  v_conf="${v_rest%%:*}"; v_pin="${v_rest#*:}"
+  vlbl="ro-var-$v_kind"
+  print -r -- $'EXIT:0\nVERDICT: CLEAN' > "$wt/logs/$vlbl.done"
+  typeset -a v_envs=(LANES_CONF="$v_conf" ANTHROPIC_API_KEY="other-fixed-must-unset" DUMMY_NORMAL_TARGET="other-custom-must-unset" STUB_LOG="$T/ro-v-cli.jsonl")
+  [[ -n "$v_pin" ]] && v_envs+=(LANES_STRIP_ENV_PINNED="$v_pin")
+  rm -f "$T/ro-v-cli.jsonl"
+  rv_rc=0
+  rv_err="$(run_clean 15 "${v_envs[@]}" -- zsh -f "$LANES_DIR/run-impl.sh" "$wt" "$T/prompt.md" "$vlbl" 2>&1)" || rv_rc=$?
+  (( rv_rc == 2 )) || fail "[$v_kind] readonly 対象変数で run-impl.sh の終了コードが 2 ではない（rc=$rv_rc）: $rv_err"
+  [[ ! -e "$T/ro-v-cli.jsonl" ]] || fail "[$v_kind] readonly 対象変数があるのに CLI が起動された"
+  grep -qx 'EXIT:2' "$wt/logs/$vlbl.done" || fail "[$v_kind] .done に EXIT:2 が記録されなかった: $(< "$wt/logs/$vlbl.done")"
+  for secret_ro in "ro-secret-never-print" "ro-openai-never-print"; do
+    [[ "$rv_err" != *"$secret_ro"* && "$(< "$wt/logs/$vlbl.done")" != *"$secret_ro"* ]] \
+      || fail "[$v_kind] エラー出力または .done に readonly 変数の秘密値が出た"
+  done
+
+  # set +e の source でも素通りせず rc=2 で止まり、他の外せる変数は外れていること
+  se_state="$(run_clean 15 "${v_envs[@]}" -- zsh -fc '
+    rc=0
+    LANES_DIR="$1"; source "$1/_common.sh" 2>/dev/null || rc=$?
+    print -r -- "rc=${rc}:anth=${parameters[ANTHROPIC_API_KEY]-UNSET}"
+  ' _ "$LANES_DIR")"
+  [[ "$se_state" == "rc=2:anth=UNSET" ]] || fail "[$v_kind] set +e での source 結果が期待と違う: $se_state"
+
+  # doctor でも CLI 未起動で exit 2 になること
+  rm -f "$T/ro-v-cli.jsonl"
+  rdoc_rc=0
+  run_clean 15 "${v_envs[@]}" LANES_TOOLS="claude" -- zsh -f "$LANES_DIR/lanes-doctor.sh" >/dev/null 2>&1 || rdoc_rc=$?
+  (( rdoc_rc == 2 )) && [[ ! -e "$T/ro-v-cli.jsonl" ]] \
+    || fail "[$v_kind] doctor が readonly 対象変数で CLI 未起動の exit 2 にならない（rc=$rdoc_rc）"
+done
+pass "readonly の正しい一覧パスはそのまま動き、誤ったパスや外せない readonly 変数は 126 で落ちず CLI 未起動で EXIT:2 を記録する"
+
 print -r -- "PASS: $count 件 / EXIT:0"
