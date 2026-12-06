@@ -151,8 +151,8 @@ Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS �
 ### 中で使う部品（直接は呼ばない）
 | ファイル | 役割 |
 |---|---|
-| `_common.sh` | ランチャ共通の処理（設定読み込み・点検・API キー無害化・MCP 遮断・排他・ログ回転・子プロセスの監督・VERDICT 判定）。zsh 専用で、bash から読むと exit 2 |
-| `_strip-env.zsh` | API キー（固定 15 個）・引き継ぎ名（`LANES_STRIP_ENV_PINNED`）・追加一覧（`LANES_STRIP_ENV_FILE`）の無害化と `lanes.env` の読み込み（`_common.sh` と `lanes-doctor.sh` が共有）。zsh 組み込みだけで動く |
+| `_common.sh` | ランチャ共通の処理（設定読み込み・点検・API キー無害化・MCP 遮断・排他・ログ回転・子プロセスの監督・VERDICT 判定）。`LANES_DIR` が空・未設定なら自身の置き場所を使う。zsh 専用で、bash から読むと exit 2 |
+| `_strip-env.zsh` | API キー（固定 15 個）・引き継ぎ名（`LANES_STRIP_ENV_PINNED`）・追加一覧（`LANES_STRIP_ENV_FILE`）の無害化と `lanes.env` の読み込み（`_common.sh` と `lanes-doctor.sh` が共有。`LANES_DIR` が空・未設定なら自身の置き場所を使う）。zsh 組み込みだけで動く |
 | `lanes.env` | 最初に `LANES_CONF` の設定ファイルを読み、空のキーを既定値で埋めて、`LANES_*` を export する（Python の部品と `chk-run.sh` に届けるため） |
 | `lanes-roles.sh` / `lanes-doctor.sh` | 役割の割り振り / 起動前点検（2 章） |
 | `review-dedup.zsh` | 同じレビューを繰り返さない仕組み（6 章） |

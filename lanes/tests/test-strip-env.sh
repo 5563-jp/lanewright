@@ -1051,4 +1051,88 @@ doc_cfg="$(run_clean 15 LANES_STRIP_ENV_FILE="$cfg_list" -- zsh -f "$LANES_DIR/l
   || fail "doctor が設定キーを無視した行として行番号表示しない: $doc_cfg"
 pass "lanes.env の設定キーは一覧に書いても外さず無視行番号を出し、固定 15 個は従来どおり外す"
 
+# ---- 13. LANES_DIR 未設定・空での _common.sh / _strip-env.zsh 読み込みと、存在しない LANES_DIR 指定時の停止 ----
+nolanes_kit="$T/nolanes-kit/lanes"; mkdir -p "$nolanes_kit"
+cp "$LANES_DIR"/{_common.sh,_strip-env.zsh,lanes.env} "$nolanes_kit/"
+print -r -- 'typeset -g LANES_TEST_KIT_MARK="loaded-from-kit-lanes-env"' >> "$nolanes_kit/lanes.env"
+nolanes_list="$T/nolanes.list"
+print -r -- 'DUMMY_NOLANES_STRIP' > "$nolanes_list"
+ln -s "$nolanes_kit/_common.sh" "$T/nolanes-common-link.sh"
+
+# LANES_DIR 未設定（set -e 無しの呼び出しを含む）で関数が定義され、キットの lanes.env と追加一覧が読まれ、LANES_DIR は非 export になること
+nolanes_unset="$(run_clean 15 \
+  LANES_STRIP_ENV_FILE="$nolanes_list" \
+  OPENAI_API_KEY="nolanes-fixed-secret" \
+  DUMMY_NOLANES_STRIP="nolanes-listed-secret" \
+  DUMMY_NOLANES_KEEP="nolanes-keep-val" \
+  -- zsh -fc '
+    source "$1/_common.sh" || exit 10
+    (( ${+functions[lanes_gemini_read_allow]} && ${+functions[lanes_record_child]} )) || exit 11
+    [[ "${LANES_TEST_KIT_MARK:-}" == "loaded-from-kit-lanes-env" ]] || exit 12
+    [[ "$LANES_DIR" == "${1:A}" && "${(t)LANES_DIR}" == "scalar" ]] || exit 13
+    [[ -z "${parameters[OPENAI_API_KEY]-}" && -z "${parameters[DUMMY_NOLANES_STRIP]-}" && "${DUMMY_NOLANES_KEEP:-}" == "nolanes-keep-val" ]] || exit 14
+    python3 -I -c "import os, sys; sys.exit(1 if \"LANES_DIR\" in os.environ else 0)" || exit 15
+    print OK
+  ' _ "$nolanes_kit")" || fail "LANES_DIR 未設定での _common.sh 読み込みが失敗した: $nolanes_unset"
+[[ "$nolanes_unset" == "OK" ]] || fail "LANES_DIR 未設定での _common.sh 読み込み結果が期待と違う: $nolanes_unset"
+
+# LANES_DIR=""（export された空文字を含む）・相対パス source 後の cd・symlink 経由でも同じく置き場所の絶対パス（非 export）になること
+nolanes_empty="$(run_clean 15 \
+  LANES_DIR="" \
+  LANES_STRIP_ENV_FILE="$nolanes_list" \
+  DUMMY_NOLANES_STRIP="nolanes-empty-secret" \
+  -- zsh -fc '
+    set -euo pipefail
+    cd "$1"
+    source "./lanes/_common.sh"
+    cd /
+    (( ${+functions[lanes_gemini_read_allow]} )) || exit 21
+    [[ "${LANES_TEST_KIT_MARK:-}" == "loaded-from-kit-lanes-env" && "$LANES_DIR" == "${2:A}" && "${(t)LANES_DIR}" == "scalar" ]] || exit 22
+    [[ -z "${parameters[DUMMY_NOLANES_STRIP]-}" ]] || exit 23
+    python3 -I -c "import os, sys; sys.exit(1 if \"LANES_DIR\" in os.environ else 0)" || exit 24
+    print OK
+  ' _ "${nolanes_kit:h}" "$nolanes_kit")" || fail "空の LANES_DIR + 相対パスでの _common.sh 読み込みが失敗した: $nolanes_empty"
+[[ "$nolanes_empty" == "OK" ]] || fail "空の LANES_DIR + 相対パスでの _common.sh 読み込み結果が期待と違う: $nolanes_empty"
+
+nolanes_sym="$(run_clean 15 -- zsh -fc '
+  source "$1" || exit 31
+  (( ${+functions[lanes_gemini_read_allow]} )) && [[ "${LANES_TEST_KIT_MARK:-}" == "loaded-from-kit-lanes-env" && "$LANES_DIR" == "${2:A}" ]] && print OK
+' _ "$T/nolanes-common-link.sh" "$nolanes_kit")" || fail "symlink 経由の LANES_DIR 未設定 _common.sh 読み込みが失敗した: $nolanes_sym"
+[[ "$nolanes_sym" == "OK" ]] || fail "symlink 経由の _common.sh 読み込み結果が期待と違う: $nolanes_sym"
+
+# _strip-env.zsh 単体でも LANES_DIR 未設定・空なら自身の置き場所から lanes.env と追加一覧を読むこと
+nolanes_strip_only="$(run_clean 15 \
+  LANES_STRIP_ENV_FILE="$nolanes_list" \
+  OPENAI_API_KEY="strip-only-fixed" \
+  DUMMY_NOLANES_STRIP="strip-only-listed" \
+  -- zsh -fc '
+    source "$1/_strip-env.zsh" || exit 41
+    [[ "${LANES_TEST_KIT_MARK:-}" == "loaded-from-kit-lanes-env" && "$LANES_DIR" == "${1:A}" && "${(t)LANES_DIR}" == "scalar" ]] || exit 42
+    [[ -z "${parameters[OPENAI_API_KEY]-}" && -z "${parameters[DUMMY_NOLANES_STRIP]-}" ]] || exit 43
+    print OK
+  ' _ "$nolanes_kit")" || fail "LANES_DIR 未設定での _strip-env.zsh 単体読み込みが失敗した: $nolanes_strip_only"
+[[ "$nolanes_strip_only" == "OK" ]] || fail "LANES_DIR 未設定での _strip-env.zsh 単体読み込み結果が期待と違う: $nolanes_strip_only"
+
+# LANES_DIR に存在しない場所、または lanes.env の無い場所を設定したときは、フォールバックせず今までどおり非 0 で止まること
+half_kit="$T/half-lanes-kit"; mkdir -p "$half_kit"
+cp "$nolanes_kit/_strip-env.zsh" "$half_kit/"
+for bad_ldir in "$T/no-such-lanes-dir" "$half_kit"; do
+  bad_lstate="$(run_clean 15 LANES_DIR="$bad_ldir" -- zsh -fc '
+    rc=0
+    source "$1/_common.sh" 2>/dev/null || rc=$?
+    print -r -- "rc=$rc:fn=${+functions[lanes_gemini_read_allow]}:mark=${LANES_TEST_KIT_MARK:-none}"
+  ' _ "$nolanes_kit")"
+  [[ "$bad_lstate" != "rc=0:"* && "$bad_lstate" == *":fn=0:mark=none" ]] \
+    || fail "不正な LANES_DIR ($bad_ldir) で _common.sh が失敗せず進んだ、またはフォールバックした: $bad_lstate"
+
+  bad_lrc=0
+  bad_lout="$(run_clean 15 LANES_DIR="$bad_ldir" -- zsh -fc 'set -e; source "$1/_common.sh"; print REACHED' _ "$nolanes_kit" 2>/dev/null)" || bad_lrc=$?
+  (( bad_lrc != 0 )) && [[ "$bad_lout" != *"REACHED"* ]] \
+    || fail "不正な LANES_DIR ($bad_ldir) + set -e で _common.sh が止まらない（rc=$bad_lrc, out=$bad_lout）"
+done
+bad_strip_rc=0
+run_clean 15 LANES_DIR="$T/no-such-lanes-dir" -- zsh -fc 'set -e; source "$1/_strip-env.zsh"' _ "$nolanes_kit" 2>/dev/null || bad_strip_rc=$?
+(( bad_strip_rc != 0 )) || fail "存在しない LANES_DIR で _strip-env.zsh が止まらない"
+pass "LANES_DIR 未設定・空では _common.sh / _strip-env.zsh 自身の置き場所から設定と一覧を読み、不正な LANES_DIR 指定時は非 0 で止まる"
+
 print -r -- "PASS: $count 件 / EXIT:0"

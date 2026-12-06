@@ -1,10 +1,11 @@
-# zsh から source する共通処理（bash では使わない）。呼び出し側が LANES_DIR を設定し、set -euo pipefail 済みであること。
+# zsh から source する共通処理（bash では使わない）。LANES_DIR が空・未設定ならこのファイルの置き場所を使い、設定されていればその値を使う（ランチャは set -euo pipefail 済みで読む）。
 # 役割: 設定読み込み / 構成（使える道具）の点検 / サブスク確認 / API キー無害化 / ログ回転 / git 要約
 # zsh 固有の構文や設定を読み込む前に、別のシェルからの読み込みを止める。
 if [ -z "${ZSH_VERSION:-}" ]; then
   printf '%s\n' 'ERROR: _common.sh は zsh から source すること' >&2
   return 2 2>/dev/null || exit 2
 fi
+[[ -n "${LANES_DIR:-}" ]] || typeset -g +x LANES_DIR="${${(%):-%x}:A:h}"
 # API キー・引き継ぎ名（LANES_STRIP_ENV_PINNED）の先行除外、lanes.env の読み込み、追加一覧（LANES_STRIP_ENV_FILE）の 1 回読み取りと除外は
 # lanes/_strip-env.zsh に集約する（python3 が使えない lanes-doctor.sh も同じ処理を通す）。関数の外で source し、失敗は if/else でそのまま返す
 if [[ "${zsh_eval_context:-}" == *file* ]]; then

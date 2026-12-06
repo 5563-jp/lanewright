@@ -1,9 +1,10 @@
 # _common.sh と lanes-doctor.sh の両方から source する API キー・追加一覧（LANES_STRIP_ENV_FILE）の無害化と lanes.env の読み込み。
-# 呼び出し側が LANES_DIR を設定していること。python3 を一切使わず zsh 組み込みだけで処理する。
+# LANES_DIR が空・未設定ならこのファイルの置き場所を使い、設定されていればその値を使う。python3 を一切使わず zsh 組み込みだけで処理する。
 if [ -z "${ZSH_VERSION:-}" ]; then
   printf '%s\n' 'ERROR: _strip-env.zsh は zsh から source すること' >&2
   return 2 2>/dev/null || exit 2
 fi
+[[ -n "${LANES_DIR:-}" ]] || typeset -g +x LANES_DIR="${${(%):-%x}:A:h}"
 
 # lanes.env が LANES_DEFER_CONFIG_ERROR を消す前に、ランチャ・doctor からの保留指定（export されていない 1）と
 # chk-run.sh からの一覧読み取り省略（export されていない LANES_STRIP_ENV_SKIP=1）を控える
