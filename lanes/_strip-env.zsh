@@ -60,14 +60,22 @@ for _lanes_k in "${LANES_AUTH_ENV_NAMES[@]}"; do
 done
 unset _lanes_k "${LANES_AUTH_ENV_NAMES[@]}"
 
-# lanes.env の読み込み失敗は後続の unset 等で打ち消さずに呼び出し側へそのまま返す（chk-run.sh の補助シェルでも失敗を検知する）
-() {
-  local _rc=0
-  source "$LANES_DIR/lanes.env" || _rc=$?
-  unset LANES_STRIP_ENV_PINNED
-  (( ! _rc )) || unset _lanes_strip_defer _lanes_strip_skip
-  return $_rc
-} || return $? 2>/dev/null || exit $?
+# lanes.env は関数の外（トップレベル）で source する（無名関数で囲むと LANES_CONF 内の readonly / typeset が関数ローカルになって消える）。
+# また、|| 連鎖の途中で return すると zsh の noerrexit が外側の source 復帰時まで残って set -e を素通りさせるため、if/else の通常文の位置で return する
+if [[ "${zsh_eval_context:-}" == *file* ]]; then
+  if source "$LANES_DIR/lanes.env"; then
+    unset LANES_STRIP_ENV_PINNED
+  else
+    () { unset LANES_STRIP_ENV_PINNED _lanes_strip_defer _lanes_strip_skip; return "$1" } "$?"
+    return $?
+  fi
+else
+  if source "$LANES_DIR/lanes.env"; then
+    unset LANES_STRIP_ENV_PINNED
+  else
+    exit $?
+  fi
+fi
 
 # ---- 追加一覧（LANES_STRIP_ENV_FILE）の読み取りと無害化（zsh 組み込みだけで 1 回だけ読む）----
 # zsh/system の sysopen（-r -o nonblock）で待たずに開き、zsh/stat の zstat -f <fd> で普通のファイルかつ上限 64 KiB 以下と確かめてから
@@ -175,9 +183,9 @@ unset LANES_STRIP_ENV_EXTRA LANES_STRIP_ENV_IGNORED LANES_STRIP_ENV_ERROR
 typeset -ga +x LANES_STRIP_ENV_EXTRA=() LANES_STRIP_ENV_IGNORED=()
 typeset -g +x LANES_STRIP_ENV_ERROR=""
 if (( ! _lanes_strip_skip )); then
-  lanes_strip_env_load "$_lanes_strip_defer" || {
+  if ! lanes_strip_env_load "$_lanes_strip_defer"; then
     unset _lanes_strip_defer _lanes_strip_skip
-    return 2 2>/dev/null || exit 2
-  }
+    if [[ "${zsh_eval_context:-}" == *file* ]]; then return 2; else exit 2; fi
+  fi
 fi
 unset _lanes_strip_defer _lanes_strip_skip

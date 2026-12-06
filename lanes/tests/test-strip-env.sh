@@ -887,6 +887,30 @@ run_clean 15 \
   -- zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$LANES_DIR/_common.sh"' _ "$LANES_DIR" >/dev/null 2>&1 || skip_spoof_rc=$?
 (( skip_spoof_rc == 2 )) || fail "外部から export した LANES_STRIP_ENV_SKIP=1 で一覧検査が飛ばされた（rc=$skip_spoof_rc）"
 
+# lanes.env（LANES_CONF）が関数の外（トップレベル）で読まれ、readonly 行がある設定での LANES_GENERATED_EXTRA_DIRS 読み直し失敗が打ち消されないこと
+ro_strip_conf="$T/ro-strip.conf"
+print -r -- 'readonly LANES_TEST_STRIP_RO=1' > "$ro_strip_conf"
+print -r -- 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist/"' >> "$ro_strip_conf"
+ro_load_rc=0
+ro_load_err="$(run_clean 15 \
+  LANES_CONF="$ro_strip_conf" \
+  LANES_STRIP_ENV_FILE="$clean_list" \
+  LANES_GENERATED_EXTRA_DIRS="apps/*/dist" \
+  -- zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; lanes_generated_load' _ "$LANES_DIR" 2>&1)" || ro_load_rc=$?
+(( ro_load_rc == 2 )) && [[ "$ro_load_err" == *"環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る"* ]] \
+  || fail "_common.sh が LANES_CONF の readonly を保持せず読み直し失敗を見逃した（rc=$ro_load_rc）: $ro_load_err"
+ro_exp_conf="$T/ro-exp-strip.conf"
+print -r -- 'readonly LANES_TEST_STRIP_RO=1' > "$ro_exp_conf"
+print -r -- 'export LANES_GENERATED_EXTRA_DIRS="packages/*/dist/"' >> "$ro_exp_conf"
+ro_chk_rc=0
+ro_chk_err="$(run_clean 15 \
+  LANES_CONF="$ro_exp_conf" \
+  CHK_CACHE="$cs_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" --query 2>&1)" || ro_chk_rc=$?
+(( ro_chk_rc == 2 )) && [[ "$ro_chk_err" == *"環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る"* ]] \
+  || fail "chk-run.sh --query が設定内 export + readonly の読み直し失敗で exit 2 にならない（rc=$ro_chk_rc）: $ro_chk_err"
+
 # lanes.env の読み込み失敗が _common.sh で打ち消されず返ること（chk-run.sh と同じ補助シェル形式・LANES_PROCESS_GUARD が事前に非空でも失敗）
 env_fail_rc=0
 env_fail_out="$(run_clean 15 \

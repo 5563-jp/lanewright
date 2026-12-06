@@ -6,12 +6,12 @@ if [ -z "${ZSH_VERSION:-}" ]; then
   return 2 2>/dev/null || exit 2
 fi
 # API キー・引き継ぎ名（LANES_STRIP_ENV_PINNED）の先行除外、lanes.env の読み込み、追加一覧（LANES_STRIP_ENV_FILE）の 1 回読み取りと除外は
-# lanes/_strip-env.zsh に集約する（python3 が使えない lanes-doctor.sh も同じ処理を通す）。読み込み失敗は打ち消さずそのまま返す
-() {
-  local _rc=0
-  source "$LANES_DIR/_strip-env.zsh" || _rc=$?
-  return $_rc
-} || return $? 2>/dev/null || exit $?
+# lanes/_strip-env.zsh に集約する（python3 が使えない lanes-doctor.sh も同じ処理を通す）。関数の外で source し、失敗は if/else でそのまま返す
+if [[ "${zsh_eval_context:-}" == *file* ]]; then
+  if source "$LANES_DIR/_strip-env.zsh"; then :; else return $?; fi
+else
+  if source "$LANES_DIR/_strip-env.zsh"; then :; else exit $?; fi
+fi
 
 # 値（パスや渡された引数）に含まれる \ を特殊文字として読まないよう、print -r で出す
 lanes_die() { print -ru2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2; }

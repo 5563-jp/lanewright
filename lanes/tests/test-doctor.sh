@@ -194,5 +194,15 @@ LANES_CONF="$T/gen-bad.conf" LANES_TOOLS="claude" doctor 2
 [[ "$OUT" == *"NG   生成物の追加（LANES_GENERATED_EXTRA_DIRS）の誤り: "*"packages/**/dist"* && "$OUT" == *"結果: 足りないもの 1 件"* ]] \
   || fail "** の生成物の追加の設定を NG にしない"
 pass "誤った生成物の追加の設定は、理由付きの NG で exit 2"
+# readonly の行がある設定ファイルで環境変数 LANES_GENERATED_EXTRA_DIRS を export したまま回すと、読み直し失敗の案内付き NG で exit 2（外せば ok）
+print -r -- 'readonly LANES_TEST_DOC_RO=1' > "$T/gen-ro.conf"
+print -r -- 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist/"' >> "$T/gen-ro.conf"
+LANES_CONF="$T/gen-ro.conf" LANES_GENERATED_EXTRA_DIRS="apps/*/dist" LANES_TOOLS="claude" doctor 2
+[[ "$OUT" == *"NG   生成物の追加（LANES_GENERATED_EXTRA_DIRS）の誤り: 設定ファイルを読み直せない:"*"環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る"* ]] \
+  || fail "readonly 設定での LANES_GENERATED_EXTRA_DIRS 読み直し失敗を案内付き NG にしない: $OUT"
+LANES_CONF="$T/gen-ro.conf" LANES_TOOLS="claude" doctor 0
+[[ "$OUT" == *"ok   生成物の追加（LANES_GENERATED_EXTRA_DIRS）: packages/*/dist"* && "$(ng_count)" == 0 ]] \
+  || fail "環境変数が無いのに readonly の行がある生成物の追加設定で NG になった: $OUT"
+pass "readonly の行がある設定での LANES_GENERATED_EXTRA_DIRS 読み直し失敗は案内付き NG で exit 2（環境変数を外せば ok）"
 
 print -r -- "PASS: $count 件 / EXIT:0"
