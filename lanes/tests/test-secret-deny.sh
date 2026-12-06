@@ -12,8 +12,9 @@
 #      書き込み道具の拒否や、効かない・安全な形を巻き込む command(env) / command(printenv) / command(set) / command(typeset -x) 等が入っていないこと
 #   4. Gemini レビュー（run-gemini-review.sh）の --settings の permissions.deny に読み取り専用の道具 18 件 + 秘密を出す形 29 件（計 47 件）が入り、
 #      run_command 自体は gem_audit で禁止道具扱いにならず完走すること。GEMINI_REVIEW_DENY の追加も効くこと
-#   5. 6 つの雛形すべてに「秘密の値の扱い」節があり、止める形の代表と安全な形（pgrep -f → ps -o pid,stat,etime,comm -p・
-#      printenv X | wc -c・curl -K -）が揃い、full / delta を含む結合プロンプトでも崩れないこと
+#   5. 6 つの雛形すべての「秘密の値の扱い」節が同一の文面で揃い、並べた止める形・安全な形（`-o` の無い `ps`・`ps -E`・
+#      秘密変数の `echo` / `printf` 表示・引数なしの `declare -x` / `typeset -x` 等を含む全語句）がバッククォート付き語・句で入り、
+#      手本 2 つ・運用文書にも同じ形が揃い、full / delta を含む結合プロンプトでも崩れないこと
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
 source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
@@ -74,14 +75,50 @@ TEMPLATES = [
     "claude-review-delta.md", "codex-review-focus.md", "qa-bot.md",
 ]
 TEMPLATE_REQUIRED = [
-    "## 秘密の値の扱い",
-    "ps aux", "pgrep -l",
-    "printenv", "set", "export -p", "declare -p", "typeset -p",
-    "security find-generic-password", "op",
-    "claude mcp", "codex mcp",
-    ".env.example",
-    "pgrep -f", "ps -o pid,stat,etime,comm -p", "printenv X | wc -c", "curl -K -",
+    "`-o` の無い `ps`", "`ps -p <番号>`", "引数なしの `ps`",
+    "`ps aux`", "`ps -ef`", "`ps -e`", "`ps -eo`", "`ps -o args`", "`ps -o command`", "`ps -E`",
+    "`pgrep -l`", "`pgrep -a`", "`pgrep -fl`", "`pgrep -af`", "`/proc`",
+    "引数なしの `env`", "`env`", "`printenv`", "`set`", "`export`",
+    "`export -p`", "`declare -p`", "`typeset -p`",
+    "引数なしの `declare -x`・`typeset -x`", "`declare -x`", "`typeset -x`",
+    "`printenv X`",
+    "`echo`", "`printf`", "長さだけなら `printenv X | wc -c`",
+    "`security find-generic-password`", "`security find-internet-password`", "`op`",
+    "`claude mcp`", "`codex mcp`", "`agy mcp`", "`gemini mcp`", "`cursor-agent mcp`", "`grok mcp`",
+    "`pgrep -f <名前>`", "`ps -o pid,stat,etime,comm -p <番号>`",
+    "変数の長さだけ見るなら `printenv X | wc -c`", "`curl -K -`",
+    "`.env`", "`.env.*`", "`.env.example`", "`.env.sample`", "`.env*`",
 ]
+EXAMPLE_REQUIRED = [
+    "`-o` の無い `ps`", "`ps -p <番号>`", "引数なしの `ps`", "`ps -E`",
+    "引数なしの `env`", "`printenv`", "`set`", "`export`", "`export -p`",
+    "`declare -p`", "`typeset -p`", "引数なしの `declare -x`・`typeset -x`",
+    "`printenv X`", "`echo`", "`printf`",
+    "`security find-*-password`", "`op`", "`claude mcp`", "`codex mcp`",
+    "`pgrep -f <名前>`", "`ps -o pid,stat,etime,comm -p <番号>`",
+    "`printenv X | wc -c`", "`curl -K -`", "`.env*`",
+]
+OPERATING_RULES_REQUIRED = [
+    "`-o` の無い `ps`", "`ps -p <番号>`", "引数なしの `ps`", "`ps -E`",
+    "引数なしの `declare -x` / `typeset -x`",
+    "`pgrep -f -l` の分け書き", "`echo` / `printf` での表示", "パス付きの実行",
+    "先頭一致では書けないか、書くと安全な形まで止まる",
+    "`ps -o args=`", "`ps -o command=`",
+]
+
+def extract_secret_section(text, name):
+    lines = text.splitlines()
+    starts = [i for i, l in enumerate(lines) if l.strip() == "## 秘密の値の扱い"]
+    assert len(starts) == 1, f"{name} の「## 秘密の値の扱い」見出しが 1 つでない: {len(starts)}"
+    start = starts[0]
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if lines[j].startswith("#"):
+            end = j
+            break
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    return "\n".join(lines[start:end])
 
 mode = sys.argv[1]
 if mode == "claude-impl":
@@ -129,13 +166,30 @@ elif mode == "gemini-review":
     assert not (set(deny) & GEMINI_FORBIDDEN_BROAD), set(deny) & GEMINI_FORBIDDEN_BROAD
 elif mode == "templates":
     tpl_dir = pathlib.Path(sys.argv[2])
-    for name in TEMPLATES:
-        text = (tpl_dir / name).read_text(encoding="utf-8")
+    sections = {name: extract_secret_section((tpl_dir / name).read_text(encoding="utf-8"), name) for name in TEMPLATES}
+    base_name = TEMPLATES[0]
+    base_sec = sections[base_name]
+    for name, sec in sections.items():
+        assert sec == base_sec, f"{name} の「## 秘密の値の扱い」節が {base_name} と一致しない"
         for token in TEMPLATE_REQUIRED:
-            assert token in text, f"{name} に「{token}」が無い"
+            assert token in sec, f"{name} の「## 秘密の値の扱い」節に「{token}」が無い"
+elif mode == "docs":
+    kit_dir = pathlib.Path(sys.argv[2])
+    for ex in ("AGENTS.md.example", "CLAUDE.md.example"):
+        text = (kit_dir / "templates" / ex).read_text(encoding="utf-8")
+        for token in EXAMPLE_REQUIRED:
+            assert token in text, f"templates/{ex} に「{token}」が無い"
+    op_rules = (kit_dir / "docs" / "operating-rules.md").read_text(encoding="utf-8")
+    for token in OPERATING_RULES_REQUIRED:
+        assert token in op_rules, f"docs/operating-rules.md に「{token}」が無い"
 elif mode == "prompt-file":
     text = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
-    for token in ("ps -o pid,stat,etime,comm -p", "printenv X | wc -c", "curl -K -", "security find-generic-password"):
+    for token in (
+        "`-o` の無い `ps`", "`ps -E`", "引数なしの `declare -x`・`typeset -x`",
+        "`echo`", "`printf`", "`op`", "`set`",
+        "`ps -o pid,stat,etime,comm -p <番号>`", "`printenv X | wc -c`", "`curl -K -`",
+        "`security find-generic-password`",
+    ):
         assert token in text, f"{sys.argv[2]} に「{token}」が無い"
 else:
     raise SystemExit(f"unknown mode: {mode}")
@@ -179,9 +233,10 @@ for k in (\"LANES_CLAUDE_SECRET_DENY\", \"LANES_CLAUDE_IMPL_DENY\", \"LANES_CLAU
   [[ "$out" == "LOADED_OK" ]]
 }
 
-# ---- 1. 6 つの雛形に「秘密の値の扱い」（止める形と安全な形）があること ----
-python3 -I -c "$VERIFY_PY" templates "$LANES_DIR/templates" || fail "6 つの雛形に必要な項目が揃っていない"
-pass "6 つの雛形すべてに「秘密の値の扱い」（止める形の代表と安全な形）がある"
+# ---- 1. 6 つの雛形に同一の「秘密の値の扱い」節があり、手本 2 つ・運用文書にも同じ形が揃うこと ----
+python3 -I -c "$VERIFY_PY" templates "$LANES_DIR/templates" || fail "6 つの雛形に必要な項目または節の一致が揃っていない"
+python3 -I -c "$VERIFY_PY" docs "${LANES_DIR:h}" || fail "手本（templates/*.example）または docs/operating-rules.md に必要な項目が揃っていない"
+pass "6 つの雛形すべてに同一の「秘密の値の扱い」節があり、手本 2 つ・運用文書にも止める形と安全な形が揃う"
 
 base="$T/base"; wt="$T/wt"
 git init -q -b main "$base"; lanes_test_assert_repo "$base"
@@ -300,15 +355,71 @@ python3 -I -c "$VERIFY_PY" gemini-review "$STUB_LOG" "extra_review_tool" || fail
 pass "Gemini レビューは permissions.deny に 18 + 29 = 47 件を渡し、run_command を誤って禁止せず、delta と GEMINI_REVIEW_DENY でも正しく動く"
 
 # ---- 7. 守りを 1 つ外すと赤になることの自己確認（一時コピーで 1 項目欠落を検出する）----
-mkdir -p "$T/mut/templates"
-cp "$LANES_DIR/templates/"*.md "$T/mut/templates/"
-python3 -I -c '
+# (a) 1 つの雛形（qa-bot.md）の「秘密の値の扱い」節から `op` / `set` / `echo` / `curl -K -` を消すと赤になること
+for drop_tok in '`op`' '`set`' '`echo`' '`curl -K -`'; do
+  rm -rf "$T/mut/templates"; mkdir -p "$T/mut/templates"
+  cp "$LANES_DIR/templates/"*.md "$T/mut/templates/"
+  python3 -I -c '
 import pathlib, sys
 p = pathlib.Path(sys.argv[1]) / "qa-bot.md"
-p.write_text(p.read_text(encoding="utf-8").replace("curl -K -", ""), encoding="utf-8")
-' "$T/mut/templates"
+tok = sys.argv[2]
+head, sep, tail = p.read_text(encoding="utf-8").partition("## 秘密の値の扱い")
+assert sep and tok in tail, tok
+p.write_text(head + sep + tail.replace(tok, "", 1), encoding="utf-8")
+' "$T/mut/templates" "$drop_tok"
+  if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" >/dev/null 2>&1; then
+    fail "qa-bot.md から ${drop_tok} を消したのに赤にならない"
+  fi
+done
+# (b) 6 つの雛形すべてから同時に 1 語句を消しても（節どうしは一致したまま）、語句検査で赤になること
+for drop_tok in '`op`' '`set`' '`echo`' '`printf`' '`-o` の無い `ps`' '`ps -E`' '`pgrep -a`' '引数なしの `declare -x`' '`curl -K -`'; do
+  rm -rf "$T/mut/templates"; mkdir -p "$T/mut/templates"
+  cp "$LANES_DIR/templates/"*.md "$T/mut/templates/"
+  python3 -I -c '
+import pathlib, sys
+d, tok = pathlib.Path(sys.argv[1]), sys.argv[2]
+rep = "`declare -x`" if tok == "引数なしの `declare -x`" else ""
+for p in d.glob("*.md"):
+    head, sep, tail = p.read_text(encoding="utf-8").partition("## 秘密の値の扱い")
+    assert sep and tok in tail, (p.name, tok)
+    p.write_text(head + sep + tail.replace(tok, rep, 1), encoding="utf-8")
+' "$T/mut/templates" "$drop_tok"
+  if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" >/dev/null 2>&1; then
+    fail "6 つの雛形すべてから ${drop_tok} を消したのに赤にならない"
+  fi
+done
+# (c) 語句はすべて残したまま 1 つの雛形だけ文面がずれた場合も、節一致検査で赤になること
+rm -rf "$T/mut/templates"; mkdir -p "$T/mut/templates"
+cp "$LANES_DIR/templates/"*.md "$T/mut/templates/"
+print -r -- '- 補足行' >> "$T/mut/templates/codex-review-focus.md"
 if python3 -I -c "$VERIFY_PY" templates "$T/mut/templates" >/dev/null 2>&1; then
-  fail "雛形から安全な形（curl -K -）を消したのに赤にならない"
+  fail "1 つの雛形の「秘密の値の扱い」節だけ文面がずれたのに赤にならない"
+fi
+# (d) 手本・運用文書から 1 項目欠落しても赤になること
+mkdir -p "$T/mut/kit/templates" "$T/mut/kit/docs"
+cp "${LANES_DIR:h}/templates/AGENTS.md.example" "${LANES_DIR:h}/templates/CLAUDE.md.example" "$T/mut/kit/templates/"
+cp "${LANES_DIR:h}/docs/operating-rules.md" "$T/mut/kit/docs/"
+python3 -I -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+assert "`echo`" in t
+p.write_text(t.replace("`echo`", "", 1), encoding="utf-8")
+' "$T/mut/kit/templates/AGENTS.md.example"
+if python3 -I -c "$VERIFY_PY" docs "$T/mut/kit" >/dev/null 2>&1; then
+  fail "templates/AGENTS.md.example から `echo` を消したのに赤にならない"
+fi
+cp "${LANES_DIR:h}/templates/AGENTS.md.example" "$T/mut/kit/templates/"
+python3 -I -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+tok = "先頭一致では書けないか、書くと安全な形まで止まる"
+assert tok in t
+p.write_text(t.replace(tok, "", 1), encoding="utf-8")
+' "$T/mut/kit/docs/operating-rules.md"
+if python3 -I -c "$VERIFY_PY" docs "$T/mut/kit" >/dev/null 2>&1; then
+  fail "docs/operating-rules.md から理由の句を消したのに赤にならない"
 fi
 fake_log="$T/mut/claude.jsonl"
 python3 -I -c '
