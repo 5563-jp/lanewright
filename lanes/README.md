@@ -22,7 +22,7 @@ Mac で Claude / Codex / Gemini（Antigravity CLI `agy`）の CLI（コマンド
 | `<label>.json` | 生の出力。Claude は stream-json（1 行 1 イベント）で、実行中も増えるので「最後に出力した時刻」の判定に使う |
 | `<label>.stderr.log` | 標準エラー |
 | `<label>.prompt.md` | 実際に渡したプロンプトの全文（前置きテンプレを含む） |
-| `<label>.last.md` / `<label>.completion.json` | Codex レビューの最終本文と、完了イベント・受信時刻・本文の SHA-256（内容から作る指紋）の照合記録 |
+| `<label>.last.md` / `<label>.completion.json` | Codex レビューの最終本文と、完了イベント・受信時刻・本文の SHA-256（内容から作る指紋）・未完了時の理由（固定語）・警告件数と先頭の照合記録 |
 | `<label>.evidence.md` | PR 本文に貼る証跡（実行条件・検証結果・判定） |
 | `<label>.pid` | 起動時に書く。pid・`lstart`（プロセス開始時刻）・開始時刻・レーン種別・worktree・CLI に渡す設定のモデルと effort（`model=` / `effort=`。空は CLI の既定。CLI を起動する前に止まったレーンにも残る）・子の pid と開始時刻・scratch のパス |
 | `<label>.done` | 終了時に書く。`EXIT:n`・`VERDICT:`・終了時刻・経過分・補足 |
@@ -281,7 +281,7 @@ zsh lanes/lanes-watch.sh --check
 - **明示の判定行は「行全体が」`VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` のときだけ採用**します（箇条書きの `- * +`、太字、バッククォートは可。番号付き・見出し・文中の引用・表のセルは不可）。
   **なぜ**: 本文中で「VERDICT: CLEAN と書くべき」などと触れただけで合格扱いになる、偽の CLEAN を通さないため。
 - コードフェンス（` ``` ` / `~~~`）・字下げのコード・引用（`>`）・表（`|`）の中は解析しません。
-- **未完了を最優先で失敗にする**: 途切れた出力、閉じていないコードフェンス、「レビューを実施できませんでした」などの未実施・中断の文言、Codex の完了イベント（開始 → 本文 → 完了、エラーなし、終了コード 0）と最終本文の SHA-256 の不一致は、指摘数より優先して `NONE`。
+- **未完了を最優先で失敗にする**: 途切れた出力、閉じていないコードフェンス、「レビューを実施できませんでした」などの未実施・中断の文言、Codex の完了イベント（開始 → 本文 → 完了、`turn.failed`・最上位 `error`・構造崩れ・重複開始・完了後イベントなし、終了コード 0）と最終本文の SHA-256 の不一致は、指摘数より優先して `NONE`（完了証明が無い回は末尾が `VERDICT: NEEDS_FIX` でも採用しません）。一方、Codex の `item.completed` で `item.type == "error"` の項目は致命的でない警告（大きな `AGENTS.md` の切り詰め通知など）として扱い、`turn.completed` まで届けば失敗に数えず、証跡に `Codex の警告 N 件: <最初の1件の先頭120文字>` を 1 行出します。Codex レビューが `VERDICT: NONE` になったときは、固定語の理由（`no-turn-completed`・`turn-failed`・`error-event`・`malformed`・`duplicate-turn`・`event-after-completed`・`rc-nonzero`・`empty-body`・`unicode`・`no-verdict-in-body` など。イベントの自由文は転記しない）を証跡と `.done` の補足（`reason=...`）に出します。
 - **Claude・Gemini のレビューは、整形前の元の本文の最後の空でない行が最終判断**です。その行（前後の空白を除く）が `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` そのもの（太字・バッククォート・箇条書きの飾りも付けない）でなければ、P0〜P2 の指摘があっても重大度から推定せず `NONE`（3 回目以降の後回し・`MERGE_WITH_FOLLOWUP`・再利用の記録の保存へ進めない）。判定行の後ろに表・引用・補足が続く応答も `NONE` です（表などを除いた後の行では見ない）。
   **なぜ**: 判定を書き忘れた応答が、推定した `NEEDS_FIX` → 3 回目以降の後回しで `CLEAN` に化けないようにするため。Codex のレビューは判定行を出せない作りなので、完了の証明が最終判断の代わりです（完了していれば指摘から判定を決める）。
 - P0 / P1 / P2 の指摘が 1 件でもあれば、明示の `CLEAN` 行があっても `NEEDS_FIX`（3 回目以降の `MERGE_WITH_FOLLOWUP` を除く）。

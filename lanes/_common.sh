@@ -1012,8 +1012,8 @@ unavailable = re.search(
 completed = False
 if mode == "codex" and sys.argv[3]:
     try:
-        proof = json.loads(pathlib.Path(sys.argv[3]).read_text())
-        completed = proof.get("completed") is True and proof.get("sha256") == hashlib.sha256(raw_bytes).hexdigest()
+        proof = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8"))
+        completed = isinstance(proof, dict) and proof.get("completed") is True and proof.get("sha256") == hashlib.sha256(raw_bytes).hexdigest()
     except (OSError, ValueError, AttributeError):
         pass
 # Codex は完了イベントと最終本文を別々に返す。肯定の成功文も両方揃う場合だけ採用する。
@@ -1061,6 +1061,83 @@ lanes_review_verdict() { lanes_parse_review "$1" review; }
 lanes_count_findings() { lanes_parse_review "$1" "$2"; }
 lanes_infer_verdict() { lanes_parse_review "$1" infer; }
 lanes_codex_verdict() { lanes_parse_review "$1" codex "${2:-}"; }
+# Codex の完了証明（<label>.completion.json）と本文から、判定なしの固定語の理由と警告の 1 行を取り出す。
+# 出力は reason=<カンマ区切り固定語> と warning=<Codex の警告 N 件: 先頭> の 2 行（lanes_state_value で読む）。
+lanes_codex_proof_meta() {   # <body_log> <proof> [child_rc] [followups_err]
+  "$LANES_PY" -I - "$1" "${2:-}" "${3:-0}" "${4:-0}" <<'PYPROOF'
+import hashlib, json, os, re, stat, sys, unicodedata
+def read_reg(path):
+    if not path:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            return f.read() if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+    except OSError:
+        return None
+def clean_head(text):
+    cleaned = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") else ch for ch in text)
+    return re.sub(r" +", " ", cleaned).strip(" ")[:120].rstrip(" ")
+try:
+    body_path, proof_path = sys.argv[1], sys.argv[2]
+    try:
+        child_rc = int(sys.argv[3] or 0)
+    except ValueError:
+        child_rc = 1
+    try:
+        followups_err = int(sys.argv[4] or 0)
+    except ValueError:
+        followups_err = 0
+    raw_body = read_reg(body_path)
+    raw_proof = read_reg(proof_path)
+    proof = None
+    if raw_proof is not None:
+        try:
+            obj = json.loads(raw_proof.decode("utf-8"))
+            if isinstance(obj, dict):
+                proof = obj
+        except (UnicodeError, ValueError):
+            pass
+    reasons = []
+    def add(r):
+        if isinstance(r, str) and re.fullmatch(r"[a-z0-9-]{1,40}", r) and r not in reasons:
+            reasons.append(r)
+    if proof is None:
+        add("no-completion-proof")
+        if child_rc != 0:
+            add("rc-nonzero")
+    elif proof.get("completed") is not True:
+        raw_reasons = proof.get("reasons")
+        if isinstance(raw_reasons, list):
+            for r in raw_reasons:
+                add(r)
+        if not reasons:
+            add("incomplete-proof")
+        if child_rc != 0:
+            add("rc-nonzero")
+    else:
+        body_sha = hashlib.sha256(raw_body).hexdigest() if raw_body is not None else None
+        if body_sha is None or proof.get("sha256") != body_sha:
+            add("sha256-mismatch")
+        if child_rc != 0:
+            add("rc-nonzero")
+        if not reasons and not followups_err:
+            add("no-verdict-in-body")
+    if followups_err:
+        add("followups-write-failed")
+    warn_line = ""
+    if proof is not None and type(proof.get("warnings")) is int and proof["warnings"] > 0:
+        n = proof["warnings"]
+        w = proof.get("warning")
+        head = clean_head(w) if isinstance(w, str) else ""
+        warn_line = f"Codex の警告 {n} 件: {head}" if head else f"Codex の警告 {n} 件"
+    print("reason=" + ",".join(reasons))
+    print("warning=" + warn_line)
+except Exception:
+    print("reason=proof-read-error")
+    print("warning=")
+PYPROOF
+}
 
 # ---- 普通のファイルだけを読み書きする部品（FIFO で止まらない・リンクを辿って書かない）----
 # logs/・chk-run.sh の出力先・状態ファイル（.pid・scratch の .lane）は、子（エージェント・確認コマンド）や前の実行が、名前付きパイプ（FIFO）や

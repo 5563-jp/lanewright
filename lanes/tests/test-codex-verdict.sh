@@ -811,5 +811,297 @@ if [[ "$sep_got" == 0 ]] && (( sep_sec < 10.0 )); then
 else
   fail=$(( fail + 1 )); print -- "FAIL long-separator → P2=$sep_got (${sep_sec}s, 期待 0 かつ < 10.0s)"
 fi
+# Issue #103: item.completed の error 項目は警告として扱い completed を壊さず、未完了時は固定語の理由を残し、
+# run-codex-review.sh は証跡と .done に理由・警告を出す（未完了の VERDICT: NEEDS_FIX は救済せず NONE のまま）。
+issue103_rc=0
+"$LANES_PY" -I - "$LANES_DIR" "$T" <<'PY_ISSUE103' || issue103_rc=$?
+import hashlib, json, os, pathlib, subprocess, sys
+lanes, root = map(pathlib.Path, sys.argv[1:])
+work = root / 'issue103'
+work.mkdir(parents=True, exist_ok=True)
+producer = work / 'producer.py'
+producer.write_text(
+    'import os, pathlib, sys\n'
+    'sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())\n'
+    'sys.stdout.buffer.flush()\n'
+    'sys.exit(int(os.environ.get("PROD_RC", "0")))\n',
+    encoding='utf-8',
+)
+def run_stream(raw_bytes, *, rc=0):
+    log = work / 'out.last.md'
+    proof = work / 'out.completion.json'
+    stream = work / 'stream.bin'
+    log.unlink(missing_ok=True)
+    proof.unlink(missing_ok=True)
+    stream.write_bytes(raw_bytes)
+    env = dict(os.environ, PROD_RC=str(rc))
+    r = subprocess.run([sys.executable, str(lanes / 'codex-review-output.py'), str(log), str(proof),
+                        sys.executable, str(producer), str(stream)], env=env, capture_output=True, text=True)
+    pf = json.loads(proof.read_text(encoding='utf-8'))
+    code = 'LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; lanes_codex_verdict "$2" "$3"'
+    vr = subprocess.run(['zsh', '-fc', code, '_', str(lanes), str(log), str(proof)],
+                        capture_output=True, text=True, check=True).stdout.strip()
+    return r.returncode, pf, vr, log.read_bytes()
+def jlines(*events):
+    return ''.join(json.dumps(e, ensure_ascii=False) + '\n' for e in events).encode('utf-8')
+checks_skip = 'CHECKS: typecheck=PASS lint=PASS unit=PASS build=SKIP'
+
+# 1. 警告項目（item.completed + type=error）があっても turn.completed まで届けば completed=True で本文どおり判定する
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'thread.started', 'thread_id': 't1'},
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'w1', 'type': 'error', 'message': 'Project doc AGENTS.md exceeded limit; truncated'}},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': f'- [P2] 境界値の確認漏れ\n{checks_skip}\nVERDICT: NEEDS_FIX'}},
+    {'type': 'turn.completed', 'usage': {}},
+))
+assert rc == 0 and pf.get('completed') is True and 'reasons' not in pf, pf
+assert pf.get('warnings') == 1 and pf.get('warning') == 'Project doc AGENTS.md exceeded limit; truncated', pf
+assert vr == 'VERDICT: NEEDS_FIX', vr
+
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'w1', 'type': 'error', 'message': 'Project doc truncated'}},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'No issues found.'}},
+    {'type': 'turn.completed', 'usage': {}},
+))
+assert rc == 0 and pf.get('completed') is True and pf.get('warnings') == 1 and vr == 'VERDICT: CLEAN', (pf, vr)
+
+# turn.started より前に出た警告項目も数え、turn.completed まで届けば完了とする
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'item.completed', 'item': {'id': 'w0', 'type': 'error', 'message': '初期読込の警告'}},
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'VERDICT: NEEDS_FIX'}},
+    {'type': 'turn.completed', 'usage': {}},
+))
+assert rc == 0 and pf.get('completed') is True and pf.get('warnings') == 1 and pf.get('warning') == '初期読込の警告' and vr == 'VERDICT: NEEDS_FIX', (pf, vr)
+
+# 2. 複数件の警告は件数を数え、最初の 1 件の先頭 120 文字だけ（改行・制御文字・サロゲートは空白化）を入れる
+first_warn = '  先頭の警告\r\n2行目\tタブ\x00\x1b\u2028\u202e' + ('あ' * 130)
+raw_multi = (
+    json.dumps({'type': 'turn.started'}) + '\n'
+    + '{"type":"item.completed","item":{"id":"w1","type":"error","message":' + json.dumps(first_warn)[:-1] + '\\ud800"}}\n'
+    + json.dumps({'type': 'item.completed', 'item': {'id': 'w2', 'type': 'error', 'message': '2件目の警告は入らない'}}, ensure_ascii=False) + '\n'
+    + json.dumps({'type': 'item.completed', 'item': {'id': 'w3', 'type': 'error', 'message': '3件目の警告も入らない'}}, ensure_ascii=False) + '\n'
+    + json.dumps({'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'VERDICT: CLEAN'}}, ensure_ascii=False) + '\n'
+    + json.dumps({'type': 'turn.completed'}) + '\n'
+).encode('utf-8')
+rc, pf, vr, _ = run_stream(raw_multi)
+w_head = pf.get('warning', '')
+assert rc == 0 and pf.get('completed') is True and pf.get('warnings') == 3 and vr == 'VERDICT: CLEAN', (pf, vr)
+assert w_head.startswith('先頭の警告 2行目 タブ ') and len(w_head) == 120 and '2件目' not in w_head and '\n' not in w_head and '\r' not in w_head and '\t' not in w_head, repr(w_head)
+
+# 3. 警告だけで turn.completed が無い出力は completed=False（no-turn-completed）。本文末尾が VERDICT: NEEDS_FIX でも救済せず NONE
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'w1', 'type': 'error', 'message': 'AGENTS.md truncated'}},
+))
+assert pf.get('completed') is False and 'no-turn-completed' in pf.get('reasons', []) and pf.get('warnings') == 1 and vr == 'VERDICT: NONE', (pf, vr)
+
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'w1', 'type': 'error', 'message': 'AGENTS.md truncated'}},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': '- [P1] 重大指摘\nVERDICT: NEEDS_FIX'}},
+))
+assert pf.get('completed') is False and pf.get('reasons') == ['no-turn-completed'] and vr == 'VERDICT: NONE', (pf, vr)
+
+# 4. 既存の失敗条件はすべて completed=False のまま、固定語の理由が入り、イベント内の自由文は転記されない
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'VERDICT: NEEDS_FIX'}},
+    {'type': 'turn.failed', 'error': {'message': '転記禁止の失敗詳細'}},
+))
+assert pf.get('completed') is False and pf.get('reasons') == ['turn-failed', 'no-turn-completed'] and vr == 'VERDICT: NONE' and '転記禁止' not in json.dumps(pf, ensure_ascii=False), (pf, vr)
+
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'turn.started'},
+    {'type': 'error', 'message': '転記禁止の最上位エラー'},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'No issues found.'}},
+    {'type': 'turn.completed'},
+))
+assert pf.get('completed') is False and pf.get('reasons') == ['error-event'] and vr == 'VERDICT: NONE' and '転記禁止' not in json.dumps(pf, ensure_ascii=False), (pf, vr)
+
+rc, pf, vr, _ = run_stream(b'{"type":"turn.started"}\nnot-json\n{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"No issues found."}}\n{"type":"turn.completed"}\n')
+assert pf.get('completed') is False and pf.get('reasons') == ['malformed'] and vr == 'VERDICT: NONE', (pf, vr)
+
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'w1', 'type': 'error', 'message': 123}},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'No issues found.'}},
+    {'type': 'turn.completed'},
+))
+assert pf.get('completed') is False and pf.get('reasons') == ['malformed'] and vr == 'VERDICT: NONE', (pf, vr)
+
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'turn.started'},
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'No issues found.'}},
+    {'type': 'turn.completed'},
+))
+assert pf.get('completed') is False and pf.get('reasons') == ['duplicate-turn'] and vr == 'VERDICT: NONE', (pf, vr)
+
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'No issues found.'}},
+    {'type': 'turn.completed'},
+    {'type': 'item.completed', 'item': {'id': 'w2', 'type': 'error', 'message': '完了後の警告も失敗'}},
+))
+assert pf.get('completed') is False and pf.get('reasons') == ['event-after-completed'] and vr == 'VERDICT: NONE', (pf, vr)
+
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'No issues found.'}},
+    {'type': 'turn.completed'},
+), rc=2)
+assert rc == 2 and pf.get('completed') is False and pf.get('reasons') == ['rc-nonzero'] and vr == 'VERDICT: NONE', (rc, pf, vr)
+
+rc, pf, vr, _ = run_stream(jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': '   \n\t  '}},
+    {'type': 'turn.completed'},
+))
+assert pf.get('completed') is False and pf.get('reasons') == ['empty-body'] and vr == 'VERDICT: NONE', (pf, vr)
+
+rc, pf, vr, _ = run_stream(b'{"type":"turn.started"}\n\xff\xfe\n')
+assert pf.get('completed') is False and 'unicode' in pf.get('reasons', []) and vr == 'VERDICT: NONE', (pf, vr)
+
+# 5. 古い形式の completion.json（completed と sha256 のみ）も今までどおり読める
+legacy_body = work / 'legacy.md'
+legacy_proof = work / 'legacy.proof.json'
+legacy_bytes = b'No issues found.\n'
+legacy_body.write_bytes(legacy_bytes)
+legacy_proof.write_text(json.dumps({'completed': True, 'sha256': hashlib.sha256(legacy_bytes).hexdigest()}), encoding='utf-8')
+code = 'LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; lanes_codex_verdict "$2" "$3"'
+assert subprocess.run(['zsh', '-fc', code, '_', str(lanes), str(legacy_body), str(legacy_proof)], capture_output=True, text=True, check=True).stdout.strip() == 'VERDICT: CLEAN'
+legacy_proof.write_text(json.dumps({'completed': False, 'sha256': hashlib.sha256(legacy_bytes).hexdigest()}), encoding='utf-8')
+assert subprocess.run(['zsh', '-fc', code, '_', str(lanes), str(legacy_body), str(legacy_proof)], capture_output=True, text=True, check=True).stdout.strip() == 'VERDICT: NONE'
+
+# 5b. lanes_codex_proof_meta の境界値（旧形式・欠損・ハッシュ不一致・後回し票失敗・汚染値の除外）
+meta_code = 'LANES_DIR="$1"; source "$LANES_DIR/_common.sh"; lanes_codex_proof_meta "$2" "$3" "$4" "$5"'
+def proof_meta(bpath, ppath, crc=0, ferr=0):
+    out = subprocess.run(['zsh', '-fc', meta_code, '_', str(lanes), str(bpath), str(ppath), str(crc), str(ferr)],
+                         capture_output=True, text=True, check=True).stdout.splitlines()
+    return dict(line.split('=', 1) for line in out if '=' in line)
+assert proof_meta(legacy_body, legacy_proof) == {'reason': 'incomplete-proof', 'warning': ''}
+assert proof_meta(legacy_body, work / 'missing.json', crc=2) == {'reason': 'no-completion-proof,rc-nonzero', 'warning': ''}
+legacy_proof.write_text(json.dumps({'completed': True, 'sha256': '00'}), encoding='utf-8')
+assert proof_meta(legacy_body, legacy_proof) == {'reason': 'sha256-mismatch', 'warning': ''}
+legacy_proof.write_text(json.dumps({'completed': True, 'sha256': hashlib.sha256(legacy_bytes).hexdigest()}), encoding='utf-8')
+assert proof_meta(legacy_body, legacy_proof, ferr=1) == {'reason': 'followups-write-failed', 'warning': ''}
+# 自由文・改行を含む不正な reasons や bool の warnings は採用しない
+legacy_proof.write_text(json.dumps({'completed': False, 'sha256': '00', 'reasons': ['turn-failed', 'free text!', 'bad\nline'], 'warnings': True, 'warning': 'ignored'}), encoding='utf-8')
+assert proof_meta(legacy_body, legacy_proof) == {'reason': 'turn-failed', 'warning': ''}
+
+# 6. run-codex-review.sh + stubs/codex での証跡・.done・lanes-status.sh の検証
+stubs = lanes / 'tests' / 'stubs'
+home = work / 'home'
+(home / '.config').mkdir(parents=True, exist_ok=True)
+repo = work / 'repo'
+repo.mkdir()
+subprocess.run(['git', '-C', str(repo), 'init', '-q', '-b', 'main'], check=True)
+assert os.path.realpath(subprocess.check_output(['git', '-C', str(repo), 'rev-parse', '--show-toplevel'], text=True).strip()) == os.path.realpath(str(repo))
+subprocess.run(['git', '-C', str(repo), 'config', 'user.name', 'Test User'], check=True)
+subprocess.run(['git', '-C', str(repo), 'config', 'user.email', 'you@example.com'], check=True)
+(repo / '.gitignore').write_text('logs/\n', encoding='utf-8')
+(repo / 'a.txt').write_text('1\n', encoding='utf-8')
+subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
+subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'test: 初期'], check=True)
+base = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+subprocess.run(['git', '-C', str(repo), 'update-ref', 'refs/remotes/origin/develop', base], check=True)
+(repo / 'a.txt').write_text('2\n', encoding='utf-8')
+subprocess.run(['git', '-C', str(repo), 'add', 'a.txt'], check=True)
+subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'feat: 変更'], check=True)
+prompt = work / 'prompt.md'
+prompt.write_text('差分をレビューする。\n', encoding='utf-8')
+
+base_env = {k: v for k, v in os.environ.items() if not k.startswith(('LANES_', 'CHK_', 'STUB_'))}
+base_env.update({
+    'HOME': str(home),
+    'PATH': f"{stubs}:{os.environ.get('PATH', '')}",
+    'LANES_CONF': str(work / 'no-such.conf'),
+    'LANES_TOOLS': 'claude codex',
+    'CODEX_BIN': str(stubs / 'codex'),
+    'CLAUDE_BIN': str(stubs / 'claude'),
+    'LANES_NOTIFY': '0',
+    'LANES_SCRATCH_ROOT': str(work / 'scratch'),
+    'TMPDIR': str(work) + '/',
+    'LANES_SCRATCH': str(work),
+    'XDG_CONFIG_HOME': str(home / '.config'),
+    'XDG_STATE_HOME': str(work / 'state'),
+    'CHK_CACHE': str(work / 'chk-cache' / 'passed.tsv'),
+})
+def run_review(label, events_bytes, *, rc=0):
+    env = dict(base_env, STUB_CODEX_REVIEW_EVENTS=events_bytes.decode('utf-8'), STUB_CODEX_REVIEW_RC=str(rc))
+    r = subprocess.run(['zsh', '-f', str(lanes / 'run-codex-review.sh'), str(repo), str(prompt), label, '--base', 'origin/develop', '--round', '1', '--force'],
+                       env=env, capture_output=True, text=True, timeout=60)
+    ev_path = repo / 'logs' / f'{label}.evidence.md'
+    assert ev_path.exists(), (label, r.returncode, r.stdout, r.stderr)
+    ev = ev_path.read_text(encoding='utf-8')
+    dn = (repo / 'logs' / f'{label}.done').read_text(encoding='utf-8')
+    st = subprocess.run(['zsh', '-f', str(lanes / 'lanes-status.sh'), str(repo), label], env=base_env, capture_output=True, text=True)
+    return r.returncode, ev, dn, st
+
+# 6a. 警告 2 件 + NEEDS_FIX 本文 → EXIT:0・VERDICT: NEEDS_FIX・証跡に警告行あり・理由行なし
+rc, ev, dn, st = run_review('warn-nf-r1', jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'w1', 'type': 'error', 'message': 'AGENTS.md truncated\\npath\\dir\n2行目'}},
+    {'type': 'item.completed', 'item': {'id': 'w2', 'type': 'error', 'message': '2件目'}},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': f'- [P2] 修正が必要\n{checks_skip}\nVERDICT: NEEDS_FIX'}},
+    {'type': 'turn.completed'},
+))
+assert rc == 0 and 'EXIT:0\nVERDICT: NEEDS_FIX\n' in dn and 'reason=' not in dn, (rc, dn)
+assert '- Codex の警告 2 件: AGENTS.md truncated\\npath\\dir 2行目\n' in ev and '判定なしの理由' not in ev, ev
+assert st.returncode == 0 and st.stdout.startswith('DONE'), st.stdout
+
+# 6b. 警告 1 件 + CLEAN 本文 → EXIT:0・VERDICT: CLEAN・証跡に警告行あり
+rc, ev, dn, st = run_review('warn-clean-r1', jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'w1', 'type': 'error', 'message': 'AGENTS.md truncated'}},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'No issues found.'}},
+    {'type': 'turn.completed'},
+))
+assert rc == 0 and 'EXIT:0\nVERDICT: CLEAN\n' in dn and '- Codex の警告 1 件: AGENTS.md truncated\n' in ev, (rc, dn, ev)
+
+# 6c. 警告 + turn.completed 欠落（末尾 NEEDS_FIX でも NONE）→ EXIT:3・証跡と .done に理由・証跡に警告
+rc, ev, dn, st = run_review('warn-noturn-r1', jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'w1', 'type': 'error', 'message': 'AGENTS.md truncated'}},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': '- [P1] 指摘\nVERDICT: NEEDS_FIX'}},
+))
+assert rc == 3 and 'EXIT:3\nVERDICT: NONE\n' in dn and 'reason=no-turn-completed' in dn, (rc, dn)
+assert '- 判定なしの理由: no-turn-completed\n' in ev and '- Codex の警告 1 件: AGENTS.md truncated\n' in ev, ev
+assert st.returncode == 13 and 'reason=no-turn-completed' in st.stdout, st.stdout
+
+# 6d. turn.failed + 非 0 終了 → EXIT:1・理由が複数並び、自由文は出ない
+rc, ev, dn, st = run_review('fail-turn-r1', jlines(
+    {'type': 'turn.started'},
+    {'type': 'turn.failed', 'error': {'message': '秘密の詳細メッセージ'}},
+), rc=1)
+assert rc == 1 and 'EXIT:1\nVERDICT: NONE\n' in dn and 'reason=turn-failed,no-turn-completed,rc-nonzero,empty-body' in dn, (rc, dn)
+assert '- 判定なしの理由: turn-failed,no-turn-completed,rc-nonzero,empty-body\n' in ev, ev
+assert '秘密の詳細メッセージ' not in ev and '秘密の詳細メッセージ' not in dn, (ev, dn)
+
+# 6e. イベント列は完走（rc=0）だが本文の未閉鎖コード囲みで VERDICT: NONE → 理由は no-verdict-in-body（rc-nonzero にしない）
+rc, ev, dn, st = run_review('unclosed-body-r1', jlines(
+    {'type': 'turn.started'},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': '- [P2] 途切れ\n```ts\nconst a = 1'}},
+    {'type': 'turn.completed'},
+))
+assert rc == 3 and 'reason=no-verdict-in-body' in dn and 'rc-nonzero' not in dn and '- 判定なしの理由: no-verdict-in-body\n' in ev, (rc, dn, ev)
+
+# 6f. 最上位の error イベント → EXIT:3・VERDICT: NONE・理由 error-event
+rc, ev, dn, st = run_review('top-error-r1', jlines(
+    {'type': 'turn.started'},
+    {'type': 'error', 'message': '転記しない最上位エラー'},
+    {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'No issues found.'}},
+    {'type': 'turn.completed'},
+))
+assert rc == 3 and 'EXIT:3\nVERDICT: NONE\n' in dn and 'reason=error-event' in dn and '- 判定なしの理由: error-event\n' in ev, (rc, dn, ev)
+assert '転記しない最上位エラー' not in ev and '転記しない最上位エラー' not in dn, (ev, dn)
+PY_ISSUE103
+if (( issue103_rc == 0 )); then
+  pass=$(( pass + 1 )); print -- "ok   issue103-codex-warning-and-reasons"
+else
+  fail=$(( fail + 1 )); print -- "FAIL issue103-codex-warning-and-reasons"
+fi
 print -- "---- $pass passed, $fail failed"
 (( fail == 0 ))
