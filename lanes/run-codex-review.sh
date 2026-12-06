@@ -38,15 +38,15 @@ while (( $# )); do
     *) [[ -z "$label" ]] || lanes_die "label 二重: '$label' と '$1'"; label="$1"; shift ;;
   esac
 done
-prompt_arg="$prompt"
-wt="${wt:A}"; prompt="${prompt:A}"
+wt="${wt:A}"
 [[ -n "$label" ]] || label="${prompt:t:r}"
 lanes_require_label "$label"
 lanes_python_require "$wt"
 logdir="$wt/logs"
 # 系列の記録（再利用の記録・後回し票・「使い回し禁止」の印）は label では名前が決まらないので、ランチャの記録の台帳へ名前で載せる
 series="$(rvd_series "$label")"
-lanes_require_prompt_name "$logdir" "$label" "$dry" "$prompt_arg" "$prompt" prompt.md dry-run.prompt.md stderr.log last.md completion.json "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+lanes_require_prompt_name "$logdir" "$label" "$prompt" prompt.md dry-run.prompt.md stderr.log last.md completion.json "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+prompt="$REPLY"
 # ここから排他を取るまでの誤り（--mode・--round の値など）は、取れれば今回の .done に残す
 lanes_early_target "$wt" "$label" "$dry"
 lanes_require_worktree "$wt"

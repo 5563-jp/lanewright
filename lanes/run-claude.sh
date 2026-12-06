@@ -24,13 +24,13 @@ while (( $# )); do
     *) [[ -z "$label" ]] || lanes_die "label が 2 回: '$label' と '$1'"; label="$1"; shift ;;
   esac
 done
-prompt_arg="$prompt"
-wt="${wt:A}"; prompt="${prompt:A}"
+wt="${wt:A}"
 [[ -n "$label" ]] || label="${prompt:t:r}"
 lanes_require_label "$label"
 lanes_python_require "$wt"
 logdir="$wt/logs"
-lanes_require_prompt_name "$logdir" "$label" "$dry" "$prompt_arg" "$prompt" prompt.md dry-run.prompt.md stderr.log json
+lanes_require_prompt_name "$logdir" "$label" "$prompt" prompt.md dry-run.prompt.md stderr.log json
+prompt="$REPLY"
 # ここから排他を取るまでの誤りは、取れれば今回の .done に残す（前回の DONE を残したまま止まらない）
 lanes_early_target "$wt" "$label" "$dry"
 lanes_require_worktree "$wt"

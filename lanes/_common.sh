@@ -488,21 +488,32 @@ lanes_require_worktree() {
   git -C "$wt" rev-parse --verify -q HEAD >/dev/null 2>&1 || lanes_die "commit が 1 つも無い（HEAD 無し）: $wt"
 }
 
-# 渡された指示書の実体が、このランチャが logs/ に書く・回転する記録と同じなら起動前に EXIT:2 で止める（Issue #107）。
-# <logdir> <label> <dry-run なら 1> <元の引数> <解決後の prompt> [追加の拡張子 または file:<logs/ 直下の名前>...]
+# 指示書が実在する普通のファイルかの判定結果（ok / missing / notreg / unreadable）を受け取り、非 ok なら理由を出して 2 を返す。
+lanes_require_prompt_regular_ok() {
+  case "$1" in
+    ok) return 0 ;;
+    missing) ( print -ru2 -- "ERROR: 指示書が無い: $2" ) || true ;;
+    notreg)  ( print -ru2 -- "ERROR: 指示書が普通のファイルではない: $2" ) || true ;;
+    *)       ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $2" ) || true ;;
+  esac
+  return 2
+}
+
+# 渡された指示書から親のリンクを先にたどった実際のパスを 1 回決め、このランチャが logs/ に書く・回転する記録とのぶつかりと、
+# 指示書が実在する普通のファイルであることを、どの記録も作る前に確かめて REPLY に実際のパスを入れる（Issue #107）。
+# <logdir> <label> <元の prompt 引数> [追加の拡張子 または file:<logs/ 直下の名前>...]
 # 共通で確かめる記録: .lanes-records と <label>.{log,evidence.md,pid,done,lock}（prompt.md / dry-run.prompt.md は書くランチャだけで渡す）
 # ファイルを open せず（FIFO でも止まらない）、実在時は識別番号（st_dev, st_ino）、未作成時は親を realpath でたどったパスで照合する。
-# ぶつかったときは既存の記録を 1 つも動かさず・上書きせず、前回の .pid / .done が無く指示書が .done 等でもない通常起動のときだけ新しい .done を書く。
+# ぶつかったとき・指示書が無いまたは普通のファイルでないときは、.done を含めファイルを 1 つも作らず・動かさず EXIT:2 で止める。
 lanes_require_prompt_name() {
-  local logdir="$1" label="$2" dry="${3:-0}" raw="$4" resolved="$5"; shift 5
-  local out="" hit="" can_done="" msg="" done_body=""
-  if ! out="$("$LANES_PY" -I - "$logdir" "$label" "$raw" "$resolved" "$@" <<'PY'
-import os, stat, sys
-logdir, label, raw, resolved = sys.argv[1:5]
+  local logdir="$1" label="$2" raw="$3"; shift 3
+  local out="" hit="" state="" rest=""
+  if ! out="$("$LANES_PY" -I - "$logdir" "$label" "$raw" "$@" <<'PY'
+import errno, os, stat, sys
+logdir, label, raw = sys.argv[1:4]
 COMMON = ("log", "evidence.md", "pid", "done", "lock")
-NO_DONE = {".lanes-records", f"{label}.lock", f"{label}.pid", f"{label}.done"}
 names = [f"{label}.{s}" for s in COMMON] + [".lanes-records"]
-for arg in sys.argv[5:]:
+for arg in sys.argv[4:]:
     names.append(arg[5:] if arg.startswith("file:") else f"{label}.{arg}")
 names = list(dict.fromkeys(names))
 def leaf_path(p):
@@ -537,8 +548,9 @@ def inspect_path(p):
         except OSError:
             break
         cur = target if os.path.isabs(target) else os.path.join(os.path.dirname(leaf), target)
-    paths.add(os.path.realpath(cur))
-    return real, links, paths
+    final = os.path.realpath(cur)
+    paths.add(final)
+    return real, links, paths, final
 def top_info(p):
     leaf = leaf_path(p)
     try:
@@ -550,58 +562,61 @@ def collides(a, b):
     if a[0] is not None and b[0] is not None:
         return a[0] == b[0] or bool(a[1] & b[1])
     return bool((a[1] & b[1]) or (a[2] & b[2]))
-p_infos = [inspect_path(raw)] + ([] if resolved == raw else [inspect_path(resolved)])
-p_tops = [top_info(raw)] + ([] if resolved == raw else [top_info(resolved)])
+p_info = inspect_path(raw)
+p_leaf, p_lk = top_info(raw)
 direct = None
 hits = []
 for name in names:
     cand = os.path.join(logdir, name)
     c_info = inspect_path(cand)
-    if any(collides(pi, c_info) for pi in p_infos):
+    if collides(p_info, c_info):
         hits.append(name)
         if direct is None:
             c_leaf, c_lk = top_info(cand)
-            for p_leaf, p_lk in p_tops:
-                if (c_lk is not None and p_lk is not None and c_lk == p_lk) or (c_lk is None and p_lk is None and c_leaf == p_leaf):
-                    direct = name
-                    break
+            if (c_lk is not None and p_lk is not None and c_lk == p_lk) or (c_lk is None and p_lk is None and c_leaf == p_leaf):
+                direct = name
 if hits:
     chosen = direct if direct in hits else hits[0]
-    can = "0" if any(n in NO_DONE for n in hits) else "1"
-    sys.stdout.buffer.write(os.fsencode(f"{can}:{chosen}"))
+    sys.stdout.buffer.write(os.fsencode(f"HIT:{chosen}"))
+    sys.exit(0)
+resolved = p_info[3]
+try:
+    st = os.stat(raw)
+except FileNotFoundError:
+    try:
+        os.lstat(raw)
+        state = "notreg"
+    except OSError:
+        state = "missing"
+except NotADirectoryError:
+    state = "missing"
+except OSError as e:
+    state = "notreg" if e.errno == errno.ELOOP else "unreadable"
+else:
+    if not stat.S_ISREG(st.st_mode):
+        state = "notreg"
+    else:
+        try:
+            rst = os.stat(resolved)
+        except OSError:
+            state = "unreadable"
+        else:
+            state = "ok" if stat.S_ISREG(rst.st_mode) and (rst.st_dev, rst.st_ino) == (st.st_dev, st.st_ino) else "unreadable"
+sys.stdout.buffer.write(os.fsencode(f"{state}:{resolved}."))
 PY
 )"; then
     ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $raw" ) || true
     exit 2
   fi
-  [[ -z "$out" ]] && return 0
-  can_done="${out%%:*}"; hit="${out#*:}"
-  msg="指示書の名前がランチャの記録（logs/$hit）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）"
-  ( print -ru2 -- "ERROR: $msg" ) || true
-  if [[ "$dry" != 1 && "$can_done" == 1 && -d "$logdir" && ! -L "$logdir" \
-     && ! -e "$logdir/$label.pid" && ! -L "$logdir/$label.pid" \
-     && ! -e "$logdir/$label.done" && ! -L "$logdir/$label.done" ]] \
-     && lanes_logdir_entries_ok "$logdir" 2>/dev/null; then
-    done_body="EXIT:2"$'\n'"VERDICT: NONE"$'\n'"finished=$(lanes_now)"$'\n'"elapsed_min=0"$'\n'"note=起動前の誤り: ${${msg//$'\n'/ }//$'\r'/ }"$'\n'
-    if "$LANES_PY" -I -c 'import os, sys
-d = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-try:
-    fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=d)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(os.fsencode(sys.argv[3]))
-    except BaseException:
-        try:
-            os.unlink(sys.argv[2], dir_fd=d)
-        except OSError:
-            pass
-        raise
-finally:
-    os.close(d)' "$logdir" "$label.done" "$done_body" 2>/dev/null; then
-      ( print -u2 -- "NOTE: 今回の失敗を $logdir/$label.done に残した（lanes-status.sh は FAILED を返す）" ) || true
-    fi
+  if [[ "$out" == HIT:* ]]; then
+    hit="${out#HIT:}"
+    ( print -ru2 -- "ERROR: 指示書の名前がランチャの記録（logs/$hit）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）" ) || true
+    exit 2
   fi
-  exit 2
+  [[ "$out" == *:* && "$out" == *. ]] || { ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $raw" ) || true; exit 2; }
+  state="${out%%:*}"; rest="${out#*:}"
+  typeset -g REPLY="${rest%.}"
+  lanes_require_prompt_regular_ok "$state" "$raw" || exit 2
 }
 
 lanes_require_prompt() {
