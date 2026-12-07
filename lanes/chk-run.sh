@@ -30,14 +30,24 @@
 # 問い合わせ（--query）: 確認コマンドを一切実行せず、記録も出力先も作らない（fetch もしない）。skip=same-tree になる条件
 #   （tree・入力の指紋・確認コマンドの指紋）をそのまま使い、記録に残した port と outdir で指紋を計算し直して照合する。
 #   使い回せる: 1 行目 reuse=yes、続けて head= / recorded= / check=（.lanes/check.sh か LANES_CHECK_CMD）を出して exit 0
-#   使えない  : reuse=no reason=<理由> を出して exit 1（no-check / no-record / cache-link / uncommitted / unresolvable / input-changed / state-error）
+#   使えない  : reuse=no reason=<理由> を出して exit 1（no-check / no-record / cache-link / uncommitted / unresolvable / input-changed /
+#               startup-env / state-error）。startup-env は設定（lanes.env）を読んだ後に bash の起動時に読む設定（BASH_ENV・ENV）が
+#               環境にあるとき。bash を起動し直さずに答える（呼び出し元が戻した秘密を持った bash がその設定を読まないように）
 #   使い方の誤り（worktree が無い・git でない・他の引数と組み合わせた）は exit 2
 #   指紋には環境変数も入るので、親が chk-run.sh を回したのと同じ環境から呼ぶ（レビューランチャは起動直後に呼ぶ）
 set -u
 # 設定ファイル（LANES_CONF）の LANES_CHECK_CMD / LANES_RUNS_ROOT などを受け取るため、最初の 1 回だけ zsh で
 # lanes.env を読み（設定キーが export される）、そのまま bash で自分を起動し直す。環境変数で渡した値は設定ファイルに勝つ
+# 問い合わせ（--query。下の引数の確かめと同じ形のときだけ）は、レビューランチャが値を戻した直後に呼ぶので、起動し直すシェルを
+# 固定の /bin/zsh -f・/bin/bash にし、設定を読んだ後に BASH_ENV・ENV が環境にあれば bash を起動せずに startup-env で答える。
+# 普通に回すとき（と使い方の誤り）は今までどおり（確認コマンドの環境は変えない）
 if [ -z "${LANES_CHK_ENV_LOADED:-}" ] && [ -f "$(dirname "$0")/lanes.env" ]; then
   export LANES_CHK_ENV_LOADED=1
+  if [ $# -eq 2 ] && [ -n "$1" ] && [ "$2" = "--query" ]; then
+    exec /bin/zsh -fc 'source "$1" || exit 2
+      if [[ "${parameters[BASH_ENV]-}" == *export* || "${parameters[ENV]-}" == *export* ]]; then print -r -- "reuse=no reason=startup-env"; exit 1; fi
+      shift; exec /bin/bash "$@"' chk-run "$(dirname "$0")/lanes.env" "$0" "$@"
+  fi
   exec zsh -fc 'source "$1" || exit 2; shift; exec bash "$@"' chk-run "$(dirname "$0")/lanes.env" "$0" "$@"
 fi
 usage="使い方: chk-run.sh <worktree> <port> <outdir> [--merge <ref>] [--force] / chk-run.sh <worktree> --query"

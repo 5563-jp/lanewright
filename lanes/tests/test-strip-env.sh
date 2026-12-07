@@ -1578,79 +1578,174 @@ grep -qx 'EXIT:2' "$wt/logs/ro-exp-spy.done" || fail "export + readonly 対象�
 [[ -f "$ro_spy_bin/spy.log" ]] || fail "記録処理の python3 / date スパイが呼ばれていない（検証用意の誤り）"
 grep -q '^python3:CLEAN$' "$ro_spy_bin/spy.log" || fail "lanes_early_target 等の python3 に readonly 秘密が漏れたか呼ばれていない: $(< "$ro_spy_bin/spy.log")"
 grep -q '^date:CLEAN$' "$ro_spy_bin/spy.log" || fail ".done 記録の date に readonly 秘密が漏れたか呼ばれていない: $(< "$ro_spy_bin/spy.log")"
-! grep -q 'LEAK=' "$ro_spy_bin/spy.log" || fail "失敗記録の子プロセスへ readonly の秘密値が漏れた: $(< "$ro_spy_bin/spy.log")"
+if grep -q 'LEAK=' "$ro_spy_bin/spy.log"; then fail "失敗記録の子プロセスへ readonly の秘密値が漏れた: $(< "$ro_spy_bin/spy.log")"; fi
 pass "先行除外と一覧除外の両方で readonly 変数は typeset -g +x で export が外れ、python3 や date 等の子へ値が渡らない"
 
-# 15-2. chk-run.sh --query 起動時は BASH_ENV・ENV を外して読ませず、export 時は指紋不一致で再実行（chk-run.sh 本実行の環境は不変）
+# 15-2. 起動時に読む設定（BASH_ENV・ENV）が環境・控え・設定ファイルにあれば、値を戻す前に（設定の読み直しで足されたときは
+#       chk-run.sh が bash を起動し直す前に）照合をやめ startup-env で断る（chk-run.sh 本実行の環境は不変）。
+#       起動時の設定以外の入力（作業ツリーのファイル・目印の変数・一覧・設定ファイルのパス）は記録の前にそろえ、同じ条件で
+#       reuse=yes になることを先に確かめてから、BASH_ENV・ENV を 1 つずつ足す（別の入力の違いで断られて通るのを防ぐ）
 mkrepo wt-bashenv; wt_be="$REPLY"
 print -r -- $'logs/\nevil-*.sh' > "$wt_be/.gitignore"
 "$GIT_BIN" -C "$wt_be" add .gitignore
 "$GIT_BIN" -C "$wt_be" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'test: ignore evil startup scripts'
 
-be_cache="$T/be-cache/passed.tsv"
-# 1) BASH_ENV 無しで先に chk-run.sh の成功記録を作る（後から BASH_ENV を足したときに古い記録と誤一致しないことも同時に確かめる）
-be_chk0="$(run_clean 30 \
-  CHK_CACHE="$be_cache" \
-  LANES_CHECK_CMD="/usr/bin/true" \
-  DUMMY_BE_SECRET="be-secret-value" \
-  -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_be" 49997 "$T/be-out0" 2>&1)"
-[[ "$be_chk0" == *'recorded=tree '* ]] || fail "BASH_ENV 検証の基準 chk-run.sh が記録しない: $be_chk0"
-
 be_mark="$T/bashenv-executed.log"
 env_mark="$T/env-executed.log"
-cat > "$wt_be/evil-bashenv.sh" <<'EOF'
+be_evil_be="$wt_be/evil-bashenv.sh"
+be_evil_env="$wt_be/evil-env.sh"
+cat > "$be_evil_be" <<'EOF'
 printf '%s\n' "${DUMMY_BE_SECRET:-UNSET}" >> "$TEST_BE_MARK"
 EOF
-cat > "$wt_be/evil-env.sh" <<'EOF'
+cat > "$be_evil_env" <<'EOF'
 printf '%s\n' "${DUMMY_BE_SECRET:-UNSET}" >> "$TEST_ENV_MARK"
 EOF
 be_list="$T/be-strip.list"
 printf '%s\n' BASH_ENV ENV DUMMY_BE_SECRET > "$be_list"
+# 設定ファイルは同じパスのまま中身だけを書き換える（指紋に入るのは export された値で、設定ファイルの中身ではない）
+be_conf="$T/be.conf"
+be_conf_base='# 起動時に読む設定なし（対照）'
+print -r -- "$be_conf_base" > "$be_conf"
+be_cache="$T/be-cache/passed.tsv"
+typeset -a be_envs=(
+  TEST_BE_MARK="$be_mark"
+  TEST_ENV_MARK="$env_mark"
+  CHK_CACHE="$be_cache"
+  LANES_CHECK_CMD="/usr/bin/true"
+  LANES_CONF="$be_conf"
+  LANES_STRIP_ENV_FILE="$be_list"
+  DUMMY_BE_SECRET="be-secret-value"
+)
+# POSIXLY_CORRECT は置かない（置くと bash が POSIX モードで BASH_ENV を読まなくなり、目印の確かめが効かなくなる）。
+# ENV は非対話の bash が読まないので、ENV の守りは d) の「照合を呼ばない」で確かめる
+be_chk0="$(run_clean 30 "${be_envs[@]}" -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_be" 49997 "$T/be-out0" 2>&1)"
+[[ "$be_chk0" == *'recorded=tree '* ]] || fail "BASH_ENV 検証の基準 chk-run.sh が記録しない: $be_chk0"
 
-for be_mode in "with-common" "dedup-only"; do
-  rm -f "$be_mark" "$env_mark"
-  be_q="$(run_clean 15 \
-    TEST_BE_MARK="$be_mark" \
-    TEST_ENV_MARK="$env_mark" \
-    CHK_CACHE="$be_cache" \
-    LANES_CHECK_CMD="/usr/bin/true" \
-    LANES_STRIP_ENV_FILE="$be_list" \
-    BASH_ENV="$wt_be/evil-bashenv.sh" \
-    ENV="$wt_be/evil-env.sh" \
-    POSIXLY_CORRECT=1 \
-    DUMMY_BE_SECRET="be-secret-value" \
-    -- /bin/zsh -fc '
-      set -euo pipefail
-      if [[ "$3" == "with-common" ]]; then
-        LANES_DIR="$1"; source "$1/_common.sh"
-        lanes_python_pin "$2"
-      fi
-      source "$1/review-dedup.zsh"
-      rvd_checks_query "$1" "$2"
-      print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
-    ' _ "$LANES_DIR" "$wt_be" "$be_mode")"
-  [[ ! -e "$be_mark" && ! -e "$env_mark" ]] || fail "[$be_mode] rvd_checks_query の bash が作業ツリー内の BASH_ENV / ENV を実行した"
-  [[ "$be_q" == "no:input-changed" ]] || fail "[$be_mode] BASH_ENV / ENV が export されているのに input-changed にならない: $be_q"
+# <with-common|dedup-only> <照合に使うキットのフォルダ> [足す環境 KEY=VAL ...] → "<RVD_CHECKS_REUSE>:<RVD_CHECKS_REASON>"
+# with-common = _common.sh を読んだランチャと同じ（一覧の BASH_ENV・ENV は外されて控えに入る）/ dedup-only = 設定を読まない呼び出し元
+be_query() {
+  local mode="$1" qdir="$2"; shift 2
+  run_clean 15 "${be_envs[@]}" "$@" -- /bin/zsh -fc '
+    set -euo pipefail
+    if [[ "$3" == "with-common" ]]; then
+      LANES_DIR="$1"; source "$1/_common.sh"
+      lanes_python_pin "$4"
+    fi
+    source "$1/review-dedup.zsh"
+    rvd_checks_query "$2" "$4"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$qdir" "$mode" "$wt_be"
+}
+be_marks_clear() { rm -f "$be_mark" "$env_mark"; }
+be_marks_none() { [[ ! -e "$be_mark" && ! -e "$env_mark" ]]; }
+
+# a) 対照: 起動時に読む設定が無ければ、同じ条件で記録を使い回せる
+for be_mode in with-common dedup-only; do
+  be_marks_clear
+  be_q="$(be_query "$be_mode" "$LANES_DIR")" || fail "[$be_mode] 対照の照合が失敗した"
+  [[ "$be_q" == "yes:" ]] || fail "[$be_mode] 起動時の設定が無くほかの入力が記録と同じなのに使い回せない（検証の用意の誤り）: $be_q"
+  be_marks_none || fail "[$be_mode] 対照で起動時の設定のファイルが動いた（検証の用意の誤り）"
 done
 
-# run-review.sh でも作業ツリー内の BASH_ENV / ENV を一切動かさず、input-changed として使い回さないこと
-rm -f "$be_mark" "$env_mark"
-run_clean 60 \
-  TEST_BE_MARK="$be_mark" \
-  TEST_ENV_MARK="$env_mark" \
-  CHK_CACHE="$be_cache" \
-  LANES_CHECK_CMD="/usr/bin/true" \
-  LANES_STRIP_ENV_FILE="$be_list" \
-  BASH_ENV="$wt_be/evil-bashenv.sh" \
-  ENV="$wt_be/evil-env.sh" \
-  DUMMY_BE_SECRET="be-secret-value" \
-  -- /bin/zsh -f "$LANES_DIR/run-review.sh" "$wt_be" "$T/prompt.md" rev-be-r1 --base origin/develop --round 1 >/dev/null 2>&1
-[[ ! -e "$be_mark" && ! -e "$env_mark" ]] || fail "run-review.sh の照合で作業ツリー内の BASH_ENV / ENV が実行された"
-grep -qx 'EXIT:0' "$wt_be/logs/rev-be-r1.done" || fail "BASH_ENV 付き run-review.sh が EXIT:0 で終わらない"
-grep -q '親の chk-run の記録は使わない: input-changed' "$wt_be/logs/rev-be-r1.evidence.md" \
-  || fail "BASH_ENV export 時に run-review.sh が input-changed にならない: $(grep '必須検証' "$wt_be/logs/rev-be-r1.evidence.md" || true)"
+# b) 環境に BASH_ENV だけ・ENV だけを足す（with-common は控えの道、dedup-only は今の環境の道）
+for be_mode in with-common dedup-only; do
+  for be_add in "BASH_ENV=$be_evil_be" "ENV=$be_evil_env"; do
+    be_marks_clear
+    be_q="$(be_query "$be_mode" "$LANES_DIR" "$be_add")" || fail "[$be_mode ${be_add%%=*}] 照合が失敗した"
+    be_marks_none || fail "[$be_mode ${be_add%%=*}] 照合の bash が作業ツリー内の起動時の設定を実行した"
+    [[ "$be_q" == "no:startup-env" ]] || fail "[$be_mode ${be_add%%=*}] 環境に起動時の設定があるのに startup-env で断らない: $be_q"
+  done
+done
 
-# 2) chk-run.sh を普通に回すときは BASH_ENV を変えず確認コマンドの環境にそのまま残し、同じ BASH_ENV でレビューを呼ぶと照合では動かさず input-changed に倒れること
+# c) 設定ファイル（lanes.conf）で BASH_ENV だけ・ENV だけを export する（dedup-only は chk-run.sh が読み直した後の道、
+#    with-common はランチャ自身が読んだ設定が控えに入る道）
+for be_line in "export BASH_ENV=${(qq)be_evil_be}" "export ENV=${(qq)be_evil_env}"; do
+  print -r -- "$be_line" > "$be_conf"
+  for be_mode in with-common dedup-only; do
+    be_marks_clear
+    be_q="$(be_query "$be_mode" "$LANES_DIR")" || fail "[$be_mode 設定 ${${be_line#export }%%=*}] 照合が失敗した"
+    be_marks_none || fail "[$be_mode 設定 ${${be_line#export }%%=*}] chk-run.sh が起動し直した bash が作業ツリー内の起動時の設定を実行した"
+    [[ "$be_q" == "no:startup-env" ]] || fail "[$be_mode 設定 ${${be_line#export }%%=*}] 設定ファイルに起動時の設定があるのに startup-env で断らない: $be_q"
+  done
+done
+# 読み直しのときだけ足す設定（ランチャが読んだときには無く、chk-run.sh が読み直したときだけ BASH_ENV を export する）
+print -r -- "if [[ -n \"\${LANES_CHK_ENV_LOADED:-}\" ]]; then export BASH_ENV=${(qq)be_evil_be}; fi" > "$be_conf"
+be_marks_clear
+be_q="$(be_query with-common "$LANES_DIR")" || fail "[読み直しで足す設定] 照合が失敗した"
+be_marks_none || fail "[読み直しで足す設定] chk-run.sh が起動し直した bash が作業ツリー内の BASH_ENV を実行した"
+[[ "$be_q" == "no:startup-env" ]] || fail "[読み直しで足す設定] 設定の読み直しで BASH_ENV が足されたのに startup-env で断らない: $be_q"
+print -r -- "$be_conf_base" > "$be_conf"
+
+# d) 照合を呼ばない（値も戻さない）こと: 呼ばれたら印を残す偽の chk-run.sh を置いたフォルダを渡す。
+#    ENV は非対話の bash が読まないため、本物の chk-run.sh では「呼ばれたか」が目印に出ず、chk-run.sh 側の守りが同じ理由を返して隠す
+be_spy_dir="$T/be-spy-lanes"; mkdir -p "$be_spy_dir"
+be_spy_mark="$T/be-spy-called.log"
+cat > "$be_spy_dir/chk-run.sh" <<'EOF'
+printf 'called\n' >> "$TEST_BE_SPY_MARK"
+echo "reuse=no reason=spy-called"
+exit 1
+EOF
+rm -f "$be_spy_mark"
+be_q="$(be_query dedup-only "$be_spy_dir" TEST_BE_SPY_MARK="$be_spy_mark")" || fail "[偽の chk-run.sh] 対照の照合が失敗した"
+[[ -e "$be_spy_mark" && "$be_q" == "no:spy-called" ]] || fail "[偽の chk-run.sh] 起動時の設定が無いのに呼ばれない（検証の用意の誤り）: $be_q"
+for be_mode in with-common dedup-only; do
+  for be_add in "BASH_ENV=$be_evil_be" "ENV=$be_evil_env"; do
+    rm -f "$be_spy_mark"
+    be_q="$(be_query "$be_mode" "$be_spy_dir" "$be_add" TEST_BE_SPY_MARK="$be_spy_mark")" || fail "[偽の chk-run.sh $be_mode ${be_add%%=*}] 照合が失敗した"
+    [[ ! -e "$be_spy_mark" ]] || fail "[$be_mode ${be_add%%=*}] 起動時の設定があるのに照合（chk-run.sh --query）を呼んだ"
+    [[ "$be_q" == "no:startup-env" ]] || fail "[偽の chk-run.sh $be_mode ${be_add%%=*}] startup-env で断らない: $be_q"
+  done
+done
+
+# e) chk-run.sh の問い合わせでの起動し直しは、PATH の zsh・bash ではなく固定の /bin/zsh -f・/bin/bash を使う
+#    （普通に回すときは今までどおり PATH の zsh・bash）。呼ばれたら印を残して本物へつなぐ zsh・bash を PATH の先頭に置き、
+#    同じ PATH で記録してから照合する（PATH とその bash は指紋に入るため）
+be_shbin="$T/be-shell-spy"; mkdir -p "$be_shbin"
+for sh_name in zsh bash; do
+  cat > "$be_shbin/$sh_name" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(basename dirname);
+my $me = basename($0);
+if (open(my $fh, '>>', dirname($0) . "/$me-called.log")) {
+  print $fh ((defined $ARGV[3] && $ARGV[3] =~ m{/lanes\.env\z}) ? "reexec" : "other"), "\n";
+  close($fh);
+}
+exec "/bin/$me", @ARGV;
+exit 98;
+EOF
+  chmod +x "$be_shbin/$sh_name"
+done
+typeset -a be_spy_envs=("${be_envs[@]}" CHK_CACHE="$T/be-cache3/passed.tsv" PATH="$be_shbin:$clean_path")
+rm -f "$be_shbin/zsh-called.log" "$be_shbin/bash-called.log"
+be_chk3="$(run_clean 30 "${be_spy_envs[@]}" -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_be" 49997 "$T/be-out3" 2>&1)"
+[[ "$be_chk3" == *'recorded=tree '* ]] || fail "PATH に印付きの zsh・bash を置いた chk-run.sh が記録しない: $be_chk3"
+[[ -f "$be_shbin/bash-called.log" ]] && grep -qx 'reexec' "$be_shbin/zsh-called.log" \
+  || fail "普通に回す chk-run.sh が今までどおり PATH の zsh・bash で起動し直していない（検証の用意の誤り）"
+rm -f "$be_shbin/zsh-called.log" "$be_shbin/bash-called.log"
+be_q="$(run_clean 15 "${be_spy_envs[@]}" -- /bin/zsh -fc '
+  set -euo pipefail
+  source "$1/review-dedup.zsh"
+  rvd_checks_query "$1" "$2"
+  print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+' _ "$LANES_DIR" "$wt_be")" || fail "[固定シェル] 照合が失敗した"
+[[ "$be_q" == "yes:" ]] || fail "[固定シェル] 同じ PATH で記録したのに使い回せない（検証の用意の誤り）: $be_q"
+[[ ! -e "$be_shbin/bash-called.log" ]] || fail "chk-run.sh の問い合わせが PATH の bash で起動し直した"
+if [[ -e "$be_shbin/zsh-called.log" ]] && grep -qx 'reexec' "$be_shbin/zsh-called.log"; then
+  fail "chk-run.sh の問い合わせが PATH の zsh で設定を読み直した"
+fi
+
+# run-review.sh でも作業ツリー内の BASH_ENV / ENV を一切動かさず、startup-env として使い回さないこと
+be_marks_clear
+run_clean 60 "${be_envs[@]}" BASH_ENV="$be_evil_be" ENV="$be_evil_env" \
+  -- /bin/zsh -f "$LANES_DIR/run-review.sh" "$wt_be" "$T/prompt.md" rev-be-r1 --base origin/develop --round 1 >/dev/null 2>&1
+be_marks_none || fail "run-review.sh の照合で作業ツリー内の BASH_ENV / ENV が実行された"
+grep -qx 'EXIT:0' "$wt_be/logs/rev-be-r1.done" || fail "BASH_ENV 付き run-review.sh が EXIT:0 で終わらない"
+grep -q '親の chk-run の記録は使わない: startup-env' "$wt_be/logs/rev-be-r1.evidence.md" \
+  || fail "BASH_ENV export 時に run-review.sh が startup-env にならない: $(grep '必須検証' "$wt_be/logs/rev-be-r1.evidence.md" || true)"
+
+# 2) chk-run.sh を普通に回すときは BASH_ENV を変えず確認コマンドの環境にそのまま残し、同じ BASH_ENV でレビューを呼ぶと照合では動かさず startup-env で断ること
 safe_be_file="$T/safe-bashenv.sh"
 safe_be_mark="$T/safe-bashenv-mark"
 cat > "$safe_be_file" <<'EOF'
@@ -1680,9 +1775,9 @@ run_clean 60 \
   BASH_ENV="$safe_be_file" \
   -- /bin/zsh -f "$LANES_DIR/run-review.sh" "$wt_be" "$T/prompt.md" rev-be-r2 --base origin/develop --round 2 --force >/dev/null 2>&1
 [[ ! -e "$safe_be_mark" ]] || fail "run-review.sh の照合中に BASH_ENV のファイルが読まれた"
-grep -q '親の chk-run の記録は使わない: input-changed' "$wt_be/logs/rev-be-r2.evidence.md" \
-  || fail "同じ BASH_ENV を export した run-review.sh が安全側（input-changed）に倒れない"
-pass "照合の chk-run.sh --query だけ BASH_ENV・ENV を外して起動ファイルを読ませず、export 時は input-changed に倒し、chk-run.sh 本実行の環境は変えない"
+grep -q '親の chk-run の記録は使わない: startup-env' "$wt_be/logs/rev-be-r2.evidence.md" \
+  || fail "同じ BASH_ENV を export した run-review.sh が startup-env で断らない"
+pass "起動時に読む設定（BASH_ENV・ENV）が環境・控え・設定ファイルにあれば、値を戻す前・bash を起動し直す前に照合をやめ startup-env で断り、chk-run.sh 本実行の環境は変えない"
 
 # 15-3. 呼び出し元が dir・root・cand・real・bash_bin・target_zsh・_lanes_pinned_shell を export していても、照合の環境と振り分け先へ渡す環境が変わらない
 mkrepo wt-noshadow; wt_ns="$REPLY"
