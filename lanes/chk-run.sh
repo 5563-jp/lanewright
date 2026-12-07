@@ -35,23 +35,26 @@
 #               環境にあるとき。bash も git も、子のプロセスを 1 つも起動せずに答える（呼び出し元が戻した秘密を持った bash がその設定を
 #               読まないように）。確認コマンドや記録を見る前に決まるので、ほかの理由（no-check も）より先に出る
 #   使い方の誤り（worktree が無い・git の作業ツリーでない・他の引数と組み合わせた）は exit 2。startup-env で答えるときは
-#   worktree のフォルダがあるかだけを確かめ（無ければ exit 2）、git の作業ツリーかは確かめずに startup-env で答える
+#   フォルダを移らずに worktree のフォルダがあって入れるかだけを確かめ（無ければ exit 2）、git の作業ツリーかは確かめずに startup-env で答える
 #   指紋には環境変数も入るので、親が chk-run.sh を回したのと同じ環境から呼ぶ（レビューランチャは起動直後に呼ぶ）
 set -u
 # 設定ファイル（LANES_CONF）の LANES_CHECK_CMD / LANES_RUNS_ROOT などを受け取るため、最初の 1 回だけ zsh で
 # lanes.env を読み（設定キーが export される）、そのまま bash で自分を起動し直す。環境変数で渡した値は設定ファイルに勝つ
 # 問い合わせ（--query。下の引数の確かめと同じ形のときだけ）は、レビューランチャが値を戻した直後に呼ぶので、起動し直すシェルを
 # 固定の /bin/zsh -f・/bin/bash にし、設定を読んだ後に BASH_ENV・ENV が環境にあれば startup-env で答える。この分かれ道では
-# 子のプロセス（bash・git など）もコマンド置換も使わず、シェルの組み込みの cd で worktree のフォルダがあるかだけを確かめ、
+# 子のプロセス（bash・git など）もコマンド置換も使わず、フォルダも移らずに（cd すると zsh が chpwd などを自動で呼ぶので）、
+# シェルの判定（[[ -d … && -x … ]]）だけで worktree のフォルダがあって入れるかを確かめ、
 # 無ければ下の bash 側と同じ文言で exit 2 にする（パスの指定ミスを照合の不一致 exit 1 と取り違えないように）。
 # git の作業ツリーかは確かめない（確かめるには git を起動するので。startup-env は使い回さない答えなので、記録を誤って使う道は無い）。
+# 設定ファイル（LANES_CONF）は利用者自身のコードとして読む。設定ファイルが定義した関数・フック（chpwd・zshexit など）や
+# 動かすコマンドは守る対象の外（.lanes/accepted-limitations.md）。
 # 普通に回すとき（と使い方の誤り）は今までどおり（確認コマンドの環境は変えない）
 if [ -z "${LANES_CHK_ENV_LOADED:-}" ] && [ -f "$(dirname "$0")/lanes.env" ]; then
   export LANES_CHK_ENV_LOADED=1
   if [ $# -eq 2 ] && [ -n "$1" ] && [ "$2" = "--query" ]; then
     exec /bin/zsh -fc 'source "$1" || exit 2
       if [[ "${parameters[BASH_ENV]-}" == *export* || "${parameters[ENV]-}" == *export* ]]; then
-        cd -- "$3" >/dev/null 2>&1 || { print -ru2 -- "worktree が無い: $3"; exit 2; }
+        [[ -d "$3" && -x "$3" ]] || { print -ru2 -- "worktree が無い: $3"; exit 2; }
         print -r -- "reuse=no reason=startup-env"; exit 1
       fi
       shift; exec /bin/bash "$@"' chk-run "$(dirname "$0")/lanes.env" "$0" "$@"
@@ -109,8 +112,9 @@ wt=$(pwd -P) || exit 2
 if [ -e "$wt/.git" ]; then
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 fi
-# 終了コードだけでなく答えが true かを見る（<リポ>/.git や GIT_DIR で作業ツリーの外を指したときは false を出して正常終了する）
-[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || { echo "git 作業ツリーではない: $wt" >&2; exit 2; }
+# git の成功と答えが true の両方を見る（<リポ>/.git や GIT_DIR で作業ツリーの外を指したときは false を出して正常終了する。
+# 答えを出した後に失敗したときも先へ進まない）
+inside=$(git rev-parse --is-inside-work-tree 2>/dev/null) && [ "$inside" = true ] || { echo "git 作業ツリーではない: $wt" >&2; exit 2; }
 # 生成物の定義は _common.sh に 1 か所だけある（cleanup-after-merge.sh と同じものを使う）。渡し方も _common.sh の lanes_generated_def:
 # 1 行目 = 作業ツリー直下から見たフォルダ（* は 1 段の名前）、2 行目 = ファイルの語尾、3 行目 = 作業ツリー直下のファイル名そのもの。
 # 設定ファイルの LANES_GENERATED_EXTRA_DIRS の誤り（lanes_generated_def が 2）は、理由を出したまま exit 2（問い合わせも同じ）。

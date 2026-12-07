@@ -353,9 +353,9 @@ zsh lanes/lanes-watch.sh --check
 - 一致条件は `skip=same-tree` と同じです（tree・入力の指紋・確認コマンドの指紋）。同じ tree の記録ごとに、その記録の port と outdir で指紋を計算し直して照合します（port・outdir の無い旧形式の記録は使いません）。
 - 使い回せる: 1 行目 `reuse=yes`、続けて `head=<記録の head 12 桁>` / `recorded=<記録の日時>` / `check=<.lanes/check.sh か LANES_CHECK_CMD>` を出して exit 0。
 - 使えない: `reuse=no reason=<理由>` を出して exit 1。理由は `no-check`（確認コマンドが未設定）/ `no-record`（同じ tree の記録が無い。`chk-run.sh` をまだ通していないか、通ったが記録できなかった。後者は `chk-run.sh` が `record=no reason=…` の行に理由を出している）/ `cache-link`（記録がリンク）/ `uncommitted`（未 commit の変更・変更検知を省く設定）/ `unresolvable`（確認コマンドや依存を確実に解決できない）/ `input-changed`（確認コマンド・環境変数・依存・ランチャの記録でない無視対象のファイルなどが記録と違う）/ `startup-env`（設定ファイルを読んだ後に `BASH_ENV`・`ENV`（bash が起動時に読む設定）が環境にある。bash も `git` も、子のプロセスを起動せずに答える）/ `state-error`。`startup-env` は確認コマンドや記録を見る前に決まるので、ほかの理由（`no-check` も）より先に出ます。
-- 使い方の誤り（worktree が無い・git の作業ツリーでない・余計な引数）は exit 2。`BASH_ENV`・`ENV` があって `startup-env` で答えるときは、子のプロセス（`git` など）を 1 つも起動しないので、worktree のフォルダが無ければ exit 2 にし、git の作業ツリーかは確かめずに `startup-env`（exit 1）で答えます。
+- 使い方の誤り（worktree が無い・git の作業ツリーでない・余計な引数）は exit 2。`BASH_ENV`・`ENV` があって `startup-env` で答えるときは、フォルダを移らず（`cd` せず）、子のプロセス（`git` など）を 1 つも起動しないので、worktree のフォルダが無い（か入れない）ときだけ exit 2 にし、git の作業ツリーかは確かめずに `startup-env`（exit 1）で答えます。
 - 入力の指紋には環境変数が入るので、`chk-run.sh` を回したのと同じ環境から呼びます。レビューの入口・ランチャだけが持つ制御の値（`LANES_ENTRY_PREFLIGHT`・`LANES_REVIEW_REUSE_CHECKS`・`LANES_REVIEW_REQUIRE_CHECKS`）は指紋に入れません。
-- 照合は、親の `chk-run.sh` と同じ環境（外しておいた鍵も戻した環境）で、PATH から道具（`dirname`・`zsh`・`git` など）を探して動かします。**PATH に作業ツリーの中の場所や相対の項目（`.`・空の項目）を入れないでください。** 親の `chk-run.sh` も同じ環境で確認コマンドを動かすので、照合の側だけでは守れません（このリポの受け入れ済みの限界）。
+- 照合は、親の `chk-run.sh` と同じ環境（外しておいた鍵も戻した環境）で、PATH から道具（`dirname`・`zsh`・`git` など）を探して動かします。**PATH に作業ツリーの中の場所や相対の項目（`.`・空の項目）を入れないでください。** 親の `chk-run.sh` も同じ環境で確認コマンドを動かすので、照合の側だけでは守れません（このリポの受け入れ済みの限界）。設定ファイル（`LANES_CONF`）も、利用者自身のコードとして同じ環境で読みます。設定ファイルが定義した関数・フック（`chpwd`・`zshexit`・`TRAPEXIT` など）や設定ファイルが動かすコマンドは守る対象の外なので、設定ファイルに秘密の値を外へ出すコードを書かないでください。
 
 ## 8. 全レーンで MCP を使わない
 

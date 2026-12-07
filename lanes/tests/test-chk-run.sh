@@ -151,7 +151,9 @@ for se in ENV= BASH_ENV=/dev/null; do
 done
 # 起動時の設定がある分かれ道では子のプロセスを 1 つも起動しない（git が bash 製のラッパーでも、値を戻した環境の bash がその設定を読まない）。
 # 作業ツリーの外に、呼ばれたら印を残して本物の git へつなぐ偽の git を置き、PATH の先頭にする。偽の git は /bin/sh で書く
-# （sh として起動した bash は BASH_ENV・ENV を読まないので、印は「呼ばれたか」だけを表す）。起動時の設定のファイルも、読まれたら印を残す
+# （sh として起動した bash は BASH_ENV・ENV を読まないので、印は「呼ばれたか」だけを表す）。起動時の設定のファイルも、読まれたら印を残す。
+# 設定ファイルは、フォルダを移ったときに zsh が自動で呼ぶ chpwd も定義する（この分かれ道ではフォルダを移らないので、呼ばれない）。
+# 作るスクリプトは固定の文面にし、一時パスはテスト専用の環境変数（TEST_SE_*）で渡す（パスの文字で文面が壊れないように）
 se_bin="$real_root/fake-git-bin"; mkdir -p "$se_bin"
 se_real_git=$(command -v git) || { echo "git が PATH に無い" >&2; exit 1; }
 cat > "$se_bin/git" <<'SH'
@@ -161,20 +163,28 @@ exec "$TEST_REAL_GIT" "$@"
 SH
 chmod +x "$se_bin/git"
 se_file="$real_root/startup-env-file.sh"
-case "$real_root" in *"'"*) echo "一時領域のパスに ' がある: $real_root" >&2; exit 1 ;; esac
-printf "echo read >> '%s'\n" "$real_root/startup-env-read.log" > "$se_file"
-printf "export BASH_ENV='%s'\n" "$se_file" > "$real_root/startup-env.conf"
-se_q() { env TEST_REAL_GIT="$se_real_git" PATH="$se_bin:$PATH" "$@" bash "$L/chk-run.sh" "$real_root/r" --query; }
+cat > "$se_file" <<'SH'
+echo read >> "$TEST_SE_READ_LOG"
+SH
+cat > "$real_root/startup-env.conf" <<'SH'
+export BASH_ENV="$TEST_SE_FILE"
+chpwd() { print -r -- called >> "$TEST_SE_CHPWD_LOG"; }
+SH
+se_q() {
+  env TEST_REAL_GIT="$se_real_git" TEST_SE_FILE="$se_file" TEST_SE_READ_LOG="$real_root/startup-env-read.log" \
+    TEST_SE_CHPWD_LOG="$real_root/startup-env-chpwd.log" PATH="$se_bin:$PATH" "$@" bash "$L/chk-run.sh" "$real_root/r" --query
+}
 rm -f "$se_bin/git-called.log"
 se_q >/dev/null 2>&1
 [ -s "$se_bin/git-called.log" ] && ok "問い合わせ: 起動時の設定が無ければ PATH の偽の git を呼ぶ（対照）" || ng "問い合わせ: 偽の git が PATH で拾われていない（検証の用意の誤り）"
 for se in "LANES_CONF=$real_root/startup-env.conf" "ENV=$se_file"; do
-  rm -f "$se_bin/git-called.log" "$real_root/startup-env-read.log"
+  rm -f "$se_bin/git-called.log" "$real_root/startup-env-read.log" "$real_root/startup-env-chpwd.log"
   o=$(se_q "$se" 2>&1); rc=$?
   { [ $rc = 1 ] && [ "$o" = "reuse=no reason=startup-env" ]; } \
     && ok "問い合わせ: ${se%%=*} で起動時の設定があれば startup-env（exit 1）" || ng "問い合わせ: ${se%%=*} で起動時の設定があるのに exit $rc: $o"
   [ ! -e "$se_bin/git-called.log" ] && ok "問い合わせ: ${se%%=*} で起動時の設定があれば git を起動しない" || ng "問い合わせ: ${se%%=*} で起動時の設定があるのに git を起動した"
   [ ! -e "$real_root/startup-env-read.log" ] && ok "問い合わせ: ${se%%=*} で起動時の設定のファイルを読まない" || ng "問い合わせ: ${se%%=*} で起動時の設定のファイルが読まれた"
+  [ ! -e "$real_root/startup-env-chpwd.log" ] && ok "問い合わせ: ${se%%=*} で起動時の設定があればフォルダを移らない（chpwd を呼ばない）" || ng "問い合わせ: ${se%%=*} で起動時の設定があるのにフォルダを移った（chpwd が呼ばれた）"
 done
 # 作業ツリーとして <リポ>/.git を渡すと、git は「作業ツリーの外」と答える（false・exit 0）。終了コードだけでなく答えを見て、使い方の誤り（exit 2）
 o=$(bash "$L/chk-run.sh" "$real_root/r/.git" --query 2>&1); rc=$?
@@ -184,6 +194,23 @@ o=$(bash "$L/chk-run.sh" "$real_root/r/.git" 49999 "$real_root/out-dotgit" 2>&1)
 { [ $rc = 2 ] && printf '%s\n' "$o" | grep -qF "git 作業ツリーではない: $real_root/r/.git" && ! printf '%s\n' "$o" | grep -q '^head='; } \
   && ok "<リポ>/.git を渡して普通に回すと exit 2" || ng "<リポ>/.git を渡して普通に回して exit $rc: $o"
 [ ! -e "$qmark" ] && ok "<リポ>/.git では確認コマンドを実行しない" || ng "<リポ>/.git で確認コマンドを実行した"
+# git が答えを出した後に失敗したら、答えが true でも作業ツリーとして扱わない（終了コードと答えの両方を見る）。
+# rev-parse --is-inside-work-tree のときだけ true を出して exit 3 で終わり、ほかは本物の git へつなぐ偽の git を、作業ツリーの外に置く
+gf_bin="$real_root/fail-git-bin"; mkdir -p "$gf_bin"
+cat > "$gf_bin/git" <<'SH'
+#!/bin/sh
+if [ "$#" = 2 ] && [ "$1" = rev-parse ] && [ "$2" = --is-inside-work-tree ]; then echo true; exit 3; fi
+exec "$TEST_REAL_GIT" "$@"
+SH
+chmod +x "$gf_bin/git"
+rm -f "$qmark"
+o=$(env TEST_REAL_GIT="$se_real_git" PATH="$gf_bin:$PATH" bash "$L/chk-run.sh" "$real_root/r" --query 2>&1); rc=$?
+{ [ $rc = 2 ] && printf '%s\n' "$o" | grep -qxF "git 作業ツリーではない: $real_root/r" && ! printf '%s\n' "$o" | grep -q '^reuse='; } \
+  && ok "問い合わせ: git が true を出して失敗したら exit 2" || ng "問い合わせ: git が true を出して失敗したのに exit $rc: $o"
+o=$(env TEST_REAL_GIT="$se_real_git" PATH="$gf_bin:$PATH" bash "$L/chk-run.sh" "$real_root/r" 49999 "$real_root/out-gitfail" 2>&1); rc=$?
+{ [ $rc = 2 ] && printf '%s\n' "$o" | grep -qxF "git 作業ツリーではない: $real_root/r" && ! printf '%s\n' "$o" | grep -q '^head='; } \
+  && ok "git が true を出して失敗したら、普通に回しても exit 2" || ng "git が true を出して失敗したのに、普通に回して exit $rc: $o"
+[ ! -e "$qmark" ] && ok "git が true を出して失敗したら確認コマンドを実行しない" || ng "git が true を出して失敗したのに確認コマンドを実行した"
 bash "$L/chk-run.sh" "$real_root/r" --query --force >/dev/null 2>&1; rc=$?; [ $rc = 2 ] && ok "問い合わせ: --force と組み合わせたら exit 2" || ng "問い合わせ: --force と組み合わせて exit $rc"
 export LANES_CHECK_CMD="$saved_cmd"
 
