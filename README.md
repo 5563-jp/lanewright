@@ -72,7 +72,7 @@ Mac に入れた Claude Code・Codex・Gemini（Antigravity CLI `agy`）の CLI�
 
 ### サブスクでログインしているか確かめる
 
-ランチャは**サブスクのログインでだけ**起動します。API キーが環境変数に入っていても、起動前に外します。接続先の上書き（`ANTHROPIC_BASE_URL`・`OPENAI_BASE_URL`）も外すので、司令塔のシェルをローカルのモデルや中継に向けていても、レーンはサブスクの正規の窓口へつなぎます（レーン自体をローカルのモデルで動かす使い方はできません。Codex の `~/.codex/config.toml` の `model_provider` は環境変数ではないので外せません。レーンで使うなら既定のままにしてください）。
+ランチャは**サブスクのログインでだけ**起動します。API キーが環境変数に入っていても、起動前に外します。自分のシェルにある独自の鍵の名前も、一覧ファイルを設定の `LANES_STRIP_ENV_FILE` で指せば同じように起動前に外せます（[docs/config.md](docs/config.md)）。接続先の上書き（`ANTHROPIC_BASE_URL`・`OPENAI_BASE_URL`）も外すので、司令塔のシェルをローカルのモデルや中継に向けていても、レーンはサブスクの正規の窓口へつなぎます（レーン自体をローカルのモデルで動かす使い方はできません。Codex の `~/.codex/config.toml` の `model_provider` は環境変数ではないので外せません。レーンで使うなら既定のままにしてください）。
 理由: API キーは使った分だけ請求され、並列で何本も回すと思わぬ金額になりやすいこと、鍵が漏れたときの被害が大きいこと、
 そしてログイン方法が混ざると「どのアカウントで動いたか」が分からなくなるからです。
 
@@ -257,8 +257,8 @@ zsh "$L/cleanup-after-merge.sh" ~/dev/_runs/my-app/hello --apply
 | プロンプトが大きすぎると止まる | 指示書に diff を貼っている。「自分で読め」と書き換える（上限は `LANES_PROMPT_MAX_BYTES`） |
 | cleanup が止まる | 未保存の変更・未追跡のファイル・実行中のレーンがある。表示された退避先と理由を見て片付けてから `--apply`（git が無視している `dist/` `build/` `out/` `.cloudflare/` などの生成物は、退避してそのまま続ける） |
 | 設定ファイルに書いた effort で動かない | 起動元のシェルが `CLAUDE_EFFORT` などを環境変数として持っている（アプリから起動したシェルに多い）。環境変数が設定ファイルより勝つ。ランチャは起動時に「注意: CLAUDE_EFFORT は環境変数の値「…」で動く …」を 1 行出す。設定の値に固定するなら、設定ファイルに `CLAUDE_EFFORT="xhigh"` と値をそのまま書く（[docs/config.md](docs/config.md)） |
-| レビューの証跡が「親の chk-run の記録は使わない」になる | 証跡の理由を見る。`no-record` は `chk-run.sh` をまだ通していないか、通ったが記録できなかった（`chk-run.sh` の出力の `record=no reason=…` に理由が出る。`.lanes/check.sh` の `exec <コマンド>` は記録できないので、`exec` を付けずに書く）。`input-changed` は記録の後で依存・環境変数・確認コマンドなどが変わった（`chk-run.sh` とレビューは同じシェルから呼ぶ）。ランチャの記録（`logs/` の直下のログや起動ログ）と、`detach-run.sh` を挟んで起動することは理由にならない |
-| レビューが「親の chk-run の記録を使えないので、レビューを起動しない」で止まる | `LANES_REVIEW_REQUIRE_CHECKS=1` のときの歯止め。表示された理由（`no-record` / `uncommitted` / `input-changed`）を解決して `chk-run.sh <worktree>` を通し（出力に `recorded=` が出ること。`record=no` と出るなら、通し直しても記録されないので、その行の理由を先に直す）、レビューをやり直す。確認を回せない事情がある起動だけ、`--allow-missing-checks` を付ける（[docs/config.md](docs/config.md)） |
+| レビューの証跡が「親の chk-run の記録は使わない」になる | 証跡の理由を見る。`no-record` は `chk-run.sh` をまだ通していないか、通ったが記録できなかった（`chk-run.sh` の出力の `record=no reason=…` に理由が出る。`.lanes/check.sh` の `exec <コマンド>` は記録できないので、`exec` を付けずに書く）。`input-changed` は記録の後で依存・環境変数・確認コマンドなどが変わった（`chk-run.sh` とレビューは同じシェルから呼ぶ）。`startup-env` は `BASH_ENV`・`ENV`（bash が起動時に読む設定）が環境か設定ファイルにあるので照合しなかった（両方を外せば使い回せる）。ランチャの記録（`logs/` の直下のログや起動ログ）と、`detach-run.sh` を挟んで起動することは理由にならない |
+| レビューが「親の chk-run の記録を使えないので、レビューを起動しない」で止まる | `LANES_REVIEW_REQUIRE_CHECKS=1` のときの歯止め。表示された理由（`no-record` / `uncommitted` / `input-changed`）を解決して `chk-run.sh <worktree>` を通し（出力に `recorded=` が出ること。`record=no` と出るなら、通し直しても記録されないので、その行の理由を先に直す）、レビューをやり直す。`startup-env`（`BASH_ENV`・`ENV` が環境か設定ファイルにある）は通し直しても直らないので、両方を外してから親の `chk-run.sh <worktree>` からやり直す（値は出ない）。確認を回せない事情がある起動だけ、`--allow-missing-checks` を付ける（[docs/config.md](docs/config.md)） |
 | auto-merge が CI を待たずに即マージした | そのリポジトリに必須チェック（ブランチ保護）が無い。保護を設定するか、`gh pr checks <PR> --watch --fail-fast` で緑を見てから手でマージする |
 
 ## アンインストール

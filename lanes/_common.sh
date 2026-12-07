@@ -1,36 +1,18 @@
-# zsh から source する共通処理（bash では使わない）。呼び出し側が LANES_DIR を設定し、set -euo pipefail 済みであること。
+# zsh から source する共通処理（bash では使わない）。LANES_DIR が空・未設定ならこのファイルの置き場所を使い、設定されていればその値を使う（ランチャは set -euo pipefail 済みで読む）。
 # 役割: 設定読み込み / 構成（使える道具）の点検 / サブスク確認 / API キー無害化 / ログ回転 / git 要約
 # zsh 固有の構文や設定を読み込む前に、別のシェルからの読み込みを止める。
 if [ -z "${ZSH_VERSION:-}" ]; then
   printf '%s\n' 'ERROR: _common.sh は zsh から source すること' >&2
   return 2 2>/dev/null || exit 2
 fi
-source "$LANES_DIR/lanes.env"
-
-# サブスク限定ルール: API キー経由で起動させない（従量課金の API キーではなく、各 CLI のサブスクのログインで動かす）
-# 一覧の 2 行目（ANTHROPIC_AUTH_TOKEN 以降）は、Claude の認証経路を API キー / 第三者基盤へ逸らす env（auth status の門は
-# ANTHROPIC_API_KEY を検知できないので unset が実質の担保）
-# 3 行目の接続先（ANTHROPIC_BASE_URL・OPENAI_BASE_URL）も外す。司令塔のシェルをローカルのモデルや中継に向けていても、
-# そこから起動したレーンはサブスクの正規の窓口へつなぐ（レーンはサブスク限定）
-typeset -ga LANES_AUTH_ENV_NAMES=(OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY RESEND_API_KEY XAI_API_KEY GROK_API_KEY
-  ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY ANTHROPIC_PROFILE
-  ANTHROPIC_BASE_URL OPENAI_BASE_URL)
-# 外す前の値（export されていたものだけ）を、export しない変数に持つ。使うのは chk-run.sh --query を親が chk-run.sh を回したのと
-# 同じ環境で呼ぶとき（指紋に環境変数が入る）と、レビューの入口がランチャへ同じ環境を渡すときだけ（lanes_with_caller_auth_env）。
-# CLI の子には渡さない・表示しない
-typeset -gA LANES_SAVED_AUTH_ENV=()
-for _lanes_k in "${LANES_AUTH_ENV_NAMES[@]}"; do
-  [[ "${parameters[$_lanes_k]-}" == *export* ]] && LANES_SAVED_AUTH_ENV[$_lanes_k]="${(P)_lanes_k}"
-done
-unset _lanes_k
-unset "${LANES_AUTH_ENV_NAMES[@]}"
-# 外す前の環境に戻す（今のシェルで export する。exec の直前か、$(...) / ( ) の子シェルの中だけで使う。CLI の子には使わない）
-lanes_restore_caller_auth_env() {
-  local k
-  for k in "${(@k)LANES_SAVED_AUTH_ENV}"; do export "$k=${LANES_SAVED_AUTH_ENV[$k]}"; done
-}
-# 外す前の環境に戻してコマンドを実行する（同じく子シェルの中で使う）
-lanes_with_caller_auth_env() { lanes_restore_caller_auth_env; "$@"; }
+[[ -n "${LANES_DIR:-}" ]] || typeset -g +x LANES_DIR="${${(%):-%x}:A:h}"
+# API キー・引き継ぎ名（LANES_STRIP_ENV_PINNED）の先行除外、lanes.env の読み込み、追加一覧（LANES_STRIP_ENV_FILE）の 1 回読み取りと除外は
+# lanes/_strip-env.zsh に集約する（python3 が使えない lanes-doctor.sh も同じ処理を通す）。関数の外で source し、失敗は if/else でそのまま返す
+if [[ "${zsh_eval_context:-}" == *file* ]]; then
+  if source "$LANES_DIR/_strip-env.zsh"; then :; else return $?; fi
+else
+  if source "$LANES_DIR/_strip-env.zsh"; then :; else exit $?; fi
+fi
 
 # 値（パスや渡された引数）に含まれる \ を特殊文字として読まないよう、print -r で出す
 lanes_die() { print -ru2 -- "ERROR: $*"; lanes_record_early_failure "$*"; exit 2; }
@@ -482,7 +464,8 @@ lanes_entry_preflight() {   # <worktree>
   [[ "${LANES_ENTRY_PREFLIGHT:-0}" == 1 ]] || return 0
   unset LANES_ENTRY_PREFLIGHT
   [[ -n "${1:-}" && -n "$LANES_PY" ]] || lanes_die "起動前点検に作業ツリーと固定した python3 を渡せない → 起動しない"
-  LANES_PY_FIXED="$LANES_PY" zsh -f "$LANES_DIR/lanes-doctor.sh" --quiet "$1" || lanes_die "起動前点検（lanes-doctor.sh）で足りないものがある → 起動しない"
+  [[ -f /bin/zsh && -x /bin/zsh ]] || lanes_die "/bin/zsh が無い → 起動しない"
+  LANES_PY_FIXED="$LANES_PY" /bin/zsh -f "$LANES_DIR/lanes-doctor.sh" --quiet "$1" || lanes_die "起動前点検（lanes-doctor.sh）で足りないものがある → 起動しない"
 }
 
 # <worktree> <gitdir> <共通の管理フォルダ> → git の制御ファイルの指紋（子の実行の前後で比べる）。
@@ -1411,6 +1394,8 @@ lanes_state_value() {   # <中身> <キー>
   done
   return 0
 }
+
+# API キー・引き継ぎ名・LANES_STRIP_ENV_FILE の無害化と復元関数（lanes_restore_caller_auth_env / lanes_with_caller_auth_env）は先頭の _strip-env.zsh にある
 
 # ---- ランチャの記録の台帳（logs/.lanes-records）----
 # chk-run.sh は、ランチャの記録（logs/ の直下の .pid・ログ・証跡・起動ログなど）を入力の指紋から外す。レーンを起動するたびに増えるので、

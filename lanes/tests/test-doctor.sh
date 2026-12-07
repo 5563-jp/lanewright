@@ -194,5 +194,33 @@ LANES_CONF="$T/gen-bad.conf" LANES_TOOLS="claude" doctor 2
 [[ "$OUT" == *"NG   生成物の追加（LANES_GENERATED_EXTRA_DIRS）の誤り: "*"packages/**/dist"* && "$OUT" == *"結果: 足りないもの 1 件"* ]] \
   || fail "** の生成物の追加の設定を NG にしない"
 pass "誤った生成物の追加の設定は、理由付きの NG で exit 2"
+# readonly の行がある設定ファイルで環境変数 LANES_GENERATED_EXTRA_DIRS を export したまま回すと、読み直し失敗の案内付き NG で exit 2（外せば ok）
+print -r -- 'readonly LANES_TEST_DOC_RO=1' > "$T/gen-ro.conf"
+print -r -- 'LANES_GENERATED_EXTRA_DIRS="packages/*/dist/"' >> "$T/gen-ro.conf"
+LANES_CONF="$T/gen-ro.conf" LANES_GENERATED_EXTRA_DIRS="apps/*/dist" LANES_TOOLS="claude" doctor 2
+[[ "$OUT" == *"NG   生成物の追加（LANES_GENERATED_EXTRA_DIRS）の誤り: 設定ファイルを読み直せない:"*"環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る"* ]] \
+  || fail "readonly 設定での LANES_GENERATED_EXTRA_DIRS 読み直し失敗を案内付き NG にしない: $OUT"
+LANES_CONF="$T/gen-ro.conf" LANES_TOOLS="claude" doctor 0
+[[ "$OUT" == *"ok   生成物の追加（LANES_GENERATED_EXTRA_DIRS）: packages/*/dist"* && "$(ng_count)" == 0 ]] \
+  || fail "環境変数が無いのに readonly の行がある生成物の追加設定で NG になった: $OUT"
+pass "readonly の行がある設定での LANES_GENERATED_EXTRA_DIRS 読み直し失敗は案内付き NG で exit 2（環境変数を外せば ok）"
+
+# ---- 8. 設定ファイル自体を読み切れなかったときは、ログイン確認の CLI を呼ばず静的な点検だけを続ける（Issue #105）----
+doc_cli_calls="$T/doc-conf-fail-cli.jsonl"
+noagy="$T/noagy-bin"; mkdir -p "$noagy"; ln -s "$STUBS/claude" "$noagy/claude"; ln -s "$STUBS/codex" "$noagy/codex"
+print -r -- $'return 1\nLANES_STRIP_ENV_FILE="/should/not/reach"' > "$T/early-fail.conf"
+print -r -- $'if [[ ; then\nLANES_STRIP_ENV_FILE="/should/not/reach"' > "$T/syntax-fail.conf"
+print -r -- $'LANES_CONFIG_ERROR="先の誤り"\nreturn 1' > "$T/preset-err-fail.conf"
+for bad_c in "$T/early-fail.conf" "$T/syntax-fail.conf" "$T/preset-err-fail.conf"; do
+  rm -f "$doc_cli_calls"
+  PATH="$noagy:$base_bin:/usr/bin:/bin" LANES_CONF="$bad_c" LANES_TOOLS="claude codex gemini" GEMINI_BIN="$T/no-such-agy" STUB_LOG="$doc_cli_calls" doctor 2 "$wt"
+  [[ ! -e "$doc_cli_calls" ]] || fail "設定ファイル読込失敗（$bad_c）なのにログイン確認の CLI を呼んだ: $(< "$doc_cli_calls")"
+  [[ "$OUT" == *"NG   設定の誤り: "*"設定ファイルを読めない: $bad_c"* ]] || fail "設定ファイル読込失敗の NG が出ない（$bad_c）: $OUT"
+  [[ "$OUT" != *"ok   設定ファイル: $bad_c"* ]] || fail "設定ファイル読込失敗なのに ok 設定ファイル が出た（$bad_c）: $OUT"
+  [[ "$OUT" == *"注意 claude: "*"ログイン確認は省略"* && "$OUT" == *"注意 codex: "*"ログイン確認は省略"* ]] \
+    || fail "設定ファイル読込失敗時にログイン確認省略の注意が出ない（$bad_c）: $OUT"
+  [[ "$OUT" == *"NG   gemini: agy が見つからない"* ]] || fail "設定ファイル読込失敗時に静的な有無点検を続けていない（$bad_c）: $OUT"
+done
+pass "設定ファイル自体を読み切れなかったときは CLI のログイン確認を呼ばず静的な点検だけを続けて exit 2"
 
 print -r -- "PASS: $count 件 / EXIT:0"

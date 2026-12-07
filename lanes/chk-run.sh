@@ -30,14 +30,35 @@
 # 問い合わせ（--query）: 確認コマンドを一切実行せず、記録も出力先も作らない（fetch もしない）。skip=same-tree になる条件
 #   （tree・入力の指紋・確認コマンドの指紋）をそのまま使い、記録に残した port と outdir で指紋を計算し直して照合する。
 #   使い回せる: 1 行目 reuse=yes、続けて head= / recorded= / check=（.lanes/check.sh か LANES_CHECK_CMD）を出して exit 0
-#   使えない  : reuse=no reason=<理由> を出して exit 1（no-check / no-record / cache-link / uncommitted / unresolvable / input-changed / state-error）
-#   使い方の誤り（worktree が無い・git でない・他の引数と組み合わせた）は exit 2
+#   使えない  : reuse=no reason=<理由> を出して exit 1（no-check / no-record / cache-link / uncommitted / unresolvable / input-changed /
+#               startup-env / state-error）。startup-env は設定（lanes.env）を読んだ後に bash の起動時に読む設定（BASH_ENV・ENV）が
+#               環境にあるとき。bash も git も、子のプロセスを 1 つも起動せずに答える（呼び出し元が戻した秘密を持った bash がその設定を
+#               読まないように）。確認コマンドや記録を見る前に決まるので、ほかの理由（no-check も）より先に出る
+#   使い方の誤り（worktree が無い・git の作業ツリーでない・他の引数と組み合わせた）は exit 2。startup-env で答えるときは
+#   フォルダを移らずに worktree のフォルダがあって入れるかだけを確かめ（無ければ exit 2）、git の作業ツリーかは確かめずに startup-env で答える
 #   指紋には環境変数も入るので、親が chk-run.sh を回したのと同じ環境から呼ぶ（レビューランチャは起動直後に呼ぶ）
 set -u
 # 設定ファイル（LANES_CONF）の LANES_CHECK_CMD / LANES_RUNS_ROOT などを受け取るため、最初の 1 回だけ zsh で
 # lanes.env を読み（設定キーが export される）、そのまま bash で自分を起動し直す。環境変数で渡した値は設定ファイルに勝つ
+# 問い合わせ（--query。下の引数の確かめと同じ形のときだけ）は、レビューランチャが値を戻した直後に呼ぶので、起動し直すシェルを
+# 固定の /bin/zsh -f・/bin/bash にし、設定を読んだ後に BASH_ENV・ENV が環境にあれば startup-env で答える。この分かれ道では
+# 子のプロセス（bash・git など）もコマンド置換も使わず、フォルダも移らずに（cd すると zsh が chpwd などを自動で呼ぶので）、
+# シェルの判定（[[ -d … && -x … ]]）だけで worktree のフォルダがあって入れるかを確かめ、
+# 無ければ下の bash 側と同じ文言で exit 2 にする（パスの指定ミスを照合の不一致 exit 1 と取り違えないように）。
+# git の作業ツリーかは確かめない（確かめるには git を起動するので。startup-env は使い回さない答えなので、記録を誤って使う道は無い）。
+# 設定ファイル（LANES_CONF）は利用者自身のコードとして読む。設定ファイルが定義した関数・フック（chpwd・zshexit など）や
+# 動かすコマンドは守る対象の外（.lanes/accepted-limitations.md）。
+# 普通に回すとき（と使い方の誤り）は今までどおり（確認コマンドの環境は変えない）
 if [ -z "${LANES_CHK_ENV_LOADED:-}" ] && [ -f "$(dirname "$0")/lanes.env" ]; then
   export LANES_CHK_ENV_LOADED=1
+  if [ $# -eq 2 ] && [ -n "$1" ] && [ "$2" = "--query" ]; then
+    exec /bin/zsh -fc 'source "$1" || exit 2
+      if [[ "${parameters[BASH_ENV]-}" == *export* || "${parameters[ENV]-}" == *export* ]]; then
+        [[ -d "$3" && -x "$3" ]] || { print -ru2 -- "worktree が無い: $3"; exit 2; }
+        print -r -- "reuse=no reason=startup-env"; exit 1
+      fi
+      shift; exec /bin/bash "$@"' chk-run "$(dirname "$0")/lanes.env" "$0" "$@"
+  fi
   exec zsh -fc 'source "$1" || exit 2; shift; exec bash "$@"' chk-run "$(dirname "$0")/lanes.env" "$0" "$@"
 fi
 usage="使い方: chk-run.sh <worktree> <port> <outdir> [--merge <ref>] [--force] / chk-run.sh <worktree> --query"
@@ -68,6 +89,7 @@ done
 # レビューの入口・ランチャだけが持つ制御の値は、確認コマンドに渡さない（渡すと結果を変えられるのに、指紋の比較から外しているため）。
 # 回すときも問い合わせ（--query）のときも同じに消すので、指紋の比較から外しても確認の結果とずれない
 unset LANES_ENTRY_PREFLIGHT LANES_REVIEW_REUSE_CHECKS LANES_REVIEW_REQUIRE_CHECKS \
+  LANES_STRIP_ENV_FILE LANES_STRIP_ENV_PINNED LANES_STRIP_ENV_SKIP \
   LANES_GENERATED_DIRS LANES_GENERATED_SUFFIXES LANES_GENERATED_FILES LANES_GENERATED_EXTRA_DIRS
 # 呼び出し元（レビューのランチャの問い合わせ）が固定した python3（LANES_PY_FIXED）は、補助処理の Python を決めるときにだけ渡し、
 # 環境からは外す（確認コマンドに渡さず、環境の指紋にも入れない。親が chk-run.sh を回したときと同じ指紋になる）
@@ -90,13 +112,15 @@ wt=$(pwd -P) || exit 2
 if [ -e "$wt/.git" ]; then
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 fi
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "git 作業ツリーではない: $wt" >&2; exit 2; }
+# git の成功と答えが true の両方を見る（<リポ>/.git や GIT_DIR で作業ツリーの外を指したときは false を出して正常終了する。
+# 答えを出した後に失敗したときも先へ進まない）
+inside=$(git rev-parse --is-inside-work-tree 2>/dev/null) && [ "$inside" = true ] || { echo "git 作業ツリーではない: $wt" >&2; exit 2; }
 # 生成物の定義は _common.sh に 1 か所だけある（cleanup-after-merge.sh と同じものを使う）。渡し方も _common.sh の lanes_generated_def:
 # 1 行目 = 作業ツリー直下から見たフォルダ（* は 1 段の名前）、2 行目 = ファイルの語尾、3 行目 = 作業ツリー直下のファイル名そのもの。
 # 設定ファイルの LANES_GENERATED_EXTRA_DIRS の誤り（lanes_generated_def が 2）は、理由を出したまま exit 2（問い合わせも同じ）。
 # _common.sh 自体を読めないとき（3）は今までどおり（問い合わせは state-error）
 gen_rc=0
-generated_def=$(LANES_DIR="$lanes_dir" zsh -fc 'source "$LANES_DIR/_common.sh" 2>/dev/null || exit 3; lanes_generated_def') || gen_rc=$?
+generated_def=$(LANES_DIR="$lanes_dir" zsh -fc 'typeset +x LANES_STRIP_ENV_SKIP=1; source "$LANES_DIR/_common.sh" 2>/dev/null || exit 3; lanes_generated_def') || gen_rc=$?
 [ "$gen_rc" != 2 ] || exit 2
 if [ "$gen_rc" != 0 ] || [ -z "$generated_def" ]; then
   if [ "$query" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
@@ -106,7 +130,7 @@ fi
 # （_common.sh の lanes_python_pin。作業ツリーの中の仮想環境の python3 を選んで、その起動時の処理を読まない。ランチャと同じ決め方）。
 # 呼び出し元が固定した python3 を渡したときは選び直さず、作業ツリーの外の実行ファイルであることだけ確かめる。
 # 決められなければ止める（問い合わせは state-error）
-py=$(LANES_PY_FIXED="$py_fixed" LANES_DIR="$lanes_dir" zsh -fc 'source "$LANES_DIR/_common.sh" && lanes_python_pin "$1" && print -r -- "$LANES_PY"' chk-run "$wt" 2>/dev/null) || py=""
+py=$(LANES_PY_FIXED="$py_fixed" LANES_DIR="$lanes_dir" zsh -fc 'typeset +x LANES_STRIP_ENV_SKIP=1; source "$LANES_DIR/_common.sh" && lanes_python_pin "$1" && print -r -- "$LANES_PY"' chk-run "$wt" 2>/dev/null) || py=""
 if [ -z "$py" ]; then
   if [ "$query" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
   echo "作業ツリーの外に python3 が無い（PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: $wt" >&2; exit 2
@@ -177,7 +201,7 @@ PY_OUTPUT
 if [ "$query" = 0 ]; then
   # 出力先へ書く部品（_common.sh の LANES_REGULAR_IO。待たずに開き、普通のファイル（ハードリンクでない）と確かめてから書く。
   # write <path> <cmd...> は <path> を標準出力・標準エラーにして <cmd> を exec する（> <path> 2>&1 と同じ。終了コード・pid もそのコマンドのもの）
-  regular_io=$(LANES_DIR="$lanes_dir" zsh -fc 'source "$LANES_DIR/_common.sh" && print -r -- "$LANES_REGULAR_IO"' 2>/dev/null) || regular_io=""
+  regular_io=$(LANES_DIR="$lanes_dir" zsh -fc 'typeset +x LANES_STRIP_ENV_SKIP=1; source "$LANES_DIR/_common.sh" && print -r -- "$LANES_REGULAR_IO"' 2>/dev/null) || regular_io=""
   [ -n "$regular_io" ] || { echo "出力先へ書く部品（_common.sh の LANES_REGULAR_IO）を読めない" >&2; exit 2; }
 fi
 write_out() { "$py" -I -c "$regular_io" write "$@"; }
@@ -274,7 +298,7 @@ h.update(b"outdir:" + os.fsencode(outdir) + b"\0")
 # 確認コマンドの出どころ（.lanes/check.sh か LANES_CHECK_CMD）。中身は作業ツリーと環境変数の照合に含まれる。
 h.update(f"check_src:{os.environ.get('CHK_CHECK_SRC', '')}\0".encode())
 # 判定処理が変わったとき、旧条件で作った成功記録を流用しない。
-for name in ("chk-run.sh", "_common.sh"):
+for name in ("chk-run.sh", "_common.sh", "_strip-env.zsh"):
     with open(os.path.join(sys.argv[4], name), "rb") as source:
         h.update(source.read() + b"\0")
 IGNORE_ENV = {"PWD", "CHK_CHECK_SRC", "OLDPWD", "SHLVL", "_", "RANDOM", "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME",
@@ -282,7 +306,8 @@ IGNORE_ENV = {"PWD", "CHK_CHECK_SRC", "OLDPWD", "SHLVL", "_", "RANDOM", "SECONDS
               "LANES_PROCESS_TOKEN", "TERM_SESSION_ID", "ITERM_SESSION_ID", "SECURITYSESSIONID",
               "SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "TMUX_PANE", "WINDOWID",
               # レビューの入口・ランチャだけが持つ制御の値。chk-run.sh の冒頭で消すので確認コマンドには届かない（念のため比較からも外す）
-              "LANES_ENTRY_PREFLIGHT", "LANES_REVIEW_REUSE_CHECKS", "LANES_REVIEW_REQUIRE_CHECKS"}
+              "LANES_ENTRY_PREFLIGHT", "LANES_REVIEW_REUSE_CHECKS", "LANES_REVIEW_REQUIRE_CHECKS",
+              "LANES_STRIP_ENV_FILE", "LANES_STRIP_ENV_PINNED", "LANES_STRIP_ENV_SKIP"}
 for k in sorted(os.environ.keys()):
     if k in IGNORE_ENV:
         continue
@@ -972,7 +997,8 @@ fi
 
 fail=0
 # 共通監督役だけに停止を依頼する。確認コマンドが立てたサーバー等の孫まで、開始時刻を照合して回収する。
-guard=$(LANES_DIR="$lanes_dir" zsh -fc 'source "$LANES_DIR/_common.sh"; print -r -- "$LANES_PROCESS_GUARD"') || exit 1
+guard=$(LANES_DIR="$lanes_dir" zsh -fc 'typeset +x LANES_STRIP_ENV_SKIP=1; source "$LANES_DIR/_common.sh" && print -r -- "$LANES_PROCESS_GUARD"' 2>/dev/null) || guard=""
+[ -n "$guard" ] || { echo "確認コマンドの監督役（_common.sh の LANES_PROCESS_GUARD）を読めない" >&2; exit 2; }
 pp=""; pp_start=""
 # 監督役の開始時刻。起動直後や高負荷時の ps の一時失敗で空になるので、生きている間は少し待って取り直す。
 read_pp_start() {
