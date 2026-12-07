@@ -1,0 +1,16 @@
+### 仕組みで止める範囲と指示書で守る範囲
+
+ランチャは、仕事で使う安全な形を巻き込まない範囲だけを各 CLI の拒否設定（`lanes/_common.sh`）で止め、残りは 6 つの雛形（Codex の実装は案件の指示書の側）で禁止しています。
+
+| 形 | Claude の実装 | Claude のレビュー・QA | Gemini の実装 | Gemini のレビュー | Codex | 理由（実機で確かめた結果） |
+|---|---|---|---|---|---|---|
+| `pgrep` の名前・引数表示（`-l` `-a` `-fl` `-lf` `-al` `-la` `-fa` `-af`） | 仕組みで止める | 仕組みで止める | 仕組みで止める | 仕組みで止める | 指示書だけ（Codex の実装は案件の指示書の側） | Claude は `Bash(pgrep -l*)` 等の先頭文字一致（`&&`・`\|` の後ろも効く）、agy は `command(pgrep -l)` 等 8 形の語先頭一致（まとめ書き `-lf` 等は別指定が要る）。安全な `pgrep -f <名前>` は通る。Codex は起動単位で規則を渡す引数・設定キーが無いため指示書で守る |
+| `ps` の全件・引数表示（`aux` `auxww` `-ef` `-e` `-A` `ax` `-ax` `-eo` `-o args` `-o command`） | 仕組みで止める | 仕組みで止める | 仕組みで止める | 仕組みで止める | 指示書だけ（Codex の実装は案件の指示書の側） | Claude は `Bash(ps aux*)`・`Bash(ps -e*)` 等、agy は `command(ps aux)`・`command(ps auxww)` 等 10 形で止まる。ただし見出しを出さない `ps -o args=`・`ps -o command=` は、Claude の `Bash(ps -o args*)`・`Bash(ps -o command*)`（先頭の文字一致）では止まるが、語の頭で比べる agy では `args=`・`command=` が別の語になるため止まらない（指示書で守る）。安全な `ps -o pid,stat,etime,comm -p <番号>` はどちらでも通る |
+| `declare -p` / `typeset -p`（変数と値の表示） | 仕組みで止める | 仕組みで止める | 仕組みで止める | 仕組みで止める | 指示書だけ（Codex の実装は案件の指示書の側） | Claude は完全一致 `Bash(declare -p)`・`Bash(typeset -p)` と先頭一致 `Bash(declare -p *)`・`Bash(typeset -p *)`、agy は `command(declare -p)`・`command(typeset -p)` で止める |
+| 引数なしの `env` / `printenv` / `set` / `export`・`export -p`・引数なしの `declare -x` / `typeset -x` | 仕組みで止める | 仕組みで止める | 指示書だけ | 指示書だけ | 指示書だけ（Codex の実装は案件の指示書の側） | Claude は `*` 無しの完全一致（`Bash(env)`・`Bash(printenv)` 等）で `env \| wc -l` や `printenv \| wc -l` を止めつつ、`env -i …`・`printenv X \| wc -c`・`set -e`・`export FOO=1`・`typeset -x FOO=1` を通す。一方 agy の `command(...)` は語先頭一致のため、`command(printenv)` は `printenv X \| wc -c` を、`command(set)` は `set -e` を、`command(typeset -x)` / `command(declare -x)` は代入 `typeset -x FOO=1` まで巻き込んで止めてしまい、`command(env)` と `command(export -p)` は効かないため入れない |
+| 引数付きの `printenv X`（値の直接表示） | 指示書だけ | 指示書だけ | 指示書だけ | 指示書だけ | 指示書だけ（Codex の実装は案件の指示書の側） | 先頭一致で止めると、文字数だけを確かめる安全な `printenv X \| wc -c` まで止まるため、どの道具でも指示書で守る |
+| 鍵管理の参照（`security find-generic-password`・`security find-internet-password`・`op`） | 仕組みで止める | 仕組みで止める | 仕組みで止める | 仕組みで止める | 指示書だけ（Codex の実装は案件の指示書の側） | Claude は `Bash(security find-generic-password*)`・`Bash(security find-internet-password*)`・`Bash(op *)`（空白付きにして `open`・`openssl` を巻き込まない）、agy は `command(...)` 3 形で止める |
+| 各 CLI の MCP 設定表示（`claude` / `codex` / `agy` / `gemini` / `cursor-agent` / `grok` の `mcp`） | 仕組みで止める | 仕組みで止める | 仕組みで止める | 仕組みで止める | 指示書だけ（Codex の実装は案件の指示書の側） | Claude 実装は `Bash(claude mcp*)` 等 6 形、Claude レビュー・QA は既存の `Bash(claude *)` 等への統合 + `Bash(gemini mcp*)`・`Bash(cursor-agent mcp*)`、agy は `command(claude mcp)` 等 6 形で止める |
+| 上の拒否の形に当たらない、引数なしの `ps` や `ps -p <番号>`・`ps -E`・`pgrep -f -l` の分け書き・`echo` / `printf` での表示・パス付きの実行（`/usr/bin/env` 等）・`ps -o pid,args` のような 2 列目以降の指定・`.env*` の読み取り・引数への鍵の直書き（`curl -H` 等） | 指示書だけ | 指示書だけ | 指示書だけ | 指示書だけ | 指示書だけ（Codex の実装は案件の指示書の側） | 先頭一致では書けないか、書くと安全な形まで止まる（命令の頭が同じなら止める決まりでは `ps -o pid,stat,etime,comm -p`・`pgrep -f`・通常の `echo` / `printf` / `curl` 等を巻き込む）ため、指示書で禁止し安全な形（`curl -K -` 等）を案内する |
+
+- Codex は既定で、名前に `KEY`・`SECRET`・`TOKEN` を含む環境変数を自分が実行するコマンドへ渡しません。ただし `run-codex.sh`（Codex の実装）には共通の前置きを付けていないため、案件の指示書（または対象リポジトリの `AGENTS.md`）に秘密を出さない決まりを入れてください。

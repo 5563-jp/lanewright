@@ -197,11 +197,55 @@ lanes_merged_evidence_hint() {
   print -r -- "${pre}作業枝の中身が統合先に入っていることを確かめてから手で片付ける（lanes/README.md 9 章）: rebase マージで作業枝に merge commit がある・作業枝の commit が 101 個以上・差分が打ち消し合って 0 になる枝"
 }
 
-# ---- Claude のレビュー・QA の読み取り専用の担保（外から上書きできない部分）----
-# 拒否の固定の一覧。lanes.env の CLAUDE_REVIEW_DENY は「足す」ものだけで、この一覧は環境変数や設定ファイルでは外せない。
-# 編集系ツール・サブエージェント・Bash 経由の履歴操作・別エージェントの起動・秘密の取得・作業ツリーの外への副作用（PR のマージ・
-# デプロイ・DB の push・ref の操作・publish）。Bash(...) はコマンド先頭一致（詳しくは lanes.env の説明）
-typeset -g LANES_CLAUDE_REVIEW_DENY_BASE='Task,Edit,Write,MultiEdit,NotebookEdit,Agent,Bash(git commit*),Bash(git push*),Bash(git stash*),Bash(git reset*),Bash(git rebase*),Bash(git merge*),Bash(git switch*),Bash(git worktree add*),Bash(git worktree remove*),Bash(git worktree prune*),Bash(git worktree move*),Bash(git worktree lock*),Bash(git worktree unlock*),Bash(git worktree repair*),Bash(git clean*),Bash(git checkout -b*),Bash(git checkout -B*),Bash(git branch -D*),Bash(git branch -d*),Bash(git branch -m*),Bash(git branch --delete*),Bash(git branch --move*),Bash(git branch -f*),Bash(git cherry-pick*),Bash(git revert*),Bash(git apply*),Bash(git am*),Bash(claude *),Bash(codex *),Bash(grok *),Bash(cursor *),Bash(agy *),Bash(op *),Bash(git tag*),Bash(git update-ref*),Bash(git config*),Bash(git remote add*),Bash(git remote remove*),Bash(git remote rm*),Bash(git remote rename*),Bash(git remote set-url*),Bash(git remote prune*),Bash(git notes*),Bash(git branch --force*),Bash(git replace*),Bash(gh pr merge*),Bash(gh pr close*),Bash(gh pr create*),Bash(gh pr edit*),Bash(gh pr ready*),Bash(gh release*),Bash(gh repo*),Bash(gh api*),Bash(vercel *),Bash(supabase db push*),Bash(supabase db reset*),Bash(supabase migration up*),Bash(supabase link*),Bash(npm publish*),Bash(pnpm publish*)'
+# ---- 秘密を画面へ出す形の拒否一覧と、Claude のレビュー・QA の読み取り専用の担保（外から上書きできない部分）----
+# 仕事で使う安全な形（printenv X | wc -c・set -e・env -i …・typeset -x FOO=1・pgrep -f <名前>・ps -o pid,stat,etime,comm -p <番号>）を
+# 巻き込まない形だけを道具ごとの書き方で持つ。呼び出し元の環境変数や設定ファイルでは外せず、子プロセスにも export しない。
+unset LANES_GEMINI_SECRET_DENY LANES_CLAUDE_SECRET_DENY LANES_CLAUDE_IMPL_DENY LANES_CLAUDE_REVIEW_DENY_BASE
+# agy 用（run-gemini.sh・run-gemini-review.sh の permissions.deny に足す。語の先頭一致のためまとめ書き -lf 等も並べる）
+typeset -ga LANES_GEMINI_SECRET_DENY=(
+  'command(pgrep -l)' 'command(pgrep -a)' 'command(pgrep -fl)' 'command(pgrep -lf)'
+  'command(pgrep -al)' 'command(pgrep -la)' 'command(pgrep -fa)' 'command(pgrep -af)'
+  'command(ps aux)' 'command(ps auxww)' 'command(ps -ef)' 'command(ps -e)' 'command(ps -A)'
+  'command(ps ax)' 'command(ps -ax)' 'command(ps -eo)' 'command(ps -o args)' 'command(ps -o command)'
+  'command(declare -p)' 'command(typeset -p)'
+  'command(security find-generic-password)' 'command(security find-internet-password)' 'command(op)'
+  'command(claude mcp)' 'command(codex mcp)' 'command(agy mcp)'
+  'command(gemini mcp)' 'command(cursor-agent mcp)' 'command(grok mcp)'
+)
+# Claude 用（* 無しは完全一致、* 付きは先頭の文字一致。実装の run-claude.sh にはこれだけを渡し、編集系の拒否は足さない）
+typeset -ga LANES_CLAUDE_SECRET_DENY=(
+  'Bash(env)' 'Bash(printenv)' 'Bash(set)' 'Bash(export)' 'Bash(export -p)'
+  'Bash(typeset -x)' 'Bash(typeset -p)' 'Bash(declare -x)' 'Bash(declare -p)'
+  'Bash(pgrep -l*)' 'Bash(pgrep -a*)' 'Bash(pgrep -fl*)' 'Bash(pgrep -af*)' 'Bash(pgrep -fa*)'
+  'Bash(ps aux*)' 'Bash(ps -ef*)' 'Bash(ps -e*)' 'Bash(ps -A*)' 'Bash(ps ax*)' 'Bash(ps -ax*)'
+  'Bash(ps -eo*)' 'Bash(ps -o args*)' 'Bash(ps -o command*)'
+  'Bash(declare -p *)' 'Bash(typeset -p *)'
+  'Bash(security find-generic-password*)' 'Bash(security find-internet-password*)' 'Bash(op *)'
+  'Bash(claude mcp*)' 'Bash(codex mcp*)' 'Bash(agy mcp*)'
+  'Bash(gemini mcp*)' 'Bash(cursor-agent mcp*)' 'Bash(grok mcp*)'
+)
+typeset -g +x LANES_CLAUDE_IMPL_DENY="${(j:,:)LANES_CLAUDE_SECRET_DENY}"
+# Claude のレビュー・QA の拒否の固定の一覧。lanes.env の CLAUDE_REVIEW_DENY は「足す」ものだけで、外からは外せない。
+# 編集系ツール・サブエージェント・Bash 経由の履歴操作・別エージェントの起動・秘密の取得と表示・作業ツリーの外への副作用
+# （PR のマージ・デプロイ・DB の push・ref の操作・publish）。既にある項目（Bash(claude *) 等）と重なるものは 1 つにまとめる
+typeset -a _lanes_rev_only _lanes_rev_all
+_lanes_rev_raw='Task,Edit,Write,MultiEdit,NotebookEdit,Agent,Bash(git commit*),Bash(git push*),Bash(git stash*),Bash(git reset*),Bash(git rebase*),Bash(git merge*),Bash(git switch*),Bash(git worktree add*),Bash(git worktree remove*),Bash(git worktree prune*),Bash(git worktree move*),Bash(git worktree lock*),Bash(git worktree unlock*),Bash(git worktree repair*),Bash(git clean*),Bash(git checkout -b*),Bash(git checkout -B*),Bash(git branch -D*),Bash(git branch -d*),Bash(git branch -m*),Bash(git branch --delete*),Bash(git branch --move*),Bash(git branch -f*),Bash(git cherry-pick*),Bash(git revert*),Bash(git apply*),Bash(git am*),Bash(claude *),Bash(codex *),Bash(grok *),Bash(cursor *),Bash(agy *),Bash(op *),Bash(git tag*),Bash(git update-ref*),Bash(git config*),Bash(git remote add*),Bash(git remote remove*),Bash(git remote rm*),Bash(git remote rename*),Bash(git remote set-url*),Bash(git remote prune*),Bash(git notes*),Bash(git branch --force*),Bash(git replace*),Bash(gh pr merge*),Bash(gh pr close*),Bash(gh pr create*),Bash(gh pr edit*),Bash(gh pr ready*),Bash(gh release*),Bash(gh repo*),Bash(gh api*),Bash(vercel *),Bash(supabase db push*),Bash(supabase db reset*),Bash(supabase migration up*),Bash(supabase link*),Bash(npm publish*),Bash(pnpm publish*)'
+_lanes_rev_only=("${(@s:,:)_lanes_rev_raw}")
+_lanes_rev_all=("${_lanes_rev_only[@]}")
+for _lanes_item in "${LANES_CLAUDE_SECRET_DENY[@]}"; do
+  _lanes_covered=0
+  for _lanes_ex in "${_lanes_rev_only[@]}"; do
+    if [[ "$_lanes_ex" == "$_lanes_item" ]]; then _lanes_covered=1; break; fi
+    if [[ "$_lanes_ex" == Bash\(*\*\) && "$_lanes_item" == Bash\(*\) ]]; then
+      _lanes_pre="${${_lanes_ex#Bash\(}%\*\)}"
+      _lanes_body="${${${_lanes_item#Bash\(}%\)}%\*}"
+      if [[ "$_lanes_body" == "$_lanes_pre"* ]]; then _lanes_covered=1; break; fi
+    fi
+  done
+  (( _lanes_covered )) || _lanes_rev_all+=("$_lanes_item")
+done
+typeset -g +x LANES_CLAUDE_REVIEW_DENY_BASE="${(j:,:)_lanes_rev_all}"
+unset _lanes_rev_raw _lanes_rev_only _lanes_rev_all _lanes_item _lanes_ex _lanes_pre _lanes_body _lanes_covered
 # 使えるツールの集合に入れてはいけないもの（入っていたら起動しない）
 typeset -ga LANES_CLAUDE_REVIEW_TOOLS_FORBIDDEN=(Edit Write MultiEdit NotebookEdit Agent Task)
 # CLAUDE_REVIEW_TOOLS を確かめ、渡す値を LANES_CLAUDE_REVIEW_TOOLS / LANES_CLAUDE_REVIEW_DENY に入れる。
@@ -469,6 +513,137 @@ lanes_require_worktree() {
   [[ -d "$wt" ]] || lanes_die "worktree が無い: $wt"
   git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1 || lanes_die "git 作業ツリーじゃない: $wt"
   git -C "$wt" rev-parse --verify -q HEAD >/dev/null 2>&1 || lanes_die "commit が 1 つも無い（HEAD 無し）: $wt"
+}
+
+# 指示書が実在する普通のファイルかの判定結果（ok / missing / notreg / unreadable）を受け取り、非 ok なら理由を出して 2 を返す。
+lanes_require_prompt_regular_ok() {
+  case "$1" in
+    ok) return 0 ;;
+    missing) ( print -ru2 -- "ERROR: 指示書が無い: $2" ) || true ;;
+    notreg)  ( print -ru2 -- "ERROR: 指示書が普通のファイルではない: $2" ) || true ;;
+    *)       ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $2" ) || true ;;
+  esac
+  return 2
+}
+
+# 渡された指示書から親のリンクを先にたどった実際のパスを 1 回決め、このランチャが logs/ に書く・回転する記録とのぶつかりと、
+# 指示書が実在する普通のファイルであることを、どの記録も作る前に確かめて REPLY に実際のパスを入れる（Issue #107）。
+# <logdir> <label> <元の prompt 引数> [追加の拡張子 または file:<logs/ 直下の名前>...]
+# 共通で確かめる記録: .lanes-records と <label>.{log,evidence.md,pid,done,lock}（prompt.md / dry-run.prompt.md は書くランチャだけで渡す）
+# ファイルを open せず（FIFO でも止まらない）、実在時は識別番号（st_dev, st_ino）、未作成時は親を realpath でたどったパスで照合する。
+# ぶつかったとき・指示書が無いまたは普通のファイルでないときは、.done を含めファイルを 1 つも作らず・動かさず EXIT:2 で止める。
+lanes_require_prompt_name() {
+  local logdir="$1" label="$2" raw="$3"; shift 3
+  local out="" hit="" state="" rest=""
+  if ! out="$("$LANES_PY" -I - "$logdir" "$label" "$raw" "$@" <<'PY'
+import errno, os, stat, sys
+logdir, label, raw = sys.argv[1:4]
+COMMON = ("log", "evidence.md", "pid", "done", "lock")
+names = [f"{label}.{s}" for s in COMMON] + [".lanes-records"]
+for arg in sys.argv[4:]:
+    names.append(arg[5:] if arg.startswith("file:") else f"{label}.{arg}")
+names = list(dict.fromkeys(names))
+def leaf_path(p):
+    s = p.rstrip(os.sep)
+    if not s or p.endswith(os.sep):
+        return os.path.realpath(p)
+    parent, base = os.path.split(s)
+    if base in ("", ".", ".."):
+        return os.path.realpath(p)
+    return os.path.join(os.path.realpath(parent or "."), base)
+def inspect_path(p):
+    try:
+        st = os.stat(p)
+        real = (st.st_dev, st.st_ino)
+    except OSError:
+        real = None
+    paths, links, seen, cur = set(), set(), set(), p
+    for _ in range(40):
+        leaf = leaf_path(cur)
+        paths.add(leaf)
+        try:
+            lst = os.lstat(leaf)
+        except OSError:
+            break
+        key = (lst.st_dev, lst.st_ino)
+        links.add(key)
+        if key in seen or not stat.S_ISLNK(lst.st_mode):
+            break
+        seen.add(key)
+        try:
+            target = os.readlink(leaf)
+        except OSError:
+            break
+        cur = target if os.path.isabs(target) else os.path.join(os.path.dirname(leaf), target)
+    final = os.path.realpath(cur)
+    paths.add(final)
+    return real, links, paths, final
+def top_info(p):
+    leaf = leaf_path(p)
+    try:
+        lst = os.lstat(leaf)
+        return leaf, (lst.st_dev, lst.st_ino)
+    except OSError:
+        return leaf, None
+def collides(a, b):
+    if a[0] is not None and b[0] is not None:
+        return a[0] == b[0] or bool(a[1] & b[1])
+    return bool((a[1] & b[1]) or (a[2] & b[2]))
+p_info = inspect_path(raw)
+p_leaf, p_lk = top_info(raw)
+direct = None
+hits = []
+for name in names:
+    cand = os.path.join(logdir, name)
+    c_info = inspect_path(cand)
+    if collides(p_info, c_info):
+        hits.append(name)
+        if direct is None:
+            c_leaf, c_lk = top_info(cand)
+            if (c_lk is not None and p_lk is not None and c_lk == p_lk) or (c_lk is None and p_lk is None and c_leaf == p_leaf):
+                direct = name
+if hits:
+    chosen = direct if direct in hits else hits[0]
+    sys.stdout.buffer.write(os.fsencode(f"HIT:{chosen}"))
+    sys.exit(0)
+resolved = p_info[3]
+try:
+    st = os.stat(raw)
+except FileNotFoundError:
+    try:
+        os.lstat(raw)
+        state = "notreg"
+    except OSError:
+        state = "missing"
+except NotADirectoryError:
+    state = "missing"
+except OSError as e:
+    state = "notreg" if e.errno == errno.ELOOP else "unreadable"
+else:
+    if not stat.S_ISREG(st.st_mode):
+        state = "notreg"
+    else:
+        try:
+            rst = os.stat(resolved)
+        except OSError:
+            state = "unreadable"
+        else:
+            state = "ok" if stat.S_ISREG(rst.st_mode) and (rst.st_dev, rst.st_ino) == (st.st_dev, st.st_ino) else "unreadable"
+sys.stdout.buffer.write(os.fsencode(f"{state}:{resolved}."))
+PY
+)"; then
+    ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $raw" ) || true
+    exit 2
+  fi
+  if [[ "$out" == HIT:* ]]; then
+    hit="${out#HIT:}"
+    ( print -ru2 -- "ERROR: 指示書の名前がランチャの記録（logs/$hit）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）" ) || true
+    exit 2
+  fi
+  [[ "$out" == *:* && "$out" == *. ]] || { ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $raw" ) || true; exit 2; }
+  state="${out%%:*}"; rest="${out#*:}"
+  typeset -g REPLY="${rest%.}"
+  lanes_require_prompt_regular_ok "$state" "$raw" || exit 2
 }
 
 lanes_require_prompt() {
@@ -995,8 +1170,8 @@ unavailable = re.search(
 completed = False
 if mode == "codex" and sys.argv[3]:
     try:
-        proof = json.loads(pathlib.Path(sys.argv[3]).read_text())
-        completed = proof.get("completed") is True and proof.get("sha256") == hashlib.sha256(raw_bytes).hexdigest()
+        proof = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8"))
+        completed = isinstance(proof, dict) and proof.get("completed") is True and proof.get("sha256") == hashlib.sha256(raw_bytes).hexdigest()
     except (OSError, ValueError, AttributeError):
         pass
 # Codex は完了イベントと最終本文を別々に返す。肯定の成功文も両方揃う場合だけ採用する。
@@ -1044,6 +1219,92 @@ lanes_review_verdict() { lanes_parse_review "$1" review; }
 lanes_count_findings() { lanes_parse_review "$1" "$2"; }
 lanes_infer_verdict() { lanes_parse_review "$1" infer; }
 lanes_codex_verdict() { lanes_parse_review "$1" codex "${2:-}"; }
+# Codex レビューの「判定なしの理由」に出してよい固定語の一覧（書き手の fail(...) の語 + 読む側が足す語）。
+typeset -ga +x LANES_CODEX_NONE_REASONS=(
+  event-after-completed duplicate-turn turn-failed error-event malformed unicode
+  no-turn-completed rc-nonzero empty-body
+  no-completion-proof incomplete-proof sha256-mismatch no-verdict-in-body
+  previous-record-unreadable followups-write-failed proof-read-error
+)
+# Codex の完了証明（<label>.completion.json）と本文から、判定なしの固定語の理由と警告の 1 行を取り出す。
+# 出力は reason=<カンマ区切り固定語> と warning=<Codex の警告 N 件（種類: ...）> の 2 行（lanes_state_value で読む）。
+lanes_codex_proof_meta() {   # <body_log> <proof> [child_rc] [extra_reasons]
+  "$LANES_PY" -I - "$1" "${2:-}" "${3:-0}" "${4:-}" "${(j: :)LANES_CODEX_NONE_REASONS}" <<'PYPROOF'
+import hashlib, json, os, stat, sys
+KNOWN_WARNING_KINDS = ("project-doc-over-limit", "other")
+def read_reg(path):
+    if not path:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            return f.read() if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+    except OSError:
+        return None
+try:
+    body_path, proof_path = sys.argv[1], sys.argv[2]
+    try:
+        child_rc = int(sys.argv[3] or 0)
+    except ValueError:
+        child_rc = 1
+    extra_raw = sys.argv[4]
+    known = set(sys.argv[5].split())
+    extra_valid = [r for r in extra_raw.split(",") if r in known]
+    raw_body = read_reg(body_path)
+    raw_proof = read_reg(proof_path)
+    proof = None
+    if raw_proof is not None:
+        try:
+            obj = json.loads(raw_proof.decode("utf-8"))
+            if isinstance(obj, dict):
+                proof = obj
+        except (UnicodeError, ValueError):
+            pass
+    reasons = []
+    def add(r):
+        if isinstance(r, str) and r in known and r not in reasons:
+            reasons.append(r)
+    if proof is None:
+        add("no-completion-proof")
+        if child_rc != 0:
+            add("rc-nonzero")
+    elif proof.get("completed") is not True:
+        raw_reasons = proof.get("reasons")
+        if isinstance(raw_reasons, list):
+            for r in raw_reasons:
+                add(r)
+        if not reasons:
+            add("incomplete-proof")
+        if child_rc != 0:
+            add("rc-nonzero")
+    else:
+        body_sha = hashlib.sha256(raw_body).hexdigest() if raw_body is not None else None
+        if body_sha is None or proof.get("sha256") != body_sha:
+            add("sha256-mismatch")
+        if child_rc != 0:
+            add("rc-nonzero")
+        if not reasons and not extra_valid:
+            add("no-verdict-in-body")
+    for r in extra_valid:
+        add(r)
+    warn_line = ""
+    raw_w = proof.get("warnings") if proof is not None else None
+    n = raw_w if type(raw_w) is int and raw_w >= 0 else 0
+    if n > 0:
+        kinds = []
+        raw_kinds = proof.get("warning_kinds")
+        if isinstance(raw_kinds, list):
+            for k in raw_kinds:
+                if isinstance(k, str) and k in KNOWN_WARNING_KINDS and k not in kinds:
+                    kinds.append(k)
+        warn_line = f"Codex の警告 {n} 件（種類: {','.join(kinds)}）" if kinds else f"Codex の警告 {n} 件"
+    print("reason=" + ",".join(reasons))
+    print("warning=" + warn_line)
+except Exception:
+    print("reason=proof-read-error")
+    print("warning=")
+PYPROOF
+}
 
 # ---- 普通のファイルだけを読み書きする部品（FIFO で止まらない・リンクを辿って書かない）----
 # logs/・chk-run.sh の出力先・状態ファイル（.pid・scratch の .lane）は、子（エージェント・確認コマンド）や前の実行が、名前付きパイプ（FIFO）や
@@ -1191,6 +1452,11 @@ except OSError:
 # <label>.done : 終了時。EXIT:n / VERDICT: ... / finished= / elapsed_min= / note=
 # ランチャは worktree 確認の直後（プロンプト・サブスク等の前提チェックより前）に mark_start する。
 # 以後どこで落ちても TRAPEXIT が .done を書くので、同じ label の古い DONE が status に残らない
+
+# label を省略したときの名前を、渡された指示書から決めて REPLY に入れる（リンクをたどった先の拡張子なしファイル名）
+lanes_default_label() {
+  typeset -g REPLY="${${1:A}:t:r}"
+}
 
 # label は英数と . _ - だけ（logs/ の外に書かせない）
 lanes_require_label() {
@@ -1842,8 +2108,8 @@ lanes_scratch_guard() {   # 消してよい scratch パスか（root 配下 2 �
   [[ "$d" == "$root"/?*/?* ]] || return 1
   return 0
 }
-lanes_scratch_toplevel() { local t; t="$(git -C "$1" rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" || t="$1"; print -- "${t:A}"; }
-lanes_scratch_repo() { local c; c="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || c=""; c="${${c:h}:t}"; print -- "${c:-misc}"; }
+lanes_scratch_toplevel() { local t; t="$(git -C "$1" rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" || t="$1"; print -r -- "${t:A}"; }
+lanes_scratch_repo() { local c; c="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || c=""; c="${${c:h}:t}"; print -r -- "${c:-misc}"; }
 # <wt> <label> → 使う scratch パスを表示（作らない。dry-run 用）
 lanes_scratch_path() {
   local top base d n=1
@@ -1855,7 +2121,7 @@ lanes_scratch_path() {
   # .lane は子も書ける scratch の中にあるので、待たずに開いて読む（確かめた後に FIFO へ差し替わっても止まらない。読めなければ使わずにずらす）
   while [[ -e "$d" || -L "$d" ]] && ! [[ -d "$d" && ! -L "$d" && -f "$d/.lane" && ! -L "$d/.lane" \
       && "$(lanes_state_value "$(lanes_state_read "$d/.lane")" worktree)" == "$top" ]]; do n=$(( n + 1 )); d="$base-$n"; done
-  print -- "$d"
+  print -r -- "$d"
 }
 # <wt> <label> <lane>: scratch を作り、LANES_SCRATCH / TMPDIR を export。.pid にも scratch= を残す
 lanes_scratch_prepare() {
@@ -1867,12 +2133,12 @@ lanes_scratch_prepare() {
   br="$(git -C "$wt" branch --show-current 2>/dev/null)"; [[ -n "$br" ]] || br="detached"
   # 同じ label の前回の実行が scratch に symlink などを残していても辿らない（子の起動前なので消してから書けば安全）
   lanes_fresh_file "$d/.lane"
-  { print -- "worktree=$top"; print -- "branch=$br"; print -- "label=$label"; print -- "lane=$lane"; print -- "updated=$(lanes_now)"; } > "$d/.lane"
+  { print -r -- "worktree=$top"; print -r -- "branch=$br"; print -r -- "label=$label"; print -r -- "lane=$lane"; print -r -- "updated=$(lanes_now)"; } > "$d/.lane"
   typeset -gx LANES_SCRATCH="$d" TMPDIR="$d/"
   if [[ -n "${LANES_PIDFILE:-}" && -f "${LANES_PIDFILE:-}" ]]; then
     typeset -g LANES_PIDFILE_BASE="${LANES_PIDFILE_BASE:-}
 scratch=$d"
-    print -- "scratch=$d" >> "$LANES_PIDFILE"
+    print -r -- "scratch=$d" >> "$LANES_PIDFILE"
   fi
   return 0
 }

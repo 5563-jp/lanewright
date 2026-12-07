@@ -12,7 +12,7 @@ scratch_root="${LANES_SCRATCH:-${TMPDIR:?LANES_SCRATCH または TMPDIR が必�
 root="$(mktemp -d "${scratch_root%/}/test-review-dedup.XXXXXX")"
 trap 'cd /; rm -rf -- "$root"' EXIT
 mkdir -p "$root/home" "$root/xdg-config" "$root/state"
-export HOME="$root/home" XDG_CONFIG_HOME="$root/xdg-config" XDG_STATE_HOME="$root/state" LANES_CONF="$root/no-such.conf"
+export HOME="$root/home" XDG_CONFIG_HOME="$root/xdg-config" XDG_STATE_HOME="$root/state" LANES_CONF="$root/no-such.conf" LANES_SCRATCH="$root"
 LANES_DIR="${0:A:h:h}"; source "$LANES_DIR/_common.sh"; source "$LANES_DIR/review-dedup.zsh"
 cd "$root"
 git init -q r; lanes_test_assert_repo r; cd r; git config user.email you@example.com; git config user.name you
@@ -352,6 +352,33 @@ eq delta-note-fail  "$(rvd_delta_note . "${h1:0:12}" 2 refs/heads/no-such-branch
 eq delta-note-scope "$(rvd_delta_note . "${h1:0:12}" 2 | grep -c '差分の外の既存のコードは掘り返さない')" 1
 eq unresolved-noscope "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" 2 | grep -c '差分の外の既存のコードは掘り返さない')" 0
 if rvd_save_state logs invalid 1 "$h1" 'VERDICT: NONE' FIX invalid; then eq state-none accepted rejected; else eq state-none rejected rejected; fi
+# rvd_previous_followups: 戻り値を変えず、export しない大域変数 RVD_PREVIOUS_FAIL に read / write を残す（Issue #103）
+print -r -- $'- [P2] 前回の軽微な指摘\nVERDICT: NEEDS_FIX' > logs/pf-ok.log
+rvd_save_state logs pf-ok 2 "$h1" 'VERDICT: NEEDS_FIX' FIX pf-ok-r2 ctx clean:a "$h1" logs/pf-ok.log
+pf_rc=0; export RVD_PREVIOUS_FAIL=stale; rvd_previous_followups "$(rvd_state_file logs pf-ok)" logs/pf-ok.followups.md 3 "${h1:0:12}" pf-ok-r3 1 || pf_rc=$?
+eq prev-fail-ok   "$pf_rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}" "0::scalar"
+mkdir -p logs/pf-wfail.followups.md
+pf_rc=0; rvd_previous_followups "$(rvd_state_file logs pf-ok)" logs/pf-wfail.followups.md 3 "${h1:0:12}" pf-ok-r3 1 2>/dev/null || pf_rc=$?
+eq prev-fail-write "$pf_rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}" "2:write:scalar"
+# 空 report の state 記録は改行 1 バイトで重大度 0 件となり対象外（1）になる（読み取り失敗ではない）
+rvd_save_state logs pf-empty 1 "$h1" 'VERDICT: NEEDS_FIX' FIX pf-empty-r1 ctx clean:a "$h1" ""
+pf_rc=0; rvd_previous_followups "$(rvd_state_file logs pf-empty)" logs/pf-wfail.followups.md 2 "${h1:0:12}" pf-empty-r2 0 || pf_rc=$?
+eq prev-empty-skip "$pf_rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}" "1::scalar"
+# blocking_previous の読み取りが非 0 で失敗しても 1 でない限り先へ進む（他ランチャの従来の動きを変えない）
+pf_blk_err="$(rvd_record_get() { [[ "$2" == blocking_previous ]] && return 1; print -r -- $'- [P2] 軽微\nVERDICT: NEEDS_FIX'; }; rc=0; rvd_previous_followups dummy logs/pf-unused.md 3 "${h1:0:12}" pf-r3 0 || rc=$?; print -r -- "$rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}")"
+eq prev-blocking-err "$pf_blk_err" "0::scalar"
+pf_blk_one="$(rvd_record_get() { [[ "$2" == blocking_previous ]] && { print -- 1; return 0; }; print -r -- $'- [P2] 軽微\nVERDICT: NEEDS_FIX'; }; rc=0; rvd_previous_followups dummy logs/pf-unused.md 3 "${h1:0:12}" pf-r3 0 || rc=$?; print -r -- "$rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}")"
+eq prev-blocking-one "$pf_blk_one" "1::scalar"
+# 実際の読み取り失敗経路（旧証跡の .log 欠落・壊れた UTF-8 の .review-state・一時ファイル作成失敗）はいずれも 2:read:scalar
+print -r -- "- VERDICT: NEEDS_FIX\n- 実行: x / EXIT:0\n- HEAD: ${h1:0:12} → ${h1:0:12}" > logs/pf-nolog-r1.evidence.md
+pf_rc=0; rvd_previous_followups logs/pf-nolog-r1.evidence.md logs/pf-unused.md 2 "${h1:0:12}" pf-nolog-r2 0 || pf_rc=$?
+eq prev-fail-read-nolog "$pf_rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}" "2:read:scalar"
+printf '\xff\xfe' > logs/.pf-badutf8.review-state
+pf_rc=0; rvd_previous_followups logs/.pf-badutf8.review-state logs/pf-unused.md 2 "${h1:0:12}" pf-badutf8-r2 0 2>/dev/null || pf_rc=$?
+eq prev-fail-read-utf8 "$pf_rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}" "2:read:scalar"
+rm -f logs/.pf-badutf8.review-state
+pf_mktemp="$(LANES_SCRATCH="$root/no-such-scratch"; rc=0; rvd_previous_followups "$(rvd_state_file logs pf-ok)" logs/pf-unused.md 3 "${h1:0:12}" pf-mk-r3 0 2>/dev/null || rc=$?; print -r -- "$rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}")"
+eq prev-fail-read-mktemp "$pf_mktemp" "2:read:scalar"
 # 41 件以上の commit（パイプの緩衝を超える量・merge 混在）でも SIGPIPE（141）で止まらず、非 merge の最新 40 件だけを出す
 "$LANES_PY" -I - "$h1" <<'PY_MANY' | git fast-import --quiet
 import sys

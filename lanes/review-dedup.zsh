@@ -323,24 +323,26 @@ rvd_write_followups() {
     print -- ""; print -- "## round $round（$label / head $head / $(date '+%Y-%m-%d %H:%M %Z')）"; print -r -- "$lines"; } >> "$out"
 }
 
-# 前回本文の全指摘が P2/P3 なら後回し可能。1 は対象外、2 は読み取り／保存失敗。
+# 前回本文の全指摘が P2/P3 なら後回し可能。1 は対象外、2 は読み取り／保存失敗（RVD_PREVIOUS_FAIL に read / write を残す）。
 # 前回に重大度付き指摘が無かった場合は、後続の軽微な指摘に紛れて解除しない。
 # <record> <out> <round> <head> <label> <write:0|1>
 rvd_previous_followups() {
   local record="$1" out="$2" round="$3" head="$4" label="$5" write="$6" tmp level n
   local -A counts
+  unset RVD_PREVIOUS_FAIL
+  typeset -g +x RVD_PREVIOUS_FAIL=""
   [[ "$(rvd_record_get "$record" blocking_previous)" != 1 ]] || return 1
-  tmp="$(mktemp "${LANES_SCRATCH%/}/review-previous.XXXXXX")" || return 2
+  tmp="$(mktemp "${LANES_SCRATCH%/}/review-previous.XXXXXX")" || { RVD_PREVIOUS_FAIL=read; return 2; }
   {
-    rvd_record_get "$record" report > "$tmp" || return 2
-    [[ -s "$tmp" ]] || return 2
+    rvd_record_get "$record" report > "$tmp" || { RVD_PREVIOUS_FAIL=read; return 2; }
+    [[ -s "$tmp" ]] || { RVD_PREVIOUS_FAIL=read; return 2; }
     for level in P0 P1 P2 P3; do
-      n="$(lanes_parse_review "$tmp" "$level")" || return 2
-      [[ "$n" == <-> ]] || return 2
+      n="$(lanes_parse_review "$tmp" "$level")" || { RVD_PREVIOUS_FAIL=read; return 2; }
+      [[ "$n" == <-> ]] || { RVD_PREVIOUS_FAIL=read; return 2; }
       counts[$level]="$n"
     done
     (( counts[P0] + counts[P1] == 0 && counts[P2] + counts[P3] > 0 )) || return 1
-    if (( write )); then rvd_write_followups "$tmp" "$out" "$round" "$head" "$label" || return 2; fi
+    if (( write )); then rvd_write_followups "$tmp" "$out" "$round" "$head" "$label" || { RVD_PREVIOUS_FAIL=write; return 2; }; fi
     return 0
   } always {
     rm -f -- "$tmp"

@@ -28,14 +28,16 @@ while (( $# )); do
   esac
 done
 mode="qa"; base=""
-wt="${wt:A}"; prompt="${prompt:A}"
-[[ -n "$label" ]] || label="${prompt:t:r}"
+wt="${wt:A}"
+[[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
+lanes_require_label "$label"
+lanes_python_require "$wt"
+logdir="$wt/logs"
+lanes_require_prompt_name "$logdir" "$label" "$prompt" prompt.md dry-run.prompt.md stderr.log json
+prompt="$REPLY"
 # ここから排他を取るまでの誤りは、取れれば今回の .done に残す（前回の DONE を残したまま止まらない）
 lanes_early_target "$wt" "$label" "$dry"
-lanes_require_label "$label"
 lanes_require_worktree "$wt"
-
-logdir="$wt/logs"
 log="$logdir/$label.log"; json="$logdir/$label.json"; err="$logdir/$label.stderr.log"
 final="$logdir/$label.prompt.md"; evidence="$logdir/$label.evidence.md"
 # 起動の事実（.pid）を最初に残し、前回の出力をここで回転する（以後どこで落ちても .done は今回の失敗を指し、status が前回の証跡を案内しない）。

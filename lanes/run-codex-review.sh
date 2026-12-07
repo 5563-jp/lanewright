@@ -19,6 +19,7 @@ set -euo pipefail
 # 設定値の誤りもすぐには止めず、label が決まってから今回の失敗として .done に残す（lanes.env「設定の誤りの扱い」）
 typeset +x LANES_DEFER_CONFIG_ERROR=1
 LANES_DIR="${0:A:h}"; source "$LANES_DIR/_common.sh"
+source "$LANES_DIR/review-dedup.zsh"
 
 usage="使い方: run-codex-review.sh <worktree> <prompt.md> [label] [--mode auto|full|delta] [--base <sha|branch>] [--round N] [--force] [--allow-missing-checks] [--dry-run]"
 wt="${1:-}"; prompt="${2:-}"
@@ -37,25 +38,25 @@ while (( $# )); do
     *) [[ -z "$label" ]] || lanes_die "label 二重: '$label' と '$1'"; label="$1"; shift ;;
   esac
 done
-wt="${wt:A}"; prompt="${prompt:A}"
-[[ -n "$label" ]] || label="${prompt:t:r}"
+wt="${wt:A}"
+[[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
+lanes_require_label "$label"
+lanes_python_require "$wt"
+logdir="$wt/logs"
+# 系列の記録（再利用の記録・後回し票・「使い回し禁止」の印）は label では名前が決まらないので、ランチャの記録の台帳へ名前で載せる
+series="$(rvd_series "$label")"
+lanes_require_prompt_name "$logdir" "$label" "$prompt" prompt.md dry-run.prompt.md stderr.log last.md completion.json "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+prompt="$REPLY"
 # ここから排他を取るまでの誤り（--mode・--round の値など）は、取れれば今回の .done に残す
 lanes_early_target "$wt" "$label" "$dry"
-lanes_require_label "$label"
 lanes_require_worktree "$wt"
 [[ "$mode" == "auto" || "$mode" == "full" || "$mode" == "delta" ]] || lanes_die "--mode は auto|full|delta"
-
-# 起点はレビュー開始前に commit へ固定し、再利用判定にも含める。
-source "$LANES_DIR/review-dedup.zsh"
 [[ "$round" == <-> && ${#round} -le 6 ]] || lanes_die "--round は 0〜999999 の整数"
 # 必須検証の使い回しの問い合わせ。指紋に環境変数が入るので、scratch や git の通信止めを export する前に、
 # 親が chk-run.sh を回したのと同じ環境で呼ぶ。ランチャの記録（logs/ の直下の .pid・ログ・起動ログなど）は指紋に入らない
 rvd_checks_query "$LANES_DIR" "$wt"
 [[ "$RVD_CHECKS_REUSE" == yes ]] && LANES_REVIEW_CHECKS_REUSED=1 || LANES_REVIEW_CHECKS_REUSED=0
 checks_key="$(rvd_checks_key)"
-logdir="$wt/logs"
-# 系列の記録（再利用の記録・後回し票・「使い回し禁止」の印）は label では名前が決まらないので、ランチャの記録の台帳へ名前で載せる
-series="$(rvd_series "$label")"
 # 親の chk-run の記録を使えないときは、子を起動せずに止める（LANES_REVIEW_REQUIRE_CHECKS=1 のとき。review-dedup.zsh の rvd_checks_block）。
 # 排他を取る前に止め、ほかの起動前の誤りと同じく今回の失敗（EXIT:2・note=起動前の誤り）として .done に残す（lanes_die → lanes_record_early_failure。
 # logs/ がまだ無い初回は .done を作らない）。道具・指示書の点検（下の lanes_require_tool など）より先なので、そちらの誤りは chk-run.sh を通した後に出る
@@ -237,6 +238,7 @@ lanes_block_git_transport
 rc=0
 lanes_start_child "$LANES_PY" -I "$LANES_DIR/codex-review-output.py" "$body_log" "$proof" "${cmd[@]}" > /dev/null 2> "$err"
 wait "$LANES_CHILD" || rc=$?
+child_rc=$rc
 lanes_logdir_check
 LANES_CHILD=""
 # 再利用の記録が子の実行中に変わっていたら、まず元の中身に戻す（以後どこで終わっても偽の記録を残さない）
@@ -286,11 +288,12 @@ sevsum="P0:${sev[P0]} P1:${sev[P1]} P2:${sev[P2]} P3:${sev[P3]}"
 [[ "$verdict" == 'VERDICT: NONE' ]] || (( rc != 0 || sev[P0] + sev[P1] == 0 )) || verdict="VERDICT: NEEDS_FIX"
 gate="$(rvd_gate "$round" "$verdict" "${sev[P0]}" "${sev[P1]}")"
 raw_verdict="$verdict"; followups=""
+typeset -a extra_reasons; extra_reasons=()
 # round 3 以降の P2/P3 は、元から CLEAN（P3 だけ）でも残件を必ず後回し票に保存する（run-claude-review.sh・run-gemini-review.sh と同じ）
 if (( round >= 3 && sev[P2] + sev[P3] > 0 )) && [[ "$verdict" != 'VERDICT: NONE' ]]; then
   followups="$logdir/$series.followups.md"
   if ! rvd_write_followups "$log" "$followups" "$round" "$head_after" "$label"; then
-    rc=3; verdict="VERDICT: NONE"; gate=FIX
+    rc=3; verdict="VERDICT: NONE"; gate=FIX; extra_reasons+=(followups-write-failed)
   fi
 fi
 # 指摘があっても、必須検証の成功が明示されなければ昇格させない。
@@ -321,6 +324,11 @@ if [[ -n "$unresolved_note" && "$resolved" != YES ]]; then
     followups="$logdir/$series.followups.md"
   elif (( previous_rc == 2 )); then
     rc=3; verdict="VERDICT: NONE"; gate=FIX
+    if [[ "${RVD_PREVIOUS_FAIL:-}" == write ]]; then
+      extra_reasons+=(followups-write-failed)
+    else
+      extra_reasons+=(previous-record-unreadable)
+    fi
   else
     (( previous_rc != 1 )) || blocking_previous=1
     [[ "$verdict" == 'VERDICT: NONE' ]] || verdict="VERDICT: NEEDS_FIX"
@@ -341,10 +349,16 @@ fi
 (( rc != 0 )) || [[ "$verdict" == 'VERDICT: CLEAN' || "$verdict" == 'VERDICT: NEEDS_FIX' ]] || rc=3
 # 周回の上限を超えて CLEAN にならなければ ESCALATE（人に返す）。続けるなら人が直して LANES_REVIEW_MAX_ROUNDS を上げる
 gate="$(rvd_escalate "$round" "$verdict" "$gate")"
+proof_meta="$(lanes_codex_proof_meta "$body_log" "$proof" "$child_rc" "${(j:,:)extra_reasons}" || true)"
+none_reason="$(lanes_state_value "$proof_meta" reason)"
+[[ "$verdict" != 'VERDICT: NONE' || -n "$none_reason" ]] || none_reason="proof-read-error"
+codex_warn_line="$(lanes_state_value "$proof_meta" warning)"
 
 {
   print -- "## Codex レビュー証跡（$label）"
   print -- "- $verdict"
+  [[ "$verdict" != 'VERDICT: NONE' || -z "$none_reason" ]] || print -r -- "- 判定なしの理由: $none_reason"
+  [[ -z "$codex_warn_line" ]] || print -r -- "- $codex_warn_line"
   print -- "- 対象: $(lanes_git_summary "$wt")"
   print -- "- モード: $mode / base=$base / round=$round"
   lanes_model_effort_evidence codex-review
@@ -363,5 +377,7 @@ cat "$evidence"
 final_rc=$rc
 (( rc == 0 )) && rvd_save_state "$logdir" "$series" "$round" "$(git -C "$wt" rev-parse HEAD)" "$verdict" "$gate" "$label" "$context" "$snapshot_after" "$review_base" "$log" "$pending_note" "$blocking_previous" codex "$(rvd_stable_ignore_case "$wt" "$ignore_case")"
 (( rc == 0 )) && [[ "$verdict" != "VERDICT: CLEAN" && "$verdict" != "VERDICT: NEEDS_FIX" ]] && final_rc=3
-lanes_mark_done "$final_rc" "$verdict" "codex-review rc=$rc gate=$gate $sevsum"
+done_note="codex-review rc=$rc gate=$gate $sevsum"
+[[ "$verdict" != 'VERDICT: NONE' || -z "$none_reason" ]] || done_note+=" reason=$none_reason"
+lanes_mark_done "$final_rc" "$verdict" "$done_note"
 exit $final_rc

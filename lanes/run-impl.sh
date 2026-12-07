@@ -39,7 +39,7 @@ done
 engine="${engine:-claude}"
 # 振り分け先と同じ規則で worktree と label を決め（label 省略時はプロンプトのファイル名）、ここから先の誤りを今回の .done に残す
 if (( ${#positional} >= 2 )); then
-  early_label="${positional[3]:-}"; [[ -n "$early_label" ]] || early_label="${${positional[2]:A}:t:r}"
+  early_label="${positional[3]:-}"; [[ -n "$early_label" ]] || { lanes_default_label "${positional[2]}"; early_label="$REPLY"; }
   lanes_early_target "${positional[1]:A}" "$early_label" "$early_dry"
 fi
 [[ -z "${LANES_DEFERRED_ERROR:-}" ]] || die "$LANES_DEFERRED_ERROR"

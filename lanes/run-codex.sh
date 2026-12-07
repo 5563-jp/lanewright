@@ -24,14 +24,16 @@ while (( $# )); do
     *) [[ -z "$label" ]] || lanes_die "label が 2 回: '$label' と '$1'"; label="$1"; shift ;;
   esac
 done
-wt="${wt:A}"; prompt="${prompt:A}"
-[[ -n "$label" ]] || label="${prompt:t:r}"
+wt="${wt:A}"
+[[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
+lanes_require_label "$label"
+lanes_python_require "$wt"
+logdir="$wt/logs"
+lanes_require_prompt_name "$logdir" "$label" "$prompt" last.md
+prompt="$REPLY"
 # ここから排他を取るまでの誤りは、取れれば今回の .done に残す（前回の DONE を残したまま止まらない）
 lanes_early_target "$wt" "$label" "$dry"
-lanes_require_label "$label"
 lanes_require_worktree "$wt"
-
-logdir="$wt/logs"
 log="$logdir/$label.log"; last="$logdir/$label.last.md"; evidence="$logdir/$label.evidence.md"
 # 起動の事実（.pid）を最初に残す。以後どこで落ちても _common.sh の TRAPEXIT が .done（FAILED）を書く。dry-run はファイルを触らない
 if (( ! dry )); then
@@ -97,7 +99,7 @@ else
 fi
 cmd+=(--skip-git-repo-check -o "$out_dir/last.md" -)
 if (( dry )); then
-  print -- "[dry-run] cd ${(q)wt} && ${(q)cmd[@]} < ${(q)prompt} > ${(q)log} 2>&1"
+  print -r -- "[dry-run] cd ${(q)wt} && ${(q)cmd[@]} < ${(q)prompt} > ${(q)log} 2>&1"
   exit 0
 fi
 
@@ -111,7 +113,7 @@ git_fp_before="$(cdx_git_fingerprint)" || lanes_die "起動前の git 制御フ�
   print -- "pid: $$"
   print -- "worktree: $wt"
   print -- "git: $(lanes_git_summary "$wt")"
-  print -- "prompt: $prompt"
+  print -r -- "prompt: $prompt"
   print -- "----"
 } > "$log"
 

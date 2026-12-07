@@ -95,6 +95,7 @@ For that reason, **the launchers always pass explicit permissions** instead of r
 | Claude review / QA | Tool set, deny-list, and permission mode `manual` | Editing tools removed; history rewrites, PR merges, deploys, etc. denied | `CLAUDE_REVIEW_TOOLS` / `CLAUDE_REVIEW_DENY` |
 
 - By default the Claude implementation lane **can run any shell command (Bash) without asking**, including writes outside the worktree. Never run it where production keys or databases are reachable (see the disclaimer above).
+- Claude and Gemini (both implementation and review) are also automatically passed deny rules for common commands that print process arguments, environment variables, keychain/password manager entries, or MCP configurations (for safe alternatives and what is covered by prompt rules, see the section "10. 秘密を表示しない" (do not display secrets) in [docs/operating-rules.md](docs/operating-rules.md), Japanese).
 - Review and QA child processes start with git networking (push and fetch) disabled via `GIT_ALLOW_PROTOCOL` (see the section "レビューは読み取り専用" (reviews are read-only) in [lanes/README.md](lanes/README.md), Japanese).
 - Setting a key to an empty value omits that flag (your own CLI settings apply). If a Codex implementation needs network access (e.g. installing dependencies), choose `CODEX_IMPL_SANDBOX=danger-full-access` (no sandbox) at your own discretion.
 

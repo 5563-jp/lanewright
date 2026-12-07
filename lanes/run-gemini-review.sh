@@ -82,11 +82,17 @@ while (( $# )); do
     *) [[ -z "$label" ]] || lanes_die "label が 2 回指定されている: '$label' と '$1'"; label="$1"; shift ;;
   esac
 done
-wt="${wt:A}"; prompt="${prompt:A}"
-[[ -n "$label" ]] || label="${prompt:t:r}"
+wt="${wt:A}"
+[[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
+lanes_require_label "$label"
+lanes_python_require "$wt"
+logdir="$wt/logs"
+# 系列の記録（再利用の記録・後回し票・「使い回し禁止」の印）は label では名前が決まらないので、ランチャの記録の台帳へ名前で載せる
+series="$(rvd_series "$label")"
+lanes_require_prompt_name "$logdir" "$label" "$prompt" prompt.md dry-run.prompt.md stderr.log json try1.json try1.stderr.log "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+prompt="$REPLY"
 # ここから排他を取るまでの誤り（--mode・--round・--base・見張りの設定の値など）は、取れれば今回の .done に残す
 lanes_early_target "$wt" "$label" "$dry"
-lanes_require_label "$label"
 lanes_require_worktree "$wt"
 [[ "$mode" == "auto" || "$mode" == "full" || "$mode" == "delta" ]] || lanes_die "--mode は auto|full|delta（渡されたのは '$mode'）"
 [[ "$round" == <-> && ${#round} -le 6 ]] || lanes_die "--round は 0〜999999 の整数"
@@ -123,12 +129,9 @@ rvd_checks_query "$LANES_DIR" "$wt"
 [[ "$RVD_CHECKS_REUSE" == yes ]] && LANES_REVIEW_CHECKS_REUSED=1 || LANES_REVIEW_CHECKS_REUSED=0
 checks_key="$(rvd_checks_key)"
 
-logdir="$wt/logs"
 log="$logdir/$label.log"; json="$logdir/$label.json"; err="$logdir/$label.stderr.log"
 final="$logdir/$label.prompt.md"; evidence="$logdir/$label.evidence.md"
 json1="$logdir/$label.try1.json"; err1="$logdir/$label.try1.stderr.log"
-# 系列の記録（再利用の記録・後回し票・「使い回し禁止」の印）は label では名前が決まらないので、ランチャの記録の台帳へ名前で載せる
-series="$(rvd_series "$label")"
 # 親の chk-run の記録を使えないときは、子を起動せずに止める（LANES_REVIEW_REQUIRE_CHECKS=1 のとき。run-claude-review.sh と同じ）
 if rvd_checks_block "$allow_missing"; then lanes_die "$RVD_CHECKS_BLOCK"; fi
 if (( dry )); then
@@ -164,11 +167,11 @@ policy=early; (( round >= 3 )) && policy=followups
 # 起動ごとの設定（agy の --settings）。再利用の条件に入れるので、再利用の判定より前に確定する。利用者の許可設定より deny が優先され、設定ファイルを変更しない。
 # 拒否の固定の一覧 + GEMINI_REVIEW_DENY（カンマ区切り。空の項目は無視。制御文字・長すぎる項目は止める）
 gem_allow="$(lanes_gemini_read_allow "$wt")"; [[ "$gem_allow" == \[*\] ]] || gem_allow='[]'
-gem_settings="$("$LANES_PY" -I - "${GEMINI_REVIEW_DENY:-}" "$gem_allow" <<'PY'
+gem_settings="$("$LANES_PY" -I - "${GEMINI_REVIEW_DENY:-}" "$gem_allow" "${LANES_GEMINI_SECRET_DENY[@]}" <<'PY'
 import json, sys
 BASE = ["mcp(*)", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "notebook_edit",
         "notebook_execution", "delete_knowledge", "generate_image", "invoke_subagent", "define_subagent", "manage_subagents",
-        "browser_subagent", "open_browser_url", "read_url_content", "search_web", "schedule", "run_workflow"]
+        "browser_subagent", "open_browser_url", "read_url_content", "search_web", "schedule", "run_workflow"] + sys.argv[3:]
 extra = []
 for item in sys.argv[1].split(","):
     s = item.strip()

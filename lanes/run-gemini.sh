@@ -5,7 +5,7 @@
 #   label は指示書の直後に置く（不明なオプションは止めて記録する。その後ろの - で始まらない語は、そのオプションの値として読み捨てる）
 # --verify は必須。長時間の全体テストと build はここへ渡す。正常終了なら差分なしでも検証する。
 # --allow-path は必須・複数指定可。ファイルは完全一致、末尾 / は配下（フォルダへのリンク自体を変えるときは / を付けない。リンクを除く既存のフォルダに / が無ければ起動前に拒否）。開始時の未保存変更は拒否する。
-# agy には --sandbox / --settings / ANTIGRAVITY_HEADLESS=true を強制し、MCP と作業場所外の編集を拒否する。
+# agy には --sandbox / --settings / ANTIGRAVITY_HEADLESS=true を強制し、MCP・秘密を画面に出すコマンド・作業場所外の編集を拒否する。
 # MCP 設定自体の読み込み・接続開始を隔離するものではない。ツール呼び出しの拒否を強制する。
 # Git の書き込みはランチャが担当。今回の COMMIT_MSG.txt と許可範囲の差分だけを、検証成功後に保存する。
 # agy の書き込み先は worktree と scratch だけ。Git 管理領域（.git 本体・フック・設定）はサンドボックスへ渡さない。
@@ -44,11 +44,15 @@ while (( $# )); do
     *) [[ -z "$label" ]] || lanes_die "label が 2 回: '$label' と '$1'"; label="$1"; shift ;;
   esac
 done
-wt="${wt:A}"; prompt="${prompt:A}"
-[[ -n "$label" ]] || label="${prompt:t:r}"
+wt="${wt:A}"
+[[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
+lanes_require_label "$label"
+lanes_python_require "$wt"
+logdir="$wt/logs"
+lanes_require_prompt_name "$logdir" "$label" "$prompt" prompt.md dry-run.prompt.md stderr.log json try1.json try1.stderr.log verify.log
+prompt="$REPLY"
 # ここから排他を取るまでの誤り（GEMINI_* の値など）は、取れれば今回の .done に残す
 lanes_early_target "$wt" "$label" "$dry"
-lanes_require_label "$label"
 lanes_require_worktree "$wt"
 
 # 保存範囲は文章から推測しない。末尾 / はディレクトリ全体、それ以外は完全一致。
@@ -111,7 +115,6 @@ idle_grace="${GEMINI_IDLE_GRACE:-60}"; resume_grace="${GEMINI_IDLE_RESUME_GRACE:
 (( poll >= 1 )) || lanes_die "GEMINI_POLL_SEC は 1 以上"
 [[ "$print_timeout" =~ '^[0-9]+(ms|s|m|h)?$' ]] || lanes_die "GEMINI_PRINT_TIMEOUT の形が不正（例: 75m）"
 
-logdir="$wt/logs"
 log="$logdir/$label.log"; json="$logdir/$label.json"; err="$logdir/$label.stderr.log"
 final="$logdir/$label.prompt.md"; evidence="$logdir/$label.evidence.md"
 json1="$logdir/$label.try1.json"; err1="$logdir/$label.try1.stderr.log"
@@ -204,7 +207,8 @@ if (( ! dry )); then archive_message; fi
 # 端末の道具の許可の扱い（toolPermission）も、利用者の設定に任せずここで固定する（端末のコマンドはサンドボックスの中でだけ進める）。
 # 作業場所の外は、利用者が入れたスキルのフォルダだけを読むだけ許す（lanes_gemini_read_allow。無ければ allow は空）
 gem_allow="$(lanes_gemini_read_allow "$wt")"; [[ "$gem_allow" == \[*\] ]] || gem_allow='[]'
-gem_settings='{"permissions":{"deny":["mcp(*)"],"allow":'"$gem_allow"'},"allowNonWorkspaceAccess":false,"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox","modelProvider":"","useG1Credits":false}'
+gem_deny="$("$LANES_PY" -I -c 'import json, sys; print(json.dumps(["mcp(*)", *sys.argv[1:]], ensure_ascii=False, separators=(",", ":")))' "${LANES_GEMINI_SECRET_DENY[@]}")"
+gem_settings='{"permissions":{"deny":'"$gem_deny"',"allow":'"$gem_allow"'},"allowNonWorkspaceAccess":false,"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox","modelProvider":"","useG1Credits":false}'
 # 環境変数の effort が設定ファイルと違う値で勝っていたら知らせる（渡す値は変えない）
 lanes_effort_override_note GEMINI_EFFORT
 cmd=("$GEMINI_BIN")
