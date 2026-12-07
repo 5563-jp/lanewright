@@ -39,7 +39,17 @@ def main():
     dfd = open_logdir(log, proof)
     body = ""
     started = completed = invalid = False
+    reasons = []
+    warnings = 0
+    warning_kinds = []
     heartbeat = 0
+
+    def fail(reason):
+        nonlocal invalid
+        invalid = True
+        if reason not in reasons:
+            reasons.append(reason)
+
     # stderr はランチャの非公開ログへ流す。JSONL のコマンド・環境は転記しない。
     with subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8", errors="strict") as child:
@@ -50,40 +60,79 @@ def main():
                 if now - heartbeat >= 1:
                     write_at(dfd, proof.name, (json.dumps({"completed": False, "received_at": time.time()}) + "\n").encode("utf-8"))
                     heartbeat = now
+                if completed:
+                    fail("event-after-completed")
                 try:
                     event = json.loads(line)
+                    if not isinstance(event, dict) or not isinstance(event.get("type"), str) or not event["type"]:
+                        raise TypeError
                     kind = event["type"]
-                    if completed:
-                        invalid = True
                     if kind == "turn.started":
                         if started:
-                            invalid = True
+                            fail("duplicate-turn")
                         started = True
                     elif kind == "turn.completed":
-                        completed = started
-                    elif kind in ("turn.failed", "error"):
-                        invalid = True
+                        if not started:
+                            fail("malformed")
+                        else:
+                            completed = True
+                    elif kind == "turn.failed":
+                        fail("turn-failed")
+                    elif kind == "error":
+                        fail("error-event")
                     elif kind == "item.completed":
                         item = event["item"]
+                        if not isinstance(item, dict) or not isinstance(item.get("type"), str) or not item["type"]:
+                            raise TypeError
                         if item["type"] == "agent_message":
                             if not started or not isinstance(item.get("text"), str):
-                                invalid = True
+                                fail("malformed")
                             else:
                                 body = item["text"]
                         elif item["type"] == "error":
-                            invalid = True
+                            if "message" in item:
+                                msg = item["message"]
+                            elif isinstance(item.get("error"), dict) and "message" in item["error"]:
+                                msg = item["error"]["message"]
+                            elif "error" not in item:
+                                msg = item.get("text")
+                            else:
+                                msg = None
+                            if not isinstance(msg, str):
+                                fail("malformed")
+                            else:
+                                warnings += 1
+                                wkind = "project-doc-over-limit" if "project_doc_max_bytes" in msg else "other"
+                                if wkind not in warning_kinds:
+                                    warning_kinds.append(wkind)
                 except (ValueError, KeyError, TypeError):
-                    invalid = True
+                    fail("malformed")
         except UnicodeError:
-            invalid = True
+            fail("unicode")
             # 壊れた出力も最後まで消費し、子をパイプ待ちに残さない。
             child.stdout.close()
         rc = child.wait()
+    if not completed:
+        fail("no-turn-completed")
+    if rc != 0:
+        fail("rc-nonzero")
     # 改行変換を挟まずバイト列で書き、同じバイト列のハッシュを証明にする（読む側も read_bytes で照合）。
-    data = body.encode("utf-8")
+    try:
+        data = body.encode("utf-8")
+    except UnicodeError:
+        data = b""
+        fail("unicode")
+    if not body.strip():
+        fail("empty-body")
+    ok = bool(completed and not invalid)
+    record = {"completed": ok, "sha256": hashlib.sha256(data).hexdigest()}
+    if not ok:
+        record["reasons"] = reasons
+    if warnings > 0:
+        record["warnings"] = warnings
+        record["warning_kinds"] = warning_kinds
     write_at(dfd, log.name, data)
-    write_at(dfd, proof.name, (json.dumps({"completed": bool(completed and not invalid and rc == 0 and body.strip()),
-                                           "sha256": hashlib.sha256(data).hexdigest()}) + "\n").encode("utf-8"))
+    write_at(dfd, proof.name, (json.dumps(record) + "\n").encode("utf-8"))
     return rc if rc > 0 else 128 - rc if rc < 0 else 0
 
 

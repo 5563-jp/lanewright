@@ -4,7 +4,7 @@
 #   label は指示書の直後に置く（不明なオプションは止めて記録する。その後ろの - で始まらない語は、そのオプションの値として読み捨てる）
 # 既定の実装役。役割に合わせて振り分ける入口は run-impl.sh。Codex で実装したいときだけ run-codex.sh。
 # 構成（LANES_TOOLS）に claude が無ければ起動しない（exit 2）。CLAUDE_MODEL が空なら --model、CLAUDE_EFFORT が空なら --effort を付けない
-# 許可: CLAUDE_IMPL_PERMISSION_MODE（既定 acceptEdits）と CLAUDE_IMPL_ALLOWED_TOOLS（既定 Bash,Edit,Write,Read,Glob,Grep,TodoWrite）を渡す
+# 許可: CLAUDE_IMPL_PERMISSION_MODE（既定 acceptEdits）と CLAUDE_IMPL_ALLOWED_TOOLS（既定 Bash,Edit,Write,Read,Glob,Grep,TodoWrite）を渡し、秘密出力の拒否（LANES_CLAUDE_IMPL_DENY）を常に付ける
 # 出力: logs/<label>.{log,json,stderr.log,prompt.md,evidence.md,pid,done}
 # 共通の前置き templates/claude-impl-preamble.md（自己レビュー最大2回・範囲外を触らない）を案件プロンプトの前に自動で付ける。CLAUDE_NO_PREAMBLE=1 で無効
 set -euo pipefail
@@ -82,13 +82,13 @@ fi
   cat "$prompt"
 } | lanes_write_file "$final"   # 待たずに開いて普通のファイルか確かめてから書く（断れば 2 で終わり、set -e で止まる。_common.sh）
 
-# 実装: 編集可。レビュー用 deny は付けない。stream-json で進行監視。
+# 実装: 編集可。レビュー用の編集・履歴拒否は付けず、秘密を画面に出す形の一覧（_common.sh の LANES_CLAUDE_IMPL_DENY）だけを拒否する。stream-json で進行監視。
 # 非対話の -p では許可の確認を出せない（確認が要る操作は拒否される）ので、許可モードと確認なしで使えるツールを明示する。
-# 可変長オプション（--allowedTools）は `=` 形式にして後続を食わせない。プロンプトは stdin で渡し、-p は最後に置く。
-# 空にした設定は付けない（そのときは利用者の ~/.claude/settings.json 次第）
+# 可変長オプション（--disallowedTools / --allowedTools）は `=` 形式にして後続を食わせない。プロンプトは stdin で渡し、-p は最後に置く。
+# 空にした設定は付けない（そのときは利用者の ~/.claude/settings.json 次第。秘密出力の拒否だけは常に付ける）
 # 環境変数の effort が設定ファイルと違う値で勝っていたら知らせる（渡す値は変えない）
 lanes_effort_override_note CLAUDE_EFFORT
-cmd=("$CLAUDE_BIN" --strict-mcp-config)
+cmd=("$CLAUDE_BIN" --strict-mcp-config --disallowedTools="$LANES_CLAUDE_IMPL_DENY")
 if [[ -n "$CLAUDE_IMPL_PERMISSION_MODE" ]]; then cmd+=(--permission-mode="$CLAUDE_IMPL_PERMISSION_MODE"); fi
 if [[ -n "$CLAUDE_IMPL_ALLOWED_TOOLS" ]]; then cmd+=(--allowedTools="$CLAUDE_IMPL_ALLOWED_TOOLS"); fi
 if [[ -n "$CLAUDE_MODEL" ]]; then cmd+=(--model "$CLAUDE_MODEL"); fi

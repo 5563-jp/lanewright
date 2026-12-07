@@ -215,11 +215,55 @@ lanes_merged_evidence_hint() {
   print -r -- "${pre}作業枝の中身が統合先に入っていることを確かめてから手で片付ける（lanes/README.md 9 章）: rebase マージで作業枝に merge commit がある・作業枝の commit が 101 個以上・差分が打ち消し合って 0 になる枝"
 }
 
-# ---- Claude のレビュー・QA の読み取り専用の担保（外から上書きできない部分）----
-# 拒否の固定の一覧。lanes.env の CLAUDE_REVIEW_DENY は「足す」ものだけで、この一覧は環境変数や設定ファイルでは外せない。
-# 編集系ツール・サブエージェント・Bash 経由の履歴操作・別エージェントの起動・秘密の取得・作業ツリーの外への副作用（PR のマージ・
-# デプロイ・DB の push・ref の操作・publish）。Bash(...) はコマンド先頭一致（詳しくは lanes.env の説明）
-typeset -g LANES_CLAUDE_REVIEW_DENY_BASE='Task,Edit,Write,MultiEdit,NotebookEdit,Agent,Bash(git commit*),Bash(git push*),Bash(git stash*),Bash(git reset*),Bash(git rebase*),Bash(git merge*),Bash(git switch*),Bash(git worktree add*),Bash(git worktree remove*),Bash(git worktree prune*),Bash(git worktree move*),Bash(git worktree lock*),Bash(git worktree unlock*),Bash(git worktree repair*),Bash(git clean*),Bash(git checkout -b*),Bash(git checkout -B*),Bash(git branch -D*),Bash(git branch -d*),Bash(git branch -m*),Bash(git branch --delete*),Bash(git branch --move*),Bash(git branch -f*),Bash(git cherry-pick*),Bash(git revert*),Bash(git apply*),Bash(git am*),Bash(claude *),Bash(codex *),Bash(grok *),Bash(cursor *),Bash(agy *),Bash(op *),Bash(git tag*),Bash(git update-ref*),Bash(git config*),Bash(git remote add*),Bash(git remote remove*),Bash(git remote rm*),Bash(git remote rename*),Bash(git remote set-url*),Bash(git remote prune*),Bash(git notes*),Bash(git branch --force*),Bash(git replace*),Bash(gh pr merge*),Bash(gh pr close*),Bash(gh pr create*),Bash(gh pr edit*),Bash(gh pr ready*),Bash(gh release*),Bash(gh repo*),Bash(gh api*),Bash(vercel *),Bash(supabase db push*),Bash(supabase db reset*),Bash(supabase migration up*),Bash(supabase link*),Bash(npm publish*),Bash(pnpm publish*)'
+# ---- 秘密を画面へ出す形の拒否一覧と、Claude のレビュー・QA の読み取り専用の担保（外から上書きできない部分）----
+# 仕事で使う安全な形（printenv X | wc -c・set -e・env -i …・typeset -x FOO=1・pgrep -f <名前>・ps -o pid,stat,etime,comm -p <番号>）を
+# 巻き込まない形だけを道具ごとの書き方で持つ。呼び出し元の環境変数や設定ファイルでは外せず、子プロセスにも export しない。
+unset LANES_GEMINI_SECRET_DENY LANES_CLAUDE_SECRET_DENY LANES_CLAUDE_IMPL_DENY LANES_CLAUDE_REVIEW_DENY_BASE
+# agy 用（run-gemini.sh・run-gemini-review.sh の permissions.deny に足す。語の先頭一致のためまとめ書き -lf 等も並べる）
+typeset -ga LANES_GEMINI_SECRET_DENY=(
+  'command(pgrep -l)' 'command(pgrep -a)' 'command(pgrep -fl)' 'command(pgrep -lf)'
+  'command(pgrep -al)' 'command(pgrep -la)' 'command(pgrep -fa)' 'command(pgrep -af)'
+  'command(ps aux)' 'command(ps auxww)' 'command(ps -ef)' 'command(ps -e)' 'command(ps -A)'
+  'command(ps ax)' 'command(ps -ax)' 'command(ps -eo)' 'command(ps -o args)' 'command(ps -o command)'
+  'command(declare -p)' 'command(typeset -p)'
+  'command(security find-generic-password)' 'command(security find-internet-password)' 'command(op)'
+  'command(claude mcp)' 'command(codex mcp)' 'command(agy mcp)'
+  'command(gemini mcp)' 'command(cursor-agent mcp)' 'command(grok mcp)'
+)
+# Claude 用（* 無しは完全一致、* 付きは先頭の文字一致。実装の run-claude.sh にはこれだけを渡し、編集系の拒否は足さない）
+typeset -ga LANES_CLAUDE_SECRET_DENY=(
+  'Bash(env)' 'Bash(printenv)' 'Bash(set)' 'Bash(export)' 'Bash(export -p)'
+  'Bash(typeset -x)' 'Bash(typeset -p)' 'Bash(declare -x)' 'Bash(declare -p)'
+  'Bash(pgrep -l*)' 'Bash(pgrep -a*)' 'Bash(pgrep -fl*)' 'Bash(pgrep -af*)' 'Bash(pgrep -fa*)'
+  'Bash(ps aux*)' 'Bash(ps -ef*)' 'Bash(ps -e*)' 'Bash(ps -A*)' 'Bash(ps ax*)' 'Bash(ps -ax*)'
+  'Bash(ps -eo*)' 'Bash(ps -o args*)' 'Bash(ps -o command*)'
+  'Bash(declare -p *)' 'Bash(typeset -p *)'
+  'Bash(security find-generic-password*)' 'Bash(security find-internet-password*)' 'Bash(op *)'
+  'Bash(claude mcp*)' 'Bash(codex mcp*)' 'Bash(agy mcp*)'
+  'Bash(gemini mcp*)' 'Bash(cursor-agent mcp*)' 'Bash(grok mcp*)'
+)
+typeset -g +x LANES_CLAUDE_IMPL_DENY="${(j:,:)LANES_CLAUDE_SECRET_DENY}"
+# Claude のレビュー・QA の拒否の固定の一覧。lanes.env の CLAUDE_REVIEW_DENY は「足す」ものだけで、外からは外せない。
+# 編集系ツール・サブエージェント・Bash 経由の履歴操作・別エージェントの起動・秘密の取得と表示・作業ツリーの外への副作用
+# （PR のマージ・デプロイ・DB の push・ref の操作・publish）。既にある項目（Bash(claude *) 等）と重なるものは 1 つにまとめる
+typeset -a _lanes_rev_only _lanes_rev_all
+_lanes_rev_raw='Task,Edit,Write,MultiEdit,NotebookEdit,Agent,Bash(git commit*),Bash(git push*),Bash(git stash*),Bash(git reset*),Bash(git rebase*),Bash(git merge*),Bash(git switch*),Bash(git worktree add*),Bash(git worktree remove*),Bash(git worktree prune*),Bash(git worktree move*),Bash(git worktree lock*),Bash(git worktree unlock*),Bash(git worktree repair*),Bash(git clean*),Bash(git checkout -b*),Bash(git checkout -B*),Bash(git branch -D*),Bash(git branch -d*),Bash(git branch -m*),Bash(git branch --delete*),Bash(git branch --move*),Bash(git branch -f*),Bash(git cherry-pick*),Bash(git revert*),Bash(git apply*),Bash(git am*),Bash(claude *),Bash(codex *),Bash(grok *),Bash(cursor *),Bash(agy *),Bash(op *),Bash(git tag*),Bash(git update-ref*),Bash(git config*),Bash(git remote add*),Bash(git remote remove*),Bash(git remote rm*),Bash(git remote rename*),Bash(git remote set-url*),Bash(git remote prune*),Bash(git notes*),Bash(git branch --force*),Bash(git replace*),Bash(gh pr merge*),Bash(gh pr close*),Bash(gh pr create*),Bash(gh pr edit*),Bash(gh pr ready*),Bash(gh release*),Bash(gh repo*),Bash(gh api*),Bash(vercel *),Bash(supabase db push*),Bash(supabase db reset*),Bash(supabase migration up*),Bash(supabase link*),Bash(npm publish*),Bash(pnpm publish*)'
+_lanes_rev_only=("${(@s:,:)_lanes_rev_raw}")
+_lanes_rev_all=("${_lanes_rev_only[@]}")
+for _lanes_item in "${LANES_CLAUDE_SECRET_DENY[@]}"; do
+  _lanes_covered=0
+  for _lanes_ex in "${_lanes_rev_only[@]}"; do
+    if [[ "$_lanes_ex" == "$_lanes_item" ]]; then _lanes_covered=1; break; fi
+    if [[ "$_lanes_ex" == Bash\(*\*\) && "$_lanes_item" == Bash\(*\) ]]; then
+      _lanes_pre="${${_lanes_ex#Bash\(}%\*\)}"
+      _lanes_body="${${${_lanes_item#Bash\(}%\)}%\*}"
+      if [[ "$_lanes_body" == "$_lanes_pre"* ]]; then _lanes_covered=1; break; fi
+    fi
+  done
+  (( _lanes_covered )) || _lanes_rev_all+=("$_lanes_item")
+done
+typeset -g +x LANES_CLAUDE_REVIEW_DENY_BASE="${(j:,:)_lanes_rev_all}"
+unset _lanes_rev_raw _lanes_rev_only _lanes_rev_all _lanes_item _lanes_ex _lanes_pre _lanes_body _lanes_covered
 # 使えるツールの集合に入れてはいけないもの（入っていたら起動しない）
 typeset -ga LANES_CLAUDE_REVIEW_TOOLS_FORBIDDEN=(Edit Write MultiEdit NotebookEdit Agent Task)
 # CLAUDE_REVIEW_TOOLS を確かめ、渡す値を LANES_CLAUDE_REVIEW_TOOLS / LANES_CLAUDE_REVIEW_DENY に入れる。
@@ -1143,8 +1187,8 @@ unavailable = re.search(
 completed = False
 if mode == "codex" and sys.argv[3]:
     try:
-        proof = json.loads(pathlib.Path(sys.argv[3]).read_text())
-        completed = proof.get("completed") is True and proof.get("sha256") == hashlib.sha256(raw_bytes).hexdigest()
+        proof = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8"))
+        completed = isinstance(proof, dict) and proof.get("completed") is True and proof.get("sha256") == hashlib.sha256(raw_bytes).hexdigest()
     except (OSError, ValueError, AttributeError):
         pass
 # Codex は完了イベントと最終本文を別々に返す。肯定の成功文も両方揃う場合だけ採用する。
@@ -1192,6 +1236,92 @@ lanes_review_verdict() { lanes_parse_review "$1" review; }
 lanes_count_findings() { lanes_parse_review "$1" "$2"; }
 lanes_infer_verdict() { lanes_parse_review "$1" infer; }
 lanes_codex_verdict() { lanes_parse_review "$1" codex "${2:-}"; }
+# Codex レビューの「判定なしの理由」に出してよい固定語の一覧（書き手の fail(...) の語 + 読む側が足す語）。
+typeset -ga +x LANES_CODEX_NONE_REASONS=(
+  event-after-completed duplicate-turn turn-failed error-event malformed unicode
+  no-turn-completed rc-nonzero empty-body
+  no-completion-proof incomplete-proof sha256-mismatch no-verdict-in-body
+  previous-record-unreadable followups-write-failed proof-read-error
+)
+# Codex の完了証明（<label>.completion.json）と本文から、判定なしの固定語の理由と警告の 1 行を取り出す。
+# 出力は reason=<カンマ区切り固定語> と warning=<Codex の警告 N 件（種類: ...）> の 2 行（lanes_state_value で読む）。
+lanes_codex_proof_meta() {   # <body_log> <proof> [child_rc] [extra_reasons]
+  "$LANES_PY" -I - "$1" "${2:-}" "${3:-0}" "${4:-}" "${(j: :)LANES_CODEX_NONE_REASONS}" <<'PYPROOF'
+import hashlib, json, os, stat, sys
+KNOWN_WARNING_KINDS = ("project-doc-over-limit", "other")
+def read_reg(path):
+    if not path:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            return f.read() if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+    except OSError:
+        return None
+try:
+    body_path, proof_path = sys.argv[1], sys.argv[2]
+    try:
+        child_rc = int(sys.argv[3] or 0)
+    except ValueError:
+        child_rc = 1
+    extra_raw = sys.argv[4]
+    known = set(sys.argv[5].split())
+    extra_valid = [r for r in extra_raw.split(",") if r in known]
+    raw_body = read_reg(body_path)
+    raw_proof = read_reg(proof_path)
+    proof = None
+    if raw_proof is not None:
+        try:
+            obj = json.loads(raw_proof.decode("utf-8"))
+            if isinstance(obj, dict):
+                proof = obj
+        except (UnicodeError, ValueError):
+            pass
+    reasons = []
+    def add(r):
+        if isinstance(r, str) and r in known and r not in reasons:
+            reasons.append(r)
+    if proof is None:
+        add("no-completion-proof")
+        if child_rc != 0:
+            add("rc-nonzero")
+    elif proof.get("completed") is not True:
+        raw_reasons = proof.get("reasons")
+        if isinstance(raw_reasons, list):
+            for r in raw_reasons:
+                add(r)
+        if not reasons:
+            add("incomplete-proof")
+        if child_rc != 0:
+            add("rc-nonzero")
+    else:
+        body_sha = hashlib.sha256(raw_body).hexdigest() if raw_body is not None else None
+        if body_sha is None or proof.get("sha256") != body_sha:
+            add("sha256-mismatch")
+        if child_rc != 0:
+            add("rc-nonzero")
+        if not reasons and not extra_valid:
+            add("no-verdict-in-body")
+    for r in extra_valid:
+        add(r)
+    warn_line = ""
+    raw_w = proof.get("warnings") if proof is not None else None
+    n = raw_w if type(raw_w) is int and raw_w >= 0 else 0
+    if n > 0:
+        kinds = []
+        raw_kinds = proof.get("warning_kinds")
+        if isinstance(raw_kinds, list):
+            for k in raw_kinds:
+                if isinstance(k, str) and k in KNOWN_WARNING_KINDS and k not in kinds:
+                    kinds.append(k)
+        warn_line = f"Codex の警告 {n} 件（種類: {','.join(kinds)}）" if kinds else f"Codex の警告 {n} 件"
+    print("reason=" + ",".join(reasons))
+    print("warning=" + warn_line)
+except Exception:
+    print("reason=proof-read-error")
+    print("warning=")
+PYPROOF
+}
 
 # ---- 普通のファイルだけを読み書きする部品（FIFO で止まらない・リンクを辿って書かない）----
 # logs/・chk-run.sh の出力先・状態ファイル（.pid・scratch の .lane）は、子（エージェント・確認コマンド）や前の実行が、名前付きパイプ（FIFO）や

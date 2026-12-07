@@ -167,11 +167,11 @@ policy=early; (( round >= 3 )) && policy=followups
 # 起動ごとの設定（agy の --settings）。再利用の条件に入れるので、再利用の判定より前に確定する。利用者の許可設定より deny が優先され、設定ファイルを変更しない。
 # 拒否の固定の一覧 + GEMINI_REVIEW_DENY（カンマ区切り。空の項目は無視。制御文字・長すぎる項目は止める）
 gem_allow="$(lanes_gemini_read_allow "$wt")"; [[ "$gem_allow" == \[*\] ]] || gem_allow='[]'
-gem_settings="$("$LANES_PY" -I - "${GEMINI_REVIEW_DENY:-}" "$gem_allow" <<'PY'
+gem_settings="$("$LANES_PY" -I - "${GEMINI_REVIEW_DENY:-}" "$gem_allow" "${LANES_GEMINI_SECRET_DENY[@]}" <<'PY'
 import json, sys
 BASE = ["mcp(*)", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "notebook_edit",
         "notebook_execution", "delete_knowledge", "generate_image", "invoke_subagent", "define_subagent", "manage_subagents",
-        "browser_subagent", "open_browser_url", "read_url_content", "search_web", "schedule", "run_workflow"]
+        "browser_subagent", "open_browser_url", "read_url_content", "search_web", "schedule", "run_workflow"] + sys.argv[3:]
 extra = []
 for item in sys.argv[1].split(","):
     s = item.strip()

@@ -22,7 +22,7 @@ Mac で Claude / Codex / Gemini（Antigravity CLI `agy`）の CLI（コマンド
 | `<label>.json` | 生の出力。Claude は stream-json（1 行 1 イベント）で、実行中も増えるので「最後に出力した時刻」の判定に使う |
 | `<label>.stderr.log` | 標準エラー |
 | `<label>.prompt.md` | 実際に渡したプロンプトの全文（前置きテンプレを含む） |
-| `<label>.last.md` / `<label>.completion.json` | Codex レビューの最終本文と、完了イベント・受信時刻・本文の SHA-256（内容から作る指紋）の照合記録 |
+| `<label>.last.md` / `<label>.completion.json` | Codex レビューの最終本文と、完了イベント・受信時刻・本文の SHA-256（内容から作る指紋）・未完了時の理由（固定語）・警告の件数と種類（固定語）の照合記録 |
 | `<label>.evidence.md` | PR 本文に貼る証跡（実行条件・検証結果・判定） |
 | `<label>.pid` | 起動時に書く。pid・`lstart`（プロセス開始時刻）・開始時刻・レーン種別・worktree・CLI に渡す設定のモデルと effort（`model=` / `effort=`。空は CLI の既定。CLI を起動する前に止まったレーンにも残る）・子の pid と開始時刻・scratch のパス |
 | `<label>.done` | 終了時に書く。`EXIT:n`・`VERDICT:`・終了時刻・経過分・補足 |
@@ -97,7 +97,7 @@ Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS �
 |---|---|---|
 | `run-impl.sh` | `<worktree> <prompt.md> [label] [--engine claude\|gemini] [--dry-run] [gemini 用の --verify/--allow-path/--no-push]` | 構成に合う実装ランチャ（`run-claude.sh` / `run-gemini.sh`）へ振り分ける |
 | `run-review.sh` | `<worktree> <prompt.md> [label] [--mode auto\|full\|delta] [--base <sha\|branch>] [--round N] [--force] [--dry-run]` | 構成に合うレビュー用ランチャ（`run-codex-review.sh` / `run-claude-review.sh`）へ振り分ける |
-| `run-claude.sh` | `<worktree> <prompt.md> [label] [--dry-run]` | Claude の実装レーン。許可モード `CLAUDE_IMPL_PERMISSION_MODE`（既定 `acceptEdits`）と確認なしで使うツール `CLAUDE_IMPL_ALLOWED_TOOLS` を明示して渡す。前置き `templates/claude-impl-preamble.md`（自己レビューは最大 2 回・指示範囲外のファイルを触らない）を自動で付ける（`CLAUDE_NO_PREAMBLE=1` で無効） |
+| `run-claude.sh` | `<worktree> <prompt.md> [label] [--dry-run]` | Claude の実装レーン。許可モード `CLAUDE_IMPL_PERMISSION_MODE`（既定 `acceptEdits`）と確認なしで使うツール `CLAUDE_IMPL_ALLOWED_TOOLS` を明示して渡し、秘密を画面に出す形の拒否一覧（`_common.sh` の `LANES_CLAUDE_IMPL_DENY`）を `--disallowedTools=` で常に付ける。前置き `templates/claude-impl-preamble.md`（自己レビューは最大 2 回・指示範囲外のファイルを触らない）を自動で付ける（`CLAUDE_NO_PREAMBLE=1` で無効） |
 | `run-gemini.sh` | `<worktree> <prompt.md> [label] --verify "<cmd>" --allow-path <相対パス> [--allow-path ...] [--no-push] [--dry-run]` | Gemini の実装レーン（レビューには使わない）。詳細は下 |
 | `run-codex-review.sh` | `<worktree> <prompt.md> [label] [--mode auto\|full\|delta] [--base <sha\|branch>] [--round N] [--force] [--dry-run]` | Codex の `exec review --json` によるレビュー（`-c sandbox_mode="read-only"` で読み取り専用を強制・子の push は止める）。既定 `--mode auto` |
 | `run-claude-review.sh` | `<worktree> <prompt.md> [label] [--mode auto\|full\|delta] [--base <sha\|branch>] [--round N] [--force] [--dry-run]` | Claude によるレビュー（別セッション・読み取り専用）。テンプレ `templates/claude-review-{full,delta}.md` を自動で前置き。既定 `--mode auto`（Codex レビューと同じ仕組み） |
@@ -116,7 +116,7 @@ Gemini を含む構成では、`run-gemini.sh` が必須にしている macOS �
 - `--verify`（必須）: 全体テストと build はランチャが**サンドボックス（隔離された実行環境）の外**で実行します。正常終了なら差分がなくても検証します。Gemini 本体はサンドボックス内で typecheck・lint・関係するテストだけを回します。
 - `--allow-path`（必須・複数可）: 保存してよい相対パス。ファイルは完全一致、末尾 `/` は配下全体（作業場所に既にあるリンクを除く実際のフォルダを末尾 `/` 無しで渡すと、起動前に `EXIT:2` で止めます。フォルダへのリンク自体を変えるときは `/` を付けません。まだ無いパスはファイルとして扱います）。範囲外の変更は `EXIT:4`。
 - 開始時に未保存の変更があれば拒否します。commit はランチャが担当し、今回の `$LANES_SCRATCH/COMMIT_MSG.txt` と許可範囲の差分だけを検証成功後に保存します（古いメッセージは開始・再試行の前に退避）。
-- `agy` には `--sandbox`・`--settings`（`mcp(*)` の呼び出し拒否と、端末の道具の許可の扱い `toolPermission` の固定など。利用者の agy の設定に左右されません）・`ANTIGRAVITY_HEADLESS=true` を強制します。書けるのは worktree と scratch だけで、Git の管理領域（`.git` 本体・フック・設定）は渡しません。
+- `agy` には `--sandbox`・`--settings`（`mcp(*)` の呼び出し拒否、秘密を画面に出す形の拒否 `lanes/_common.sh` の `LANES_GEMINI_SECRET_DENY`、端末の道具の許可の扱い `toolPermission` の固定など。利用者の agy の設定に左右されません）・`ANTIGRAVITY_HEADLESS=true` を強制します。書けるのは worktree と scratch だけで、Git の管理領域（`.git` 本体・フック・設定）は渡しません。
   **なぜ**: `.git/hooks` に書かれると、ランチャの `git commit` のときにそのコードが走ってしまうため。そのため本体 checkout（`.git` がディレクトリ）では起動せず、専用の linked worktree が前提です。`agy` の終了後、git を実行する前に worktree の `.git` ファイルが変わっていないことも確かめます（変わっていれば `EXIT:4`）。
 - 作業場所の外は、利用者が入れた agy のスキル（`~/.gemini/antigravity-cli/skills` の直下で、`SKILL.md` があるフォルダ）だけを、読むだけ許します（`--settings` の `permissions.allow` に、symlink をたどった実体のフォルダを `read_file(<フォルダ>)` で入れます）。ホーム・agy の設定のフォルダ・スキルのフォルダそのもの・作業ツリーを中に含むフォルダと、`~/.gemini` の中でスキルのフォルダの下ではないフォルダは入れません（比べるのは実体の本当の名前で、大文字・小文字は区別しません）。
   **なぜ**: 端末の道具の許可を固定したので、作業場所の外を読むには承認が要り、ヘッドレスでは承認を聞けないので、agy はそこで止まるためです（agy 1.5.20 で確かめました）。それでも断られて応答なし、または変更なし（宣言の 1 行だけで終わったときを含む）に終わったときは、成功にせず `EXIT:3`（理由は `.done` と記録。断られた後に別のやり方で変更を残して `SUCCESS` なら今までどおり成功）にします。
@@ -281,7 +281,8 @@ zsh lanes/lanes-watch.sh --check
 - **明示の判定行は「行全体が」`VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` のときだけ採用**します（箇条書きの `- * +`、太字、バッククォートは可。番号付き・見出し・文中の引用・表のセルは不可）。
   **なぜ**: 本文中で「VERDICT: CLEAN と書くべき」などと触れただけで合格扱いになる、偽の CLEAN を通さないため。
 - コードフェンス（` ``` ` / `~~~`）・字下げのコード・引用（`>`）・表（`|`）の中は解析しません。
-- **未完了を最優先で失敗にする**: 途切れた出力、閉じていないコードフェンス、「レビューを実施できませんでした」などの未実施・中断の文言、Codex の完了イベント（開始 → 本文 → 完了、エラーなし、終了コード 0）と最終本文の SHA-256 の不一致は、指摘数より優先して `NONE`。
+- **未完了を最優先で失敗にする**: 途切れた出力、閉じていないコードフェンス、「レビューを実施できませんでした」などの未実施・中断の文言、Codex の完了イベント（開始 → 本文 → 完了、`turn.failed`・最上位 `error`・構造崩れ・重複開始・完了後イベントなし、終了コード 0）と最終本文の SHA-256 の不一致は、指摘数より優先して `NONE`（完了証明が無い回は末尾が `VERDICT: NEEDS_FIX` でも採用しません）。一方、Codex の `item.completed` で `item.type == "error"` の項目は致命的でない警告（大きな `AGENTS.md` の切り詰め通知など）として扱い、`turn.completed` まで届けば失敗に数えず、警告文そのものは転記せずに証跡へ `Codex の警告 N 件（種類: project-doc-over-limit）` のように件数と種類（`project-doc-over-limit` / `other`）だけを 1 行出します。Codex レビューが `VERDICT: NONE` になったときは、既知の一覧にある固定語の理由（`no-turn-completed`・`turn-failed`・`error-event`・`malformed`・`duplicate-turn`・`event-after-completed`・`rc-nonzero`・`empty-body`・`unicode`・`no-verdict-in-body`・`previous-record-unreadable`・`followups-write-failed` など。イベントの自由文は転記しない）だけを証跡と `.done` の補足（`reason=...`）に出します。
+  `project-doc-over-limit` が出たときは、Codex の設定（`project_doc_max_bytes`）で読み込みの上限を上げるか、`AGENTS.md` などの指示のファイルを短くしてください（レビューの判定には影響しません）。
 - **Claude・Gemini のレビューは、整形前の元の本文の最後の空でない行が最終判断**です。その行（前後の空白を除く）が `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` そのもの（太字・バッククォート・箇条書きの飾りも付けない）でなければ、P0〜P2 の指摘があっても重大度から推定せず `NONE`（3 回目以降の後回し・`MERGE_WITH_FOLLOWUP`・再利用の記録の保存へ進めない）。判定行の後ろに表・引用・補足が続く応答も `NONE` です（表などを除いた後の行では見ない）。
   **なぜ**: 判定を書き忘れた応答が、推定した `NEEDS_FIX` → 3 回目以降の後回しで `CLEAN` に化けないようにするため。Codex のレビューは判定行を出せない作りなので、完了の証明が最終判断の代わりです（完了していれば指摘から判定を決める）。
 - P0 / P1 / P2 の指摘が 1 件でもあれば、明示の `CLEAN` 行があっても `NEEDS_FIX`（3 回目以降の `MERGE_WITH_FOLLOWUP` を除く）。
@@ -360,7 +361,7 @@ zsh lanes/lanes-watch.sh --check
 レーンから本番の決済・DB などへ届く経路を断つため、すべてのランチャで MCP を遮断します。
 - **Claude**（`run-claude.sh` / `run-claude-review.sh` / `run-qa.sh`）: `--strict-mcp-config` でユーザー設定の MCP を読み込まない。
 - **Codex**（`run-codex-review.sh` / `run-codex.sh`）: `_common.sh` の `lanes_codex_no_mcp_args "$wt"` が実行場所の設定も含めてサーバーを列挙し、`-c features.apps=false` と全サーバーの `enabled=false` を `LANES_CODEX_NO_MCP_ARGS` 配列に入れ、`codex mcp list --json` で有効 0 件を確かめます。確かめられなければ起動しません。
-- **Gemini**（`run-gemini.sh`）: macOS の `sandbox-exec` と `agy` の `--sandbox` / `--settings` を起動前に確かめ、`mcp(*)` の呼び出し拒否を強制します（設定の読み込みそのものを隔離するのではなく、呼び出しを拒否する仕組みです）。
+- **Gemini**（`run-gemini.sh` / `run-gemini-review.sh`）: macOS の `sandbox-exec` と `agy` の `--sandbox` / `--settings` を起動前に確かめ、`mcp(*)` の呼び出し拒否（および秘密を画面に出す形の拒否 `lanes/_common.sh` の `LANES_GEMINI_SECRET_DENY`）を強制します（設定の読み込みそのものを隔離するのではなく、呼び出しを拒否する仕組みです）。
 
 ## 9. マージ後の後片付け
 
@@ -626,6 +627,7 @@ LANES_LINT_STRICT=1 zsh selftest.sh --test tests/test-lint.sh   # shellcheck が
 | `test-effort-override-note.sh` | 環境変数の effort が設定ファイル（無ければ既定）と違う値で勝っているときだけ、ランチャと `lanes-doctor.sh` が注意を出すこと。渡す値・子の環境は変えないこと |
 | `test-record-model-effort.sh` | 6 種類のレーンの `.pid` にモデルと effort が残り、子の CLI に実際に渡した引数と同じこと（Gemini 実装は `.pid` だけ）。証跡に「モデル / effort」の行が 1 行あること。起動ごとに変えた値（環境変数・自分用の名前の変数）・空にした設定の書き方。行の増えた `.pid` を `lanes-status.sh` が読めること |
 | `test-prompt-name.sh` | 7 つのランチャすべてで、指示書がそのランチャの書く・回転する記録（6 本の `logs/<label>.prompt.md`・`logs/<label>.dry-run.prompt.md`、`run-codex.sh` の `logs/<label>.last.md`、各ランチャ固有の `logs/<label>.*`、レビュー系列の記録など）と同じ実体のとき（リンク・循環リンク・`./` や `..`・大文字小文字違いの同一ファイル・引数の書き間違い併用・`--dry-run` を含む）、および渡した指示書が無い・普通のファイルでない（未作成の `logs/JOB.PID`・`logs/.LANES-RECORDS`・フォルダ・FIFO・壊れたリンクなど）とき、`.done` を含めファイルを 1 つも作らず・既存の記録も動かさずに理由を出して `EXIT:2` で止まり、`lanes-status.sh` は前の状態のまま（初回は `NONE`）であること。ぶつからない名前（`logs/<label>-brief.md`・`logs/<label>.notes.md`、`run-codex.sh` が書かない `logs/<label>.prompt.md`、親のリンクを先にたどる `brief.md → link/../logs/<label>.log` と `link/../logs/<label>.log` 直接指定）では実際の指示書を読んで今までどおり動くこと。守りを 1 つずつ外すと赤になること |
+| `test-secret-deny.sh` | Claude・Gemini（実装・レビュー・QA）に渡す秘密出力の拒否一覧（Claude 実装 34 件・レビュー統合、Gemini 実装 `mcp(*)` + 29 件・レビュー 47 件、安全な形を巻き込まないこと、環境変数で上書きされず子へ export されないこと）と、6 つの雛形・結合プロンプト（full / delta・dry-run）の秘密規則、守りを外すと赤になること |
 | `tests/test-install.sh` / `tests/test-no-private.sh` | 導入・アンインストール / 固有名・個人のパス・ID・鍵の形の機械検査（`LANES_PRIVATE_DENYLIST` で禁止語ファイルも指定可） |
 | `tests/test-selftest-guard.sh` | キットのリポを書き換える偽テスト（commit・`GIT_DIR` 付きの `git init`・未保存の変更・中身だけの上書き・索引・枝の切り替え・枝やタグ・stash・worktree・info/exclude・info/attributes・alternates・hooks（下のフォルダも）・リモート追跡の ref・リモートへの push・他の worktree の枝・`logs/`）で `selftest.sh` が赤になること、`TMPDIR` がキットの中なら exit 2 になること、キットのリポを git が読めない（所有者の違う作業ツリー・その worktree・所有者の違う外側のリポの下に置いたキット・キットの `.git` が読めず外側の別のリポを見ている）なら「変化なし」と言わずテストを始めずに exit 2 になり、git の共通設定の `safe.directory` で許せば本当に比べて進むこと、リポの一部（キットの中のファイル・索引・hooks のフォルダ・packed-refs）を読めないならテストを始めずに exit 2、テストの後に読めなくなったら赤になること、`.git` がどこにも無いキットでは最後の行が「変化なし」ではなく比べていないと出ること、追跡していたフォルダを同じ名前のファイルに置き換えた作業ツリーでも止まらずに比べること、python3 が無い PATH では「python3 が無い（キットの前提）」と出してテストを始めずに exit 2 になること、テストに見える `gh` が偽物であること |
 | `tests/test-lint.sh` | 全シェルの構文・bash の shellcheck・Python の pyflakes。shellcheck が未導入なら省略して緑、`LANES_LINT_STRICT=1` で赤 |
