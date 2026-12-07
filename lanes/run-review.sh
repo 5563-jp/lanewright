@@ -189,9 +189,8 @@ export LANES_ENTRY_PREFLIGHT=1
 export LANES_PY_FIXED="$LANES_PY"
 # ここで外した環境変数名（値ではなく名前だけ）を振り分け先へ引き継ぐ（振り分け先が読み直す前に一覧が空になっても外したままにする）
 export LANES_STRIP_ENV_PINNED="${(j: :)LANES_AUTH_ENV_NAMES}"
-lanes_pin_shell zsh "$wt" || die "作業ツリーの外に zsh が無い（PATH の、作業ツリーの外の絶対パスのフォルダに zsh を置く）: $wt"
-target_zsh="$_lanes_pinned_shell"
+[[ -f /bin/zsh && -x /bin/zsh ]] || die "/bin/zsh が無い → 起動しない"
 # _common.sh が外した API キーなどは、振り分け先が親の環境のまま chk-run.sh --query を呼べるよう元に戻して渡す
-# （振り分け先も _common.sh で外すので、CLI の子には届かない。起動する zsh 自体は上で決めた作業ツリー外の絶対パスを使う）
+# （振り分け先も _common.sh で外すので、CLI の子には届かない。起動する zsh 自体は shebang と同じ /bin/zsh -f に固定する）
 lanes_restore_caller_auth_env
-exec "$target_zsh" -f "$LANES_DIR/$target" "${args[@]}"
+exec /bin/zsh -f "$LANES_DIR/$target" "${args[@]}"

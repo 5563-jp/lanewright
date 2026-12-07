@@ -364,26 +364,6 @@ lanes_python_require() {   # <worktree>: 作業ツリーの外の python3 に固
 }
 lanes_python_pin || lanes_die "使える python3 が無い（PATH の絶対パスのフォルダに置く。入口から渡された python3 が実行できないときも止める）"
 
-# 値を戻した直後に起動するシェル（zsh・bash）を、PATH の絶対パスのフォルダ（作業ツリーの外）から選ぶ。
-# 相対パスのフォルダや、フォルダ・実体が作業ツリーの中にあるものは飛ばす（PATH 自体は書き換えない）。無ければ 1
-unset _lanes_pinned_shell
-typeset -g +x _lanes_pinned_shell=""
-lanes_pin_shell() {   # <zsh|bash> [<worktree>] → 0（_lanes_pinned_shell に絶対パス）/ 1
-  local name="$1" root="" dir cand real
-  [[ -z "${2:-}" ]] || root="${2:A}"
-  _lanes_pinned_shell=""
-  for dir in "${path[@]}"; do
-    [[ "$dir" == /* ]] || continue
-    cand="${dir%/}/$name"
-    [[ -f "$cand" && -x "$cand" ]] || continue
-    real="${cand:A}"
-    if [[ -n "$root" ]] && [[ "${dir:A}/" == "${root%/}/"* || "$real/" == "${root%/}/"* ]]; then continue; fi
-    [[ "${real:t}" == "$name" ]] && _lanes_pinned_shell="$real" || _lanes_pinned_shell="$cand"
-    return 0
-  done
-  return 1
-}
-
 # バイナリが無ければ PATH から探す
 lanes_resolve_bin() {
   local var="$1" name="$2"
@@ -440,8 +420,8 @@ lanes_entry_preflight() {   # <worktree>
   [[ "${LANES_ENTRY_PREFLIGHT:-0}" == 1 ]] || return 0
   unset LANES_ENTRY_PREFLIGHT
   [[ -n "${1:-}" && -n "$LANES_PY" ]] || lanes_die "起動前点検に作業ツリーと固定した python3 を渡せない → 起動しない"
-  lanes_pin_shell zsh "$1" || lanes_die "作業ツリーの外に zsh が無い（PATH の、作業ツリーの外の絶対パスのフォルダに zsh を置く）: $1"
-  LANES_PY_FIXED="$LANES_PY" "$_lanes_pinned_shell" -f "$LANES_DIR/lanes-doctor.sh" --quiet "$1" || lanes_die "起動前点検（lanes-doctor.sh）で足りないものがある → 起動しない"
+  [[ -f /bin/zsh && -x /bin/zsh ]] || lanes_die "/bin/zsh が無い → 起動しない"
+  LANES_PY_FIXED="$LANES_PY" /bin/zsh -f "$LANES_DIR/lanes-doctor.sh" --quiet "$1" || lanes_die "起動前点検（lanes-doctor.sh）で足りないものがある → 起動しない"
 }
 
 # <worktree> <gitdir> <共通の管理フォルダ> → git の制御ファイルの指紋（子の実行の前後で比べる）。

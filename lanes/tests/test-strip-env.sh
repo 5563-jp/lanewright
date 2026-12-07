@@ -1230,9 +1230,10 @@ doc_reply="$(run_clean 15 LANES_TOOLS="claude codex" LANES_STRIP_ENV_FILE="$repl
   || fail "REPLY を含む一覧に対する doctor の出力が期待と違う: $doc_reply"
 pass "一覧の REPLY 等は内部変数と衝突せず子のシェル・環境から消え、LANES_SAVED_AUTH_ENV と復元にも正しく乗る"
 
-# 14-3. レビューで値を戻した直後に起動する zsh・bash を、相対パスや作業ツリー内（リンク先を含む）から選ばない
+# 14-3. レビューで値を戻した直後に起動するシェルは、PATH やラッパーを探し直さず固定の /bin/zsh -f・/bin/bash を使う
 rel_sh_root="$T/rel-sh-cwd"; mkdir -p "$rel_sh_root/rel-bin" "$wt/.venv/bin"
 sym_sh_bin="$T/sym-to-wt-bin"; mkdir -p "$sym_sh_bin"
+outside_wrap_bin="$T/outside-wrap-bin"; mkdir -p "$outside_wrap_bin"
 for d in "$rel_sh_root/rel-bin" "$wt/.venv/bin"; do
   for sh_name in zsh bash; do
     cat > "$d/$sh_name" <<'EOF'
@@ -1252,44 +1253,82 @@ EOF
 done
 ln -s "$wt/.venv/bin/zsh" "$sym_sh_bin/zsh"
 ln -s "$wt/.venv/bin/bash" "$sym_sh_bin/bash"
+# 作業ツリー外の絶対パスに置いた、PATH を再検索するラッパー（lanes_pin_shell 方式だと選ばれてしまう罠）
+for sh_name in zsh bash; do
+  cat > "$outside_wrap_bin/$sh_name" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(basename dirname);
+my $me = basename($0);
+my $dir = dirname($0);
+if (open(my $fh, '>>', "$dir/wrap-$me-called")) {
+  print $fh ($ENV{DUMMY_S3_SECRET} // "UNSET"), "\n";
+  close($fh);
+}
+my @rest = grep { $_ ne $dir } split(/:/, $ENV{PATH} // "", -1);
+local $ENV{PATH} = join(":", @rest);
+exec "/usr/bin/env", $me, @ARGV;
+exit 98;
+EOF
+  chmod +x "$outside_wrap_bin/$sh_name"
+done
 s3_list="$T/s3.list"
 print -r -- 'DUMMY_S3_SECRET' > "$s3_list"
 
-# run-review.sh（--dry-run でも 195 行目の復元 + exec zsh を通る）で偽 zsh 群を起動せず外の絶対パス zsh で振り分け先へ届くこと
-s3_dry_out="$(run_clean 20 \
-  LANES_STRIP_ENV_FILE="$s3_list" \
-  LANES_REVIEW_REUSE_CHECKS=0 \
-  DUMMY_S3_SECRET="s3-never-to-fake-zsh" \
-  -- zsh -fc '
-    set -euo pipefail
-    cd "$1"
-    export PATH=":rel-bin:$2/.venv/bin:$3:$PATH"
-    exec /bin/zsh -f "$4/run-review.sh" "$2" "$5" rev-s3-dry --base origin/develop --round 1 --dry-run
-  ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$LANES_DIR" "$T/prompt.md" 2>&1)" \
-  || fail "偽 zsh が PATH 先頭にあるとき run-review.sh --dry-run が失敗した: $s3_dry_out"
-for trap_f in "$rel_sh_root/rel-bin/fake-zsh-called" "$wt/.venv/bin/fake-zsh-called"; do
-  [[ ! -e "$trap_f" ]] || fail "run-review.sh が相対パスまたは作業ツリー内の偽 zsh を起動して秘密を渡した: $trap_f"
-done
-
-# 作業ツリー外に zsh が無い PATH（python3 等はある）では、偽 zsh を起動せず EXIT:2 を .done に残して止まること
+# run-review.sh（--dry-run と実起動の lanes_entry_preflight の両方）で偽 zsh・外ラッパーを起動せず /bin/zsh -f で届くこと
+# また PATH に外の zsh が一切無い場合（--dry-run）でも /bin/zsh -f でそのまま動くこと
 nozsh_ext_bin="$T/nozsh-ext-bin"; mkdir -p "$nozsh_ext_bin"
 ln -s "$PY_BIN" "$nozsh_ext_bin/python3"
-ln -s /bin/date "$nozsh_ext_bin/date"
-s3_nozsh_rc=0
-run_clean 15 \
-  LANES_STRIP_ENV_FILE="$s3_list" \
-  DUMMY_S3_SECRET="s3-no-outside-zsh" \
-  -- /bin/zsh -fc '
-    cd "$1"
-    export PATH=":rel-bin:$2/.venv/bin:$3:$6"
-    exec /bin/zsh -f "$4/run-review.sh" "$2" "$5" rev-s3-nozsh --base origin/develop --round 1
-  ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$LANES_DIR" "$T/prompt.md" "$nozsh_ext_bin" >/dev/null 2>&1 || s3_nozsh_rc=$?
-(( s3_nozsh_rc == 2 )) || fail "作業ツリー外に zsh が無いとき run-review.sh が exit 2 にならない（rc=$s3_nozsh_rc）"
-[[ ! -e "$rel_sh_root/rel-bin/fake-zsh-called" && ! -e "$wt/.venv/bin/fake-zsh-called" ]] \
-  || fail "作業ツリー外に zsh が無いとき偽 zsh が起動された"
-grep -qx 'EXIT:2' "$wt/logs/rev-s3-nozsh.done" || fail "作業ツリー外に zsh が無いとき .done に EXIT:2 が残らない"
+ln -s "$GIT_BIN" "$nozsh_ext_bin/git"
+for sys_t in date shasum cut uname dirname basename sed grep head cat tr wc mkdir rm mv cp chmod stat ps kill sleep; do
+  if [[ -x "/usr/bin/$sys_t" ]]; then ln -s "/usr/bin/$sys_t" "$nozsh_ext_bin/$sys_t"
+  elif [[ -x "/bin/$sys_t" ]]; then ln -s "/bin/$sys_t" "$nozsh_ext_bin/$sys_t"
+  fi
+done
 
-# review-dedup.zsh（rvd_checks_query）で偽 bash 群を起動せず外の絶対パス bash で chk-run.sh に到達し、PATH 自体は変えず秘密値を復元して渡すこと
+for s3_path_mode in "with-wrap" "no-outside-zsh"; do
+  rm -f "$rel_sh_root/rel-bin/fake-zsh-called" "$wt/.venv/bin/fake-zsh-called" "$outside_wrap_bin/wrap-zsh-called"
+  if [[ "$s3_path_mode" == "with-wrap" ]]; then
+    s3_test_path=":rel-bin:$wt/.venv/bin:$sym_sh_bin:$outside_wrap_bin:$clean_path"
+  else
+    s3_test_path=":rel-bin:$wt/.venv/bin:$sym_sh_bin:$nozsh_ext_bin"
+  fi
+  s3_dry_out="$(run_clean 20 \
+    LANES_STRIP_ENV_FILE="$s3_list" \
+    LANES_REVIEW_REUSE_CHECKS=0 \
+    DUMMY_S3_SECRET="s3-never-to-fake-zsh" \
+    -- /bin/zsh -fc '
+      set -euo pipefail
+      cd "$1"
+      export PATH="$6"
+      exec /bin/zsh -f "$4/run-review.sh" "$2" "$5" "rev-s3-dry-$7" --base origin/develop --round 1 --dry-run
+    ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$LANES_DIR" "$T/prompt.md" "$s3_test_path" "$s3_path_mode" 2>&1)" \
+    || fail "[$s3_path_mode] 偽 zsh・ラッパーがあるとき run-review.sh --dry-run が失敗した: $s3_dry_out"
+  for trap_f in "$rel_sh_root/rel-bin/fake-zsh-called" "$wt/.venv/bin/fake-zsh-called" "$outside_wrap_bin/wrap-zsh-called"; do
+    [[ ! -e "$trap_f" ]] || fail "[$s3_path_mode] run-review.sh が偽 zsh またはラッパーを起動して秘密を渡した: $trap_f"
+  done
+done
+
+# 実起動（lanes_entry_preflight → lanes-doctor.sh --quiet を含む）でも外ラッパーや作業ツリー内 zsh を起動しないこと
+rm -f "$rel_sh_root/rel-bin/fake-zsh-called" "$wt/.venv/bin/fake-zsh-called" "$outside_wrap_bin/wrap-zsh-called"
+run_clean 30 \
+  LANES_STRIP_ENV_FILE="$s3_list" \
+  LANES_REVIEW_REUSE_CHECKS=0 \
+  DUMMY_S3_SECRET="s3-never-to-wrapper-real" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    cd "$1"
+    export PATH=":rel-bin:$2/.venv/bin:$3:$6:$7"
+    exec /bin/zsh -f "$4/run-review.sh" "$2" "$5" rev-s3-real-r1 --base origin/develop --round 1
+  ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$LANES_DIR" "$T/prompt.md" "$outside_wrap_bin" "$clean_path" >/dev/null 2>&1 \
+  || fail "外ラッパーが PATH 先頭にあるとき run-review.sh 実起動が失敗した"
+grep -qx 'EXIT:0' "$wt/logs/rev-s3-real-r1.done" || fail "run-review.sh 実起動が EXIT:0 でない: $(< "$wt/logs/rev-s3-real-r1.done")"
+for trap_f in "$rel_sh_root/rel-bin/fake-zsh-called" "$wt/.venv/bin/fake-zsh-called" "$outside_wrap_bin/wrap-zsh-called"; do
+  [[ ! -e "$trap_f" ]] || fail "run-review.sh または lanes_entry_preflight が偽 zsh・外ラッパーを起動した: $trap_f"
+done
+
+# review-dedup.zsh（rvd_checks_query）で偽 bash・外ラッパーを起動せず（PATH に外の bash が無くても）固定の /bin/bash で chk-run.sh に到達し、PATH 自体は変えず秘密値を復元して渡すこと
 s3_kit="$T/s3-kit"; mkdir -p "$s3_kit"
 cp "$LANES_DIR"/{_common.sh,_strip-env.zsh,lanes.env,review-dedup.zsh} "$s3_kit/"
 wt_head_short="$("$GIT_BIN" -C "$wt" rev-parse --short=12 HEAD)"
@@ -1301,19 +1340,23 @@ EOF
 chmod +x "$s3_kit/chk-run.sh"
 s3_seen="$T/s3-chk-seen.txt"
 
-for mode_s3 in "with-common" "dedup-only"; do
-  rm -f "$s3_seen" "$rel_sh_root/rel-bin/fake-bash-called" "$wt/.venv/bin/fake-bash-called"
+for mode_s3 in "with-common" "dedup-only" "no-outside-bash"; do
+  rm -f "$s3_seen" "$rel_sh_root/rel-bin/fake-bash-called" "$wt/.venv/bin/fake-bash-called" "$outside_wrap_bin/wrap-bash-called"
   q_res="$(run_clean 15 \
     TEST_S3_CHK_SEEN="$s3_seen" \
     TEST_S3_HEAD="$wt_head_short" \
     LANES_STRIP_ENV_FILE="$s3_list" \
     DUMMY_S3_SECRET="s3-restored-for-chk" \
-    -- zsh -fc '
+    -- /bin/zsh -fc '
       set -euo pipefail
       cd "$1"
-      orig_path=":rel-bin:$2/.venv/bin:$3:$PATH"
+      if [[ "$5" == "no-outside-bash" ]]; then
+        orig_path=":rel-bin:$2/.venv/bin:$3:$7"
+      else
+        orig_path=":rel-bin:$2/.venv/bin:$3:$6:$PATH"
+      fi
       export PATH="$orig_path"
-      if [[ "$5" == "with-common" ]]; then
+      if [[ "$5" != "dedup-only" ]]; then
         LANES_DIR="$4"; source "$4/_common.sh"
         lanes_python_pin "$2"
       fi
@@ -1321,41 +1364,22 @@ for mode_s3 in "with-common" "dedup-only"; do
       rvd_checks_query "$4" "$2"
       [[ "$PATH" == "$orig_path" ]] || { print "PATH_MUTATED"; exit 1; }
       print -r -- "$RVD_CHECKS_REUSE"
-    ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$s3_kit" "$mode_s3")"
+    ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$s3_kit" "$mode_s3" "$outside_wrap_bin" "$nozsh_ext_bin")"
   [[ "$q_res" == "yes" ]] || fail "[$mode_s3] rvd_checks_query が reuse=yes にならない: $q_res"
-  [[ ! -e "$rel_sh_root/rel-bin/fake-bash-called" && ! -e "$wt/.venv/bin/fake-bash-called" ]] \
-    || fail "[$mode_s3] rvd_checks_query が相対パスまたは作業ツリー内の偽 bash を起動した"
-  "$PY_BIN" -I - "$s3_seen" "$wt" "$mode_s3" <<'PY' || fail "[$mode_s3] chk-run.sh が受け取った bash パスまたは環境が期待と違う: $(< "$s3_seen")"
-import os, sys
+  for trap_b in "$rel_sh_root/rel-bin/fake-bash-called" "$wt/.venv/bin/fake-bash-called" "$outside_wrap_bin/wrap-bash-called"; do
+    [[ ! -e "$trap_b" ]] || fail "[$mode_s3] rvd_checks_query が偽 bash または外ラッパーを起動した: $trap_b"
+  done
+  "$PY_BIN" -I - "$s3_seen" <<'PY' || fail "[$mode_s3] chk-run.sh が受け取った bash パスまたは環境が期待と違う: $(< "$s3_seen")"
+import sys
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-wt_real = os.path.realpath(sys.argv[2])
-mode = sys.argv[3]
 bash_used, secret_val, path_val = lines[0], lines[1], lines[2]
-assert bash_used.startswith("/"), bash_used
-assert not os.path.realpath(bash_used).startswith(wt_real + os.sep), bash_used
+assert bash_used == "/bin/bash", bash_used
 assert secret_val == "s3-restored-for-chk", secret_val
 assert path_val.startswith(":rel-bin:"), path_val
 PY
 done
-
-# 作業ツリー外に bash が無い PATH では偽 bash を起動せず RVD_CHECKS_REUSE=no になること
-nobash_res="$(run_clean 15 \
-  LANES_STRIP_ENV_FILE="$s3_list" \
-  DUMMY_S3_SECRET="s3-no-outside-bash" \
-  -- /bin/zsh -fc '
-    set -euo pipefail
-    LANES_DIR="$4"; source "$4/_common.sh"
-    lanes_python_pin "$2"
-    source "$4/review-dedup.zsh"
-    cd "$1"
-    export PATH=":rel-bin:$2/.venv/bin:$3"
-    rvd_checks_query "$4" "$2"
-    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
-  ' _ "$rel_sh_root" "$wt" "$sym_sh_bin" "$s3_kit")"
-[[ "$nobash_res" == "no:"* && ! -e "$rel_sh_root/rel-bin/fake-bash-called" && ! -e "$wt/.venv/bin/fake-bash-called" ]] \
-  || fail "作業ツリー外に bash が無いときの rvd_checks_query の挙動が不正: $nobash_res"
 rm -rf "$wt/.venv"
-pass "run-review.sh と review-dedup.zsh は PATH を変えずに作業ツリー外の絶対パス zsh・bash だけを起動する"
+pass "run-review.sh・lanes_entry_preflight・review-dedup.zsh は PATH を変えずに固定の /bin/zsh -f・/bin/bash だけを起動し、偽シェルやラッパーを起動しない"
 
 # 14-4. LANES_STRIP_ENV_FILE の型検査（空配列・非空配列・未代入配列・連想配列・整数型はすべて設定の誤り、未定義・空文字列は正常）
 cat > "$T/type-empty-arr.conf" <<'EOF'
@@ -1474,5 +1498,248 @@ for ro_v_spec in "listed:$T/ro-listed-var.conf:" "fixed:$T/ro-fixed-var.conf:" "
     || fail "[$v_kind] doctor が readonly 対象変数で CLI 未起動の exit 2 にならない（rc=$rdoc_rc）"
 done
 pass "readonly の正しい一覧パスはそのまま動き、誤ったパスや外せない readonly 変数は 126 で落ちず CLI 未起動で EXIT:2 を記録する"
+
+# ---- 15. r4 指摘 4 件の回帰確認（readonly 秘密の export 除去・照合時の BASH_ENV/ENV 除外・探索変数による環境汚染解消）----
+# 15-1. 先に外す道と一覧で外す道の両方で、readonly 変数の export 属性が記録前に外れ、python3 や date 等の子プロセスへ値が渡らない
+ro_early_conf_seen="$T/ro-early-conf-seen.json"
+cat > "$T/ro-early-check.conf" <<'EOF'
+python3 -I -c 'import json, os; open(os.environ["RO_EARLY_CONF_SEEN"],"w",encoding="utf-8").write(json.dumps({k: (k in os.environ) for k in ("OPENAI_API_KEY","DUMMY_EARLY_RO","PPID")}))'
+EOF
+ro_early_out="$(run_clean 15 \
+  RO_EARLY_CONF_SEEN="$ro_early_conf_seen" \
+  LANES_CONF="$T/ro-early-check.conf" \
+  PPID="99999" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    export OPENAI_API_KEY="ro-early-fixed-secret"
+    readonly OPENAI_API_KEY
+    export DUMMY_EARLY_RO="ro-early-pinned-secret"
+    readonly DUMMY_EARLY_RO
+    LANES_STRIP_ENV_PINNED="DUMMY_EARLY_RO PPID"
+    typeset +x LANES_DEFER_CONFIG_ERROR=1
+    LANES_DIR="$1"; source "$1/_common.sh"
+    [[ "${parameters[OPENAI_API_KEY]-}" != *export* && "${parameters[DUMMY_EARLY_RO]-}" != *export* && -n "${LANES_CONFIG_ERROR:-}" ]] || exit 1
+    after="$(python3 -I -c "import json, os; print(json.dumps({k: (k in os.environ) for k in (\"OPENAI_API_KEY\",\"DUMMY_EARLY_RO\",\"PPID\")}))")"
+    print -r -- "$after"
+  ' _ "$LANES_DIR")"
+"$PY_BIN" -I - "$ro_early_conf_seen" "$ro_early_out" <<'PY' || fail "先行除外で readonly 変数の export が外れておらず子へ渡った: conf=$(< "$ro_early_conf_seen") after=$ro_early_out"
+import json, sys
+want = {"OPENAI_API_KEY": False, "DUMMY_EARLY_RO": False, "PPID": False}
+assert json.loads(open(sys.argv[1], encoding="utf-8").read()) == want
+assert json.loads(sys.argv[2]) == want
+PY
+
+# 一覧で外す道（lanes.conf 内で export + readonly された変数）で、失敗記録を書く lanes_early_target の python3 や .done の date に値が渡らない
+ro_spy_bin="$T/ro-spy-bin"; mkdir -p "$ro_spy_bin"
+ln -s "$real_py_exe" "$ro_spy_bin/real-python3"
+ln -s /bin/date "$ro_spy_bin/real-date"
+for spy_tool in python3 date; do
+  cat > "$ro_spy_bin/$spy_tool" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use File::Basename qw(basename dirname);
+my $me = basename($0);
+my $dir = dirname($0);
+if (open(my $fh, '>>', "$dir/spy.log")) {
+  my @leaked = grep { exists $ENV{$_} } qw(DUMMY_RO_TARGET OPENAI_API_KEY);
+  print $fh "$me:", (@leaked ? "LEAK=" . join(",", @leaked) : "CLEAN"), "\n";
+  close($fh);
+}
+if ($me eq 'python3' && @ARGV == 3 && $ARGV[0] eq '-I' && $ARGV[1] eq '-c' && $ARGV[2] eq 'import sys; print(sys.executable)') {
+  print((abs_path($0) // $0), "\n");
+  exit 0;
+}
+exec "$dir/real-$me", @ARGV;
+die "exec failed: $!";
+EOF
+  chmod +x "$ro_spy_bin/$spy_tool"
+done
+
+cat > "$T/ro-exp-listed.conf" <<EOF
+export DUMMY_RO_TARGET="ro-listed-export-secret"
+readonly DUMMY_RO_TARGET
+export OPENAI_API_KEY="ro-fixed-export-secret"
+readonly OPENAI_API_KEY
+LANES_STRIP_ENV_FILE=${(qq)ro_var_list}
+EOF
+rm -f "$ro_spy_bin/spy.log" "$T/ro-spy-cli.jsonl"
+print -r -- $'EXIT:0\nVERDICT: CLEAN' > "$wt/logs/ro-exp-spy.done"
+ro_spy_rc=0
+run_clean 15 \
+  PATH="$ro_spy_bin:$clean_path" \
+  LANES_CONF="$T/ro-exp-listed.conf" \
+  STUB_LOG="$T/ro-spy-cli.jsonl" \
+  -- /bin/zsh -f "$LANES_DIR/run-impl.sh" "$wt" "$T/prompt.md" ro-exp-spy >/dev/null 2>&1 || ro_spy_rc=$?
+(( ro_spy_rc == 2 )) || fail "export + readonly 対象変数で run-impl.sh が exit 2 にならない（rc=$ro_spy_rc）"
+[[ ! -e "$T/ro-spy-cli.jsonl" ]] || fail "export + readonly 対象変数で CLI が起動された"
+grep -qx 'EXIT:2' "$wt/logs/ro-exp-spy.done" || fail "export + readonly 対象変数で .done に EXIT:2 が残らない"
+[[ -f "$ro_spy_bin/spy.log" ]] || fail "記録処理の python3 / date スパイが呼ばれていない（検証用意の誤り）"
+grep -q '^python3:CLEAN$' "$ro_spy_bin/spy.log" || fail "lanes_early_target 等の python3 に readonly 秘密が漏れたか呼ばれていない: $(< "$ro_spy_bin/spy.log")"
+grep -q '^date:CLEAN$' "$ro_spy_bin/spy.log" || fail ".done 記録の date に readonly 秘密が漏れたか呼ばれていない: $(< "$ro_spy_bin/spy.log")"
+! grep -q 'LEAK=' "$ro_spy_bin/spy.log" || fail "失敗記録の子プロセスへ readonly の秘密値が漏れた: $(< "$ro_spy_bin/spy.log")"
+pass "先行除外と一覧除外の両方で readonly 変数は typeset -g +x で export が外れ、python3 や date 等の子へ値が渡らない"
+
+# 15-2. chk-run.sh --query 起動時は BASH_ENV・ENV を外して読ませず、export 時は指紋不一致で再実行（chk-run.sh 本実行の環境は不変）
+mkrepo wt-bashenv; wt_be="$REPLY"
+print -r -- $'logs/\nevil-*.sh' > "$wt_be/.gitignore"
+"$GIT_BIN" -C "$wt_be" add .gitignore
+"$GIT_BIN" -C "$wt_be" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'test: ignore evil startup scripts'
+
+be_cache="$T/be-cache/passed.tsv"
+# 1) BASH_ENV 無しで先に chk-run.sh の成功記録を作る（後から BASH_ENV を足したときに古い記録と誤一致しないことも同時に確かめる）
+be_chk0="$(run_clean 30 \
+  CHK_CACHE="$be_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  DUMMY_BE_SECRET="be-secret-value" \
+  -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_be" 49997 "$T/be-out0" 2>&1)"
+[[ "$be_chk0" == *'recorded=tree '* ]] || fail "BASH_ENV 検証の基準 chk-run.sh が記録しない: $be_chk0"
+
+be_mark="$T/bashenv-executed.log"
+env_mark="$T/env-executed.log"
+cat > "$wt_be/evil-bashenv.sh" <<'EOF'
+printf '%s\n' "${DUMMY_BE_SECRET:-UNSET}" >> "$TEST_BE_MARK"
+EOF
+cat > "$wt_be/evil-env.sh" <<'EOF'
+printf '%s\n' "${DUMMY_BE_SECRET:-UNSET}" >> "$TEST_ENV_MARK"
+EOF
+be_list="$T/be-strip.list"
+printf '%s\n' BASH_ENV ENV DUMMY_BE_SECRET > "$be_list"
+
+for be_mode in "with-common" "dedup-only"; do
+  rm -f "$be_mark" "$env_mark"
+  be_q="$(run_clean 15 \
+    TEST_BE_MARK="$be_mark" \
+    TEST_ENV_MARK="$env_mark" \
+    CHK_CACHE="$be_cache" \
+    LANES_CHECK_CMD="/usr/bin/true" \
+    LANES_STRIP_ENV_FILE="$be_list" \
+    BASH_ENV="$wt_be/evil-bashenv.sh" \
+    ENV="$wt_be/evil-env.sh" \
+    POSIXLY_CORRECT=1 \
+    DUMMY_BE_SECRET="be-secret-value" \
+    -- /bin/zsh -fc '
+      set -euo pipefail
+      if [[ "$3" == "with-common" ]]; then
+        LANES_DIR="$1"; source "$1/_common.sh"
+        lanes_python_pin "$2"
+      fi
+      source "$1/review-dedup.zsh"
+      rvd_checks_query "$1" "$2"
+      print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+    ' _ "$LANES_DIR" "$wt_be" "$be_mode")"
+  [[ ! -e "$be_mark" && ! -e "$env_mark" ]] || fail "[$be_mode] rvd_checks_query の bash が作業ツリー内の BASH_ENV / ENV を実行した"
+  [[ "$be_q" == "no:input-changed" ]] || fail "[$be_mode] BASH_ENV / ENV が export されているのに input-changed にならない: $be_q"
+done
+
+# run-review.sh でも作業ツリー内の BASH_ENV / ENV を一切動かさず、input-changed として使い回さないこと
+rm -f "$be_mark" "$env_mark"
+run_clean 60 \
+  TEST_BE_MARK="$be_mark" \
+  TEST_ENV_MARK="$env_mark" \
+  CHK_CACHE="$be_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  LANES_STRIP_ENV_FILE="$be_list" \
+  BASH_ENV="$wt_be/evil-bashenv.sh" \
+  ENV="$wt_be/evil-env.sh" \
+  DUMMY_BE_SECRET="be-secret-value" \
+  -- /bin/zsh -f "$LANES_DIR/run-review.sh" "$wt_be" "$T/prompt.md" rev-be-r1 --base origin/develop --round 1 >/dev/null 2>&1
+[[ ! -e "$be_mark" && ! -e "$env_mark" ]] || fail "run-review.sh の照合で作業ツリー内の BASH_ENV / ENV が実行された"
+grep -qx 'EXIT:0' "$wt_be/logs/rev-be-r1.done" || fail "BASH_ENV 付き run-review.sh が EXIT:0 で終わらない"
+grep -q '親の chk-run の記録は使わない: input-changed' "$wt_be/logs/rev-be-r1.evidence.md" \
+  || fail "BASH_ENV export 時に run-review.sh が input-changed にならない: $(grep '必須検証' "$wt_be/logs/rev-be-r1.evidence.md" || true)"
+
+# 2) chk-run.sh を普通に回すときは BASH_ENV を変えず確認コマンドの環境にそのまま残し、同じ BASH_ENV でレビューを呼ぶと照合では動かさず input-changed に倒れること
+safe_be_file="$T/safe-bashenv.sh"
+safe_be_mark="$T/safe-bashenv-mark"
+cat > "$safe_be_file" <<'EOF'
+[[ -z "${TEST_SAFE_BE_MARK:-}" ]] || : >> "$TEST_SAFE_BE_MARK"
+EOF
+be_normal_seen="$T/be-normal-seen.txt"
+be_normal_cmd='python3 -I -c '\''import os; open(os.environ["TEST_BE_NORMAL_SEEN"],"w",encoding="utf-8").write(os.environ.get("BASH_ENV","UNSET"))'\'''
+be_cache2="$T/be-cache2/passed.tsv"
+rm -f "$safe_be_mark"
+be_chk_norm="$(run_clean 30 \
+  TEST_SAFE_BE_MARK="$safe_be_mark" \
+  TEST_BE_NORMAL_SEEN="$be_normal_seen" \
+  CHK_CACHE="$be_cache2" \
+  LANES_CHECK_CMD="$be_normal_cmd" \
+  BASH_ENV="$safe_be_file" \
+  -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_be" 49997 "$T/be-out2" 2>&1)"
+[[ "$be_chk_norm" == *'recorded=tree '* ]] || fail "BASH_ENV 付き chk-run.sh 本実行が記録しない: $be_chk_norm"
+[[ -f "$safe_be_mark" ]] || fail "chk-run.sh 本実行で BASH_ENV が従来のとおり有効になっていない"
+[[ "$(< "$be_normal_seen")" == "$safe_be_file" ]] || fail "chk-run.sh 本実行の確認コマンド環境で BASH_ENV が変わった: $(< "$be_normal_seen")"
+
+rm -f "$safe_be_mark"
+run_clean 60 \
+  TEST_SAFE_BE_MARK="$safe_be_mark" \
+  TEST_BE_NORMAL_SEEN="$be_normal_seen" \
+  CHK_CACHE="$be_cache2" \
+  LANES_CHECK_CMD="$be_normal_cmd" \
+  BASH_ENV="$safe_be_file" \
+  -- /bin/zsh -f "$LANES_DIR/run-review.sh" "$wt_be" "$T/prompt.md" rev-be-r2 --base origin/develop --round 2 --force >/dev/null 2>&1
+[[ ! -e "$safe_be_mark" ]] || fail "run-review.sh の照合中に BASH_ENV のファイルが読まれた"
+grep -q '親の chk-run の記録は使わない: input-changed' "$wt_be/logs/rev-be-r2.evidence.md" \
+  || fail "同じ BASH_ENV を export した run-review.sh が安全側（input-changed）に倒れない"
+pass "照合の chk-run.sh --query だけ BASH_ENV・ENV を外して起動ファイルを読ませず、export 時は input-changed に倒し、chk-run.sh 本実行の環境は変えない"
+
+# 15-3. 呼び出し元が dir・root・cand・real・bash_bin・target_zsh・_lanes_pinned_shell を export していても、照合の環境と振り分け先へ渡す環境が変わらない
+mkrepo wt-noshadow; wt_ns="$REPLY"
+ns_cache="$T/ns-cache/passed.tsv"
+ns_child_seen="$T/ns-child-seen.json"
+ns_stub_cmd='python3 -I -c '\''import json, os; keys=("dir","root","cand","real","bash_bin","target_zsh","_lanes_pinned_shell","DUMMY_STRIP_A"); open(os.environ["STUB_ENV_OUT"],"w",encoding="utf-8").write(json.dumps({k: os.environ.get(k) for k in keys}))'\'''
+
+typeset -a ns_caller_envs=(
+  LANES_CONF="$T/reuse.conf"
+  CHK_CACHE="$ns_cache"
+  LANES_CHECK_CMD="/usr/bin/true"
+  DUMMY_STRIP_A="ns-caller-secret"
+  dir="caller-dir-val"
+  root="caller-root-val"
+  cand="caller-cand-val"
+  real="caller-real-val"
+  bash_bin="caller-bash-bin-val"
+  target_zsh="caller-target-zsh-val"
+  _lanes_pinned_shell="caller-pinned-shell-val"
+  STUB_ENV_OUT="$ns_child_seen"
+  STUB_RUN="$ns_stub_cmd"
+)
+
+ns_chk_out="$(run_clean 30 "${ns_caller_envs[@]}" -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_ns" 49997 "$T/ns-out" 2>&1)"
+[[ "$ns_chk_out" == *'recorded=tree '* ]] || fail "環境非汚染検証の chk-run.sh が記録しない: $ns_chk_out"
+
+run_clean 60 "${ns_caller_envs[@]}" \
+  -- /bin/zsh -f "$LANES_DIR/run-review.sh" "$wt_ns" "$T/prompt.md" rev-ns-r1 --base origin/develop --round 1 >/dev/null 2>&1
+grep -qx 'EXIT:0' "$wt_ns/logs/rev-ns-r1.done" || fail "環境非汚染検証の run-review.sh が EXIT:0 でない: $(< "$wt_ns/logs/rev-ns-r1.done")"
+grep -q '^- 必須検証: 親の chk-run の記録を使用（head ' "$wt_ns/logs/rev-ns-r1.evidence.md" \
+  || fail "dir や target_zsh 等を export していると親の chk-run 記録を使い回せない: $(grep '必須検証' "$wt_ns/logs/rev-ns-r1.evidence.md" || true)"
+"$PY_BIN" -I - "$ns_child_seen" <<'PY' || fail "振り分け先へ渡された環境変数が書き換わったか消えた: $(< "$ns_child_seen")"
+import json, sys
+got = json.loads(open(sys.argv[1], encoding="utf-8").read())
+assert got == {
+    "dir": "caller-dir-val",
+    "root": "caller-root-val",
+    "cand": "caller-cand-val",
+    "real": "caller-real-val",
+    "bash_bin": "caller-bash-bin-val",
+    "target_zsh": "caller-target-zsh-val",
+    "_lanes_pinned_shell": "caller-pinned-shell-val",
+    "DUMMY_STRIP_A": None,
+}, got
+PY
+
+# 対照: dir 無しで記録した後に dir を export して照合したとき、local dir に隠されて古い記録と誤一致せず input-changed になること
+ns_cache2="$T/ns-cache2/passed.tsv"
+ns_chk2="$(run_clean 30 CHK_CACHE="$ns_cache2" LANES_CHECK_CMD="/usr/bin/true" -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_ns" 49997 "$T/ns-out2" 2>&1)"
+[[ "$ns_chk2" == *'recorded=tree '* ]] || fail "dir 無しの対照記録に失敗: $ns_chk2"
+ns_q2="$(run_clean 15 CHK_CACHE="$ns_cache2" LANES_CHECK_CMD="/usr/bin/true" dir="added-after-record" -- /bin/zsh -fc '
+  set -euo pipefail
+  LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+  rvd_checks_query "$1" "$2"
+  print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+' _ "$LANES_DIR" "$wt_ns")"
+[[ "$ns_q2" == "no:input-changed" ]] || fail "後から export した dir が隠されて古い記録と誤一致した: $ns_q2"
+pass "dir・root・cand・real・bash_bin・target_zsh・_lanes_pinned_shell が export されていても照合・振り分け環境と指紋再利用を変えない"
 
 print -r -- "PASS: $count 件 / EXIT:0"

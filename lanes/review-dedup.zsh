@@ -607,28 +607,17 @@ rvd_mark_blocked() {   # <logdir> → 0 = logs/ の外の印は置けた（logs/
 # _common.sh が外した API キーなどは、親が chk-run.sh を回したときの環境に戻して渡す（chk-run.sh は何も実行しない）。
 # ランチャが固定した python3 も LANES_PY_FIXED で渡す（chk-run.sh は補助処理の Python を選び直さず、環境の指紋からは外す）
 rvd_checks_query() {
-  local lanes_dir="$1" wt="$2" out="" rc=0 line bash_bin="" root="" dir cand real
+  local lanes_dir="$1" wt="$2" out="" rc=0 line
   typeset -g RVD_CHECKS_REUSE=no RVD_CHECKS_HEAD="" RVD_CHECKS_AT="" RVD_CHECKS_SRC="" RVD_CHECKS_FP="" RVD_CHECKS_REASON=""
   if [[ "${LANES_REVIEW_REUSE_CHECKS:-1}" != 1 ]]; then RVD_CHECKS_REUSE=off; RVD_CHECKS_REASON="LANES_REVIEW_REUSE_CHECKS=0"; return 0; fi
   [[ -f "$lanes_dir/chk-run.sh" ]] || { RVD_CHECKS_REASON="chk-run.sh が無い"; return 0; }
-  if (( ${+functions[lanes_pin_shell]} )); then
-    lanes_pin_shell bash "$wt" && bash_bin="$_lanes_pinned_shell"
-  else
-    [[ -z "$wt" ]] || root="${wt:A}"
-    for dir in "${path[@]}"; do
-      [[ "$dir" == /* ]] || continue
-      cand="${dir%/}/bash"; [[ -f "$cand" && -x "$cand" ]] || continue
-      real="${cand:A}"
-      if [[ -n "$root" ]] && [[ "${dir:A}/" == "${root%/}/"* || "$real/" == "${root%/}/"* ]]; then continue; fi
-      [[ "${real:t}" == bash ]] && bash_bin="$real" || bash_bin="$cand"
-      break
-    done
-  fi
-  [[ -n "$bash_bin" ]] || { RVD_CHECKS_REASON="作業ツリーの外に bash が無い"; return 0; }
+  [[ -f /bin/bash && -x /bin/bash ]] || { RVD_CHECKS_REASON="/bin/bash が無い"; return 0; }
+  # 照合用の /bin/bash が起動時に BASH_ENV / ENV を読んで復元済みの秘密を実行しないよう、問い合わせ起動時だけ外す
+  # （呼び出し元が BASH_ENV や ENV を export していたときは指紋が合わず input-changed で確認を回し直す＝安全側に倒れる）
   if (( ${+functions[lanes_with_caller_auth_env]} )); then
-    out="$(export LANES_PY_FIXED="${LANES_PY:-}"; lanes_with_caller_auth_env "$bash_bin" "$lanes_dir/chk-run.sh" "$wt" --query 2>/dev/null)" || rc=$?
+    out="$(export LANES_PY_FIXED="${LANES_PY:-}"; lanes_with_caller_auth_env /usr/bin/env -u BASH_ENV -u ENV /bin/bash "$lanes_dir/chk-run.sh" "$wt" --query 2>/dev/null)" || rc=$?
   else
-    out="$(export LANES_PY_FIXED="${LANES_PY:-}"; "$bash_bin" "$lanes_dir/chk-run.sh" "$wt" --query 2>/dev/null)" || rc=$?
+    out="$(export LANES_PY_FIXED="${LANES_PY:-}"; /usr/bin/env -u BASH_ENV -u ENV /bin/bash "$lanes_dir/chk-run.sh" "$wt" --query 2>/dev/null)" || rc=$?
   fi
   if (( rc == 0 )) && [[ "${${(f)out}[1]:-}" == reuse=yes ]]; then
     for line in "${(@f)out}"; do
@@ -641,6 +630,10 @@ rvd_checks_query() {
     done
     # 3 つ揃わない答えは使わない（形の崩れた答えで検証を省かない）
     if [[ "$RVD_CHECKS_HEAD" =~ '^[0-9a-f]{7,40}$' && -n "$RVD_CHECKS_AT" && -n "$RVD_CHECKS_FP" && ( "$RVD_CHECKS_SRC" == .lanes/check.sh || "$RVD_CHECKS_SRC" == LANES_CHECK_CMD ) ]]; then
+      if [[ "${parameters[BASH_ENV]-}" == *export* || "${parameters[ENV]-}" == *export* ]] \
+         || { (( ${+functions[lanes_with_caller_auth_env]} )) && [[ "${parameters[LANES_SAVED_AUTH_ENV]-}" == association* ]] && (( ${+LANES_SAVED_AUTH_ENV[BASH_ENV]} || ${+LANES_SAVED_AUTH_ENV[ENV]} )); }; then
+        RVD_CHECKS_HEAD="" RVD_CHECKS_AT="" RVD_CHECKS_SRC="" RVD_CHECKS_FP=""; RVD_CHECKS_REASON="input-changed"; return 0
+      fi
       RVD_CHECKS_REUSE=yes; return 0
     fi
     RVD_CHECKS_HEAD="" RVD_CHECKS_AT="" RVD_CHECKS_SRC="" RVD_CHECKS_FP=""; RVD_CHECKS_REASON="答えの形が不正"; return 0

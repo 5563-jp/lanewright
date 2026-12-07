@@ -59,6 +59,7 @@ unset LANES_STRIP_ENV_PINNED
 typeset -ga +x _lanes_strip_ro=() _lanes_pre_unset=()
 for _lanes_k in "${LANES_AUTH_ENV_NAMES[@]}"; do
   if [[ "${parameters[$_lanes_k]-}" == *readonly* ]]; then
+    typeset -g +x -- "$_lanes_k"
     _lanes_strip_ro+=("$_lanes_k")
   else
     [[ "${parameters[$_lanes_k]-}" == *export* ]] && LANES_SAVED_AUTH_ENV[$_lanes_k]="${(P)_lanes_k}"
@@ -160,6 +161,7 @@ lanes_strip_env_load() {   # <保留するなら 1> → 0 = 成功または保�
   fi
   for _lanes_k in "${LANES_AUTH_ENV_NAMES[@]}"; do
     if [[ "${parameters[$_lanes_k]-}" == *readonly* ]]; then
+      typeset -g +x -- "$_lanes_k"
       (( ${_lanes_ro_names[(Ie)$_lanes_k]} )) || _lanes_ro_names+=("$_lanes_k")
     else
       if [[ "${parameters[$_lanes_k]-}" == *export* ]] && (( ! ${+LANES_SAVED_AUTH_ENV[$_lanes_k]} )); then
