@@ -1699,7 +1699,9 @@ done
 
 # e) chk-run.sh の問い合わせでの起動し直しは、PATH の zsh・bash ではなく固定の /bin/zsh -f・/bin/bash を使う
 #    （普通に回すときは今までどおり PATH の zsh・bash）。呼ばれたら印を残して本物へつなぐ zsh・bash を PATH の先頭に置き、
-#    同じ PATH で記録してから照合する（PATH とその bash は指紋に入るため）
+#    同じ PATH で記録してから照合する（PATH とその bash は指紋に入るため）。
+#    印は起動し直しそのものを見分ける: zsh は 4 番目の引数が lanes.env（zsh -fc '…' chk-run <lanes.env> …）、
+#    bash は最初の引数が chk-run.sh（bash <chk-run.sh> …）なら reexec、それ以外（確認コマンドの bash -c など）は other
 be_shbin="$T/be-shell-spy"; mkdir -p "$be_shbin"
 for sh_name in zsh bash; do
   cat > "$be_shbin/$sh_name" <<'EOF'
@@ -1708,8 +1710,11 @@ use strict;
 use warnings;
 use File::Basename qw(basename dirname);
 my $me = basename($0);
+my $reexec = $me eq 'bash'
+  ? (defined $ARGV[0] && $ARGV[0] =~ m{/chk-run\.sh\z})
+  : (defined $ARGV[3] && $ARGV[3] =~ m{/lanes\.env\z});
 if (open(my $fh, '>>', dirname($0) . "/$me-called.log")) {
-  print $fh ((defined $ARGV[3] && $ARGV[3] =~ m{/lanes\.env\z}) ? "reexec" : "other"), "\n";
+  print $fh ($reexec ? "reexec" : "other"), "\n";
   close($fh);
 }
 exec "/bin/$me", @ARGV;
@@ -1721,8 +1726,8 @@ typeset -a be_spy_envs=("${be_envs[@]}" CHK_CACHE="$T/be-cache3/passed.tsv" PATH
 rm -f "$be_shbin/zsh-called.log" "$be_shbin/bash-called.log"
 be_chk3="$(run_clean 30 "${be_spy_envs[@]}" -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_be" 49997 "$T/be-out3" 2>&1)"
 [[ "$be_chk3" == *'recorded=tree '* ]] || fail "PATH に印付きの zsh・bash を置いた chk-run.sh が記録しない: $be_chk3"
-[[ -f "$be_shbin/bash-called.log" ]] && grep -qx 'reexec' "$be_shbin/zsh-called.log" \
-  || fail "普通に回す chk-run.sh が今までどおり PATH の zsh・bash で起動し直していない（検証の用意の誤り）"
+grep -qx 'reexec' "$be_shbin/bash-called.log" && grep -qx 'reexec' "$be_shbin/zsh-called.log" \
+  || fail "普通に回す chk-run.sh が今までどおり PATH の zsh・bash で起動し直していない"
 rm -f "$be_shbin/zsh-called.log" "$be_shbin/bash-called.log"
 be_q="$(run_clean 15 "${be_spy_envs[@]}" -- /bin/zsh -fc '
   set -euo pipefail
@@ -1732,6 +1737,7 @@ be_q="$(run_clean 15 "${be_spy_envs[@]}" -- /bin/zsh -fc '
 ' _ "$LANES_DIR" "$wt_be")" || fail "[固定シェル] 照合が失敗した"
 [[ "$be_q" == "yes:" ]] || fail "[固定シェル] 同じ PATH で記録したのに使い回せない（検証の用意の誤り）: $be_q"
 [[ ! -e "$be_shbin/bash-called.log" ]] || fail "chk-run.sh の問い合わせが PATH の bash で起動し直した"
+# 補助処理（生成物の定義・python3 の固定）の PATH の zsh（other）は許す: 照合が PATH から道具を探すのは受け入れ済みの限界（#114）
 if [[ -e "$be_shbin/zsh-called.log" ]] && grep -qx 'reexec' "$be_shbin/zsh-called.log"; then
   fail "chk-run.sh の問い合わせが PATH の zsh で設定を読み直した"
 fi

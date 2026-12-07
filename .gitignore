@@ -1,5 +1,6 @@
 logs/
-.lanes/
+.lanes/*
+!.lanes/accepted-limitations.md
 *.pyc
 __pycache__/
 .DS_Store

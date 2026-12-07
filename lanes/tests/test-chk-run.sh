@@ -131,6 +131,20 @@ o=$(CHK_CACHE="$real_root/old.tsv" q); has "問い合わせ: 旧形式（port・
 o=$(LANES_CONF="$real_root/none.conf" LANES_CHECK_CMD='' q); has "問い合わせ: 確認コマンドが無ければ no" "$o" '^reuse=no reason=no-check$'
 q extra >/dev/null 2>&1; rc=$?; [ $rc = 2 ] && ok "問い合わせ: 余計な引数は exit 2" || ng "問い合わせ: 余計な引数で exit $rc"
 bash "$L/chk-run.sh" "$real_root/no-such-wt" --query >/dev/null 2>&1; rc=$?; [ $rc = 2 ] && ok "問い合わせ: worktree が無ければ exit 2" || ng "問い合わせ: worktree が無いのに exit $rc"
+# 起動時に読む設定（BASH_ENV・ENV）があって startup-env で答えるときも、使い方の誤りは照合の不一致（exit 1）ではなく exit 2
+# （BASH_ENV は外側の bash も読むので /dev/null にする。ENV は空でも export されていれば startup-env の分かれ道に入る）
+mkdir -p "$real_root/not-git"
+o=$(env ENV= bash "$L/chk-run.sh" "$real_root/r" --query 2>/dev/null); rc=$?
+has "問い合わせ: 起動時の設定があれば startup-env（対照）" "$o" '^reuse=no reason=startup-env$'
+[ $rc = 1 ] && ok "問い合わせ: startup-env は exit 1（対照）" || ng "問い合わせ: startup-env なのに exit $rc"
+for se in ENV= BASH_ENV=/dev/null; do
+  o=$(env "$se" bash "$L/chk-run.sh" "$real_root/no-such-wt" --query 2>&1); rc=$?
+  { [ $rc = 2 ] && printf '%s\n' "$o" | grep -qF "worktree が無い: $real_root/no-such-wt" && ! printf '%s\n' "$o" | grep -q '^reuse='; } \
+    && ok "問い合わせ: ${se%%=*} があっても worktree が無ければ exit 2" || ng "問い合わせ: ${se%%=*} があると worktree が無いのに exit $rc: $o"
+  o=$(env "$se" bash "$L/chk-run.sh" "$real_root/not-git" --query 2>&1); rc=$?
+  { [ $rc = 2 ] && printf '%s\n' "$o" | grep -qF "git 作業ツリーではない: $real_root/not-git" && ! printf '%s\n' "$o" | grep -q '^reuse='; } \
+    && ok "問い合わせ: ${se%%=*} があっても git でなければ exit 2" || ng "問い合わせ: ${se%%=*} があると git でないのに exit $rc: $o"
+done
 bash "$L/chk-run.sh" "$real_root/r" --query --force >/dev/null 2>&1; rc=$?; [ $rc = 2 ] && ok "問い合わせ: --force と組み合わせたら exit 2" || ng "問い合わせ: --force と組み合わせて exit $rc"
 export LANES_CHECK_CMD="$saved_cmd"
 

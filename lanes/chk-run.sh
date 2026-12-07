@@ -32,20 +32,28 @@
 #   使い回せる: 1 行目 reuse=yes、続けて head= / recorded= / check=（.lanes/check.sh か LANES_CHECK_CMD）を出して exit 0
 #   使えない  : reuse=no reason=<理由> を出して exit 1（no-check / no-record / cache-link / uncommitted / unresolvable / input-changed /
 #               startup-env / state-error）。startup-env は設定（lanes.env）を読んだ後に bash の起動時に読む設定（BASH_ENV・ENV）が
-#               環境にあるとき。bash を起動し直さずに答える（呼び出し元が戻した秘密を持った bash がその設定を読まないように）
-#   使い方の誤り（worktree が無い・git でない・他の引数と組み合わせた）は exit 2
+#               環境にあるとき。bash を起動し直さずに答える（呼び出し元が戻した秘密を持った bash がその設定を読まないように）。
+#               確認コマンドや記録を見る前に決まるので、ほかの理由（no-check も）より先に出る
+#   使い方の誤り（worktree が無い・git でない・他の引数と組み合わせた）は exit 2（startup-env で答えるときも先に確かめる）
 #   指紋には環境変数も入るので、親が chk-run.sh を回したのと同じ環境から呼ぶ（レビューランチャは起動直後に呼ぶ）
 set -u
 # 設定ファイル（LANES_CONF）の LANES_CHECK_CMD / LANES_RUNS_ROOT などを受け取るため、最初の 1 回だけ zsh で
 # lanes.env を読み（設定キーが export される）、そのまま bash で自分を起動し直す。環境変数で渡した値は設定ファイルに勝つ
 # 問い合わせ（--query。下の引数の確かめと同じ形のときだけ）は、レビューランチャが値を戻した直後に呼ぶので、起動し直すシェルを
 # 固定の /bin/zsh -f・/bin/bash にし、設定を読んだ後に BASH_ENV・ENV が環境にあれば bash を起動せずに startup-env で答える。
+# その前に、使い方の誤り（worktree が無い・git の作業ツリーでない）を下の bash 側と同じ順・同じ文言で exit 2 にする
+# （パスの指定ミスを照合の不一致 exit 1 と取り違えないように）。
 # 普通に回すとき（と使い方の誤り）は今までどおり（確認コマンドの環境は変えない）
 if [ -z "${LANES_CHK_ENV_LOADED:-}" ] && [ -f "$(dirname "$0")/lanes.env" ]; then
   export LANES_CHK_ENV_LOADED=1
   if [ $# -eq 2 ] && [ -n "$1" ] && [ "$2" = "--query" ]; then
     exec /bin/zsh -fc 'source "$1" || exit 2
-      if [[ "${parameters[BASH_ENV]-}" == *export* || "${parameters[ENV]-}" == *export* ]]; then print -r -- "reuse=no reason=startup-env"; exit 1; fi
+      if [[ "${parameters[BASH_ENV]-}" == *export* || "${parameters[ENV]-}" == *export* ]]; then
+        cd -- "$3" >/dev/null 2>&1 || { print -ru2 -- "worktree が無い: $3"; exit 2; }
+        [[ ! -e .git ]] || unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+        git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { print -ru2 -- "git 作業ツリーではない: $(pwd -P)"; exit 2; }
+        print -r -- "reuse=no reason=startup-env"; exit 1
+      fi
       shift; exec /bin/bash "$@"' chk-run "$(dirname "$0")/lanes.env" "$0" "$@"
   fi
   exec zsh -fc 'source "$1" || exit 2; shift; exec bash "$@"' chk-run "$(dirname "$0")/lanes.env" "$0" "$@"
