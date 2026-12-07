@@ -532,6 +532,137 @@ lanes_require_worktree() {
   git -C "$wt" rev-parse --verify -q HEAD >/dev/null 2>&1 || lanes_die "commit が 1 つも無い（HEAD 無し）: $wt"
 }
 
+# 指示書が実在する普通のファイルかの判定結果（ok / missing / notreg / unreadable）を受け取り、非 ok なら理由を出して 2 を返す。
+lanes_require_prompt_regular_ok() {
+  case "$1" in
+    ok) return 0 ;;
+    missing) ( print -ru2 -- "ERROR: 指示書が無い: $2" ) || true ;;
+    notreg)  ( print -ru2 -- "ERROR: 指示書が普通のファイルではない: $2" ) || true ;;
+    *)       ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $2" ) || true ;;
+  esac
+  return 2
+}
+
+# 渡された指示書から親のリンクを先にたどった実際のパスを 1 回決め、このランチャが logs/ に書く・回転する記録とのぶつかりと、
+# 指示書が実在する普通のファイルであることを、どの記録も作る前に確かめて REPLY に実際のパスを入れる（Issue #107）。
+# <logdir> <label> <元の prompt 引数> [追加の拡張子 または file:<logs/ 直下の名前>...]
+# 共通で確かめる記録: .lanes-records と <label>.{log,evidence.md,pid,done,lock}（prompt.md / dry-run.prompt.md は書くランチャだけで渡す）
+# ファイルを open せず（FIFO でも止まらない）、実在時は識別番号（st_dev, st_ino）、未作成時は親を realpath でたどったパスで照合する。
+# ぶつかったとき・指示書が無いまたは普通のファイルでないときは、.done を含めファイルを 1 つも作らず・動かさず EXIT:2 で止める。
+lanes_require_prompt_name() {
+  local logdir="$1" label="$2" raw="$3"; shift 3
+  local out="" hit="" state="" rest=""
+  if ! out="$("$LANES_PY" -I - "$logdir" "$label" "$raw" "$@" <<'PY'
+import errno, os, stat, sys
+logdir, label, raw = sys.argv[1:4]
+COMMON = ("log", "evidence.md", "pid", "done", "lock")
+names = [f"{label}.{s}" for s in COMMON] + [".lanes-records"]
+for arg in sys.argv[4:]:
+    names.append(arg[5:] if arg.startswith("file:") else f"{label}.{arg}")
+names = list(dict.fromkeys(names))
+def leaf_path(p):
+    s = p.rstrip(os.sep)
+    if not s or p.endswith(os.sep):
+        return os.path.realpath(p)
+    parent, base = os.path.split(s)
+    if base in ("", ".", ".."):
+        return os.path.realpath(p)
+    return os.path.join(os.path.realpath(parent or "."), base)
+def inspect_path(p):
+    try:
+        st = os.stat(p)
+        real = (st.st_dev, st.st_ino)
+    except OSError:
+        real = None
+    paths, links, seen, cur = set(), set(), set(), p
+    for _ in range(40):
+        leaf = leaf_path(cur)
+        paths.add(leaf)
+        try:
+            lst = os.lstat(leaf)
+        except OSError:
+            break
+        key = (lst.st_dev, lst.st_ino)
+        links.add(key)
+        if key in seen or not stat.S_ISLNK(lst.st_mode):
+            break
+        seen.add(key)
+        try:
+            target = os.readlink(leaf)
+        except OSError:
+            break
+        cur = target if os.path.isabs(target) else os.path.join(os.path.dirname(leaf), target)
+    final = os.path.realpath(cur)
+    paths.add(final)
+    return real, links, paths, final
+def top_info(p):
+    leaf = leaf_path(p)
+    try:
+        lst = os.lstat(leaf)
+        return leaf, (lst.st_dev, lst.st_ino)
+    except OSError:
+        return leaf, None
+def collides(a, b):
+    if a[0] is not None and b[0] is not None:
+        return a[0] == b[0] or bool(a[1] & b[1])
+    return bool((a[1] & b[1]) or (a[2] & b[2]))
+p_info = inspect_path(raw)
+p_leaf, p_lk = top_info(raw)
+direct = None
+hits = []
+for name in names:
+    cand = os.path.join(logdir, name)
+    c_info = inspect_path(cand)
+    if collides(p_info, c_info):
+        hits.append(name)
+        if direct is None:
+            c_leaf, c_lk = top_info(cand)
+            if (c_lk is not None and p_lk is not None and c_lk == p_lk) or (c_lk is None and p_lk is None and c_leaf == p_leaf):
+                direct = name
+if hits:
+    chosen = direct if direct in hits else hits[0]
+    sys.stdout.buffer.write(os.fsencode(f"HIT:{chosen}"))
+    sys.exit(0)
+resolved = p_info[3]
+try:
+    st = os.stat(raw)
+except FileNotFoundError:
+    try:
+        os.lstat(raw)
+        state = "notreg"
+    except OSError:
+        state = "missing"
+except NotADirectoryError:
+    state = "missing"
+except OSError as e:
+    state = "notreg" if e.errno == errno.ELOOP else "unreadable"
+else:
+    if not stat.S_ISREG(st.st_mode):
+        state = "notreg"
+    else:
+        try:
+            rst = os.stat(resolved)
+        except OSError:
+            state = "unreadable"
+        else:
+            state = "ok" if stat.S_ISREG(rst.st_mode) and (rst.st_dev, rst.st_ino) == (st.st_dev, st.st_ino) else "unreadable"
+sys.stdout.buffer.write(os.fsencode(f"{state}:{resolved}."))
+PY
+)"; then
+    ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $raw" ) || true
+    exit 2
+  fi
+  if [[ "$out" == HIT:* ]]; then
+    hit="${out#HIT:}"
+    ( print -ru2 -- "ERROR: 指示書の名前がランチャの記録（logs/$hit）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）" ) || true
+    exit 2
+  fi
+  [[ "$out" == *:* && "$out" == *. ]] || { ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $raw" ) || true; exit 2; }
+  state="${out%%:*}"; rest="${out#*:}"
+  typeset -g REPLY="${rest%.}"
+  lanes_require_prompt_regular_ok "$state" "$raw" || exit 2
+}
+
 lanes_require_prompt() {
   local p="$1"
   [[ -s "$p" ]] || lanes_die "プロンプトが無いか空: $p"
@@ -1337,6 +1468,11 @@ except OSError:
 # ランチャは worktree 確認の直後（プロンプト・サブスク等の前提チェックより前）に mark_start する。
 # 以後どこで落ちても TRAPEXIT が .done を書くので、同じ label の古い DONE が status に残らない
 
+# label を省略したときの名前を、渡された指示書から決めて REPLY に入れる（リンクをたどった先の拡張子なしファイル名）
+lanes_default_label() {
+  typeset -g REPLY="${${1:A}:t:r}"
+}
+
 # label は英数と . _ - だけ（logs/ の外に書かせない）
 lanes_require_label() {
   [[ "$1" =~ '^[A-Za-z0-9][A-Za-z0-9._-]*$' ]] || lanes_die "label は英数と . _ - のみ（先頭は英数。渡されたのは '$1'）。第 3 引数で label を指定する"
@@ -1987,8 +2123,8 @@ lanes_scratch_guard() {   # 消してよい scratch パスか（root 配下 2 �
   [[ "$d" == "$root"/?*/?* ]] || return 1
   return 0
 }
-lanes_scratch_toplevel() { local t; t="$(git -C "$1" rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" || t="$1"; print -- "${t:A}"; }
-lanes_scratch_repo() { local c; c="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || c=""; c="${${c:h}:t}"; print -- "${c:-misc}"; }
+lanes_scratch_toplevel() { local t; t="$(git -C "$1" rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" || t="$1"; print -r -- "${t:A}"; }
+lanes_scratch_repo() { local c; c="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || c=""; c="${${c:h}:t}"; print -r -- "${c:-misc}"; }
 # <wt> <label> → 使う scratch パスを表示（作らない。dry-run 用）
 lanes_scratch_path() {
   local top base d n=1
@@ -2000,7 +2136,7 @@ lanes_scratch_path() {
   # .lane は子も書ける scratch の中にあるので、待たずに開いて読む（確かめた後に FIFO へ差し替わっても止まらない。読めなければ使わずにずらす）
   while [[ -e "$d" || -L "$d" ]] && ! [[ -d "$d" && ! -L "$d" && -f "$d/.lane" && ! -L "$d/.lane" \
       && "$(lanes_state_value "$(lanes_state_read "$d/.lane")" worktree)" == "$top" ]]; do n=$(( n + 1 )); d="$base-$n"; done
-  print -- "$d"
+  print -r -- "$d"
 }
 # <wt> <label> <lane>: scratch を作り、LANES_SCRATCH / TMPDIR を export。.pid にも scratch= を残す
 lanes_scratch_prepare() {
@@ -2012,12 +2148,12 @@ lanes_scratch_prepare() {
   br="$(git -C "$wt" branch --show-current 2>/dev/null)"; [[ -n "$br" ]] || br="detached"
   # 同じ label の前回の実行が scratch に symlink などを残していても辿らない（子の起動前なので消してから書けば安全）
   lanes_fresh_file "$d/.lane"
-  { print -- "worktree=$top"; print -- "branch=$br"; print -- "label=$label"; print -- "lane=$lane"; print -- "updated=$(lanes_now)"; } > "$d/.lane"
+  { print -r -- "worktree=$top"; print -r -- "branch=$br"; print -r -- "label=$label"; print -r -- "lane=$lane"; print -r -- "updated=$(lanes_now)"; } > "$d/.lane"
   typeset -gx LANES_SCRATCH="$d" TMPDIR="$d/"
   if [[ -n "${LANES_PIDFILE:-}" && -f "${LANES_PIDFILE:-}" ]]; then
     typeset -g LANES_PIDFILE_BASE="${LANES_PIDFILE_BASE:-}
 scratch=$d"
-    print -- "scratch=$d" >> "$LANES_PIDFILE"
+    print -r -- "scratch=$d" >> "$LANES_PIDFILE"
   fi
   return 0
 }

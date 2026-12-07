@@ -52,7 +52,7 @@ while (( $# )); do
   esac
 done
 # 振り分け先と同じ規則で label を決め、ここから先の誤りを（排他を取れれば）今回の .done に残す
-eff_label="${label:-${${prompt:A}:t:r}}"
+eff_label="$label"; [[ -n "$eff_label" ]] || { lanes_default_label "$prompt"; eff_label="$REPLY"; }
 lanes_early_target "${wt:A}" "$eff_label" "$dry"
 lanes_require_label "$eff_label"   # 系列の記録を読む前に形を確かめる（logs/ の外を読まない）
 [[ -z "$mode" || "$mode" == auto || "$mode" == full || "$mode" == delta ]] || die "--mode は auto|full|delta（渡されたのは '$mode'）"

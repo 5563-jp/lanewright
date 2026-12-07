@@ -3,6 +3,7 @@
 # 環境変数:
 #   STUB_CODEX_AUTH    chatgpt（既定）/ apikey / none … login status の結果を切り替える
 #   STUB_CODEX_RESULT  exec（実装）のときに -o のファイルへ書く最終本文（既定 VERDICT: CLEAN）
+#   STUB_CODEX_STDIN   指定があれば、exec（実装）が標準入力から読んだプロンプト全文をこのファイルへ書く
 #   STUB_CODEX_REVIEW  exec review のときの最終本文（既定 No issues found.）
 #   STUB_CODEX_REVIEW_EVENTS  指定があれば exec review の標準出力へそのまま出す JSONL 文字列
 #   STUB_CODEX_REVIEW_RC      exec review の終了コード（既定 0）
@@ -51,7 +52,9 @@ if rest[:2] == ["exec", "review"]:
             print(json.dumps(event, ensure_ascii=False), flush=True)
     sys.exit(int(os.environ.get("STUB_CODEX_REVIEW_RC", "0")))
 if rest[:1] == ["exec"]:
-    sys.stdin.read()
+    stdin_text = sys.stdin.read()
+    if os.environ.get("STUB_CODEX_STDIN"):
+        Path(os.environ["STUB_CODEX_STDIN"]).write_text(stdin_text, encoding="utf-8")
     run_stub_cmd()
     if "-o" in args:
         Path(args[args.index("-o") + 1]).write_text(os.environ.get("STUB_CODEX_RESULT", "VERDICT: CLEAN\n"), encoding="utf-8")

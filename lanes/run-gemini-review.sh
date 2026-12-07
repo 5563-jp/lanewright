@@ -82,11 +82,17 @@ while (( $# )); do
     *) [[ -z "$label" ]] || lanes_die "label が 2 回指定されている: '$label' と '$1'"; label="$1"; shift ;;
   esac
 done
-wt="${wt:A}"; prompt="${prompt:A}"
-[[ -n "$label" ]] || label="${prompt:t:r}"
+wt="${wt:A}"
+[[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
+lanes_require_label "$label"
+lanes_python_require "$wt"
+logdir="$wt/logs"
+# 系列の記録（再利用の記録・後回し票・「使い回し禁止」の印）は label では名前が決まらないので、ランチャの記録の台帳へ名前で載せる
+series="$(rvd_series "$label")"
+lanes_require_prompt_name "$logdir" "$label" "$prompt" prompt.md dry-run.prompt.md stderr.log json try1.json try1.stderr.log "file:.$series.review-state" "file:$series.followups.md" "file:.review-reuse-blocked"
+prompt="$REPLY"
 # ここから排他を取るまでの誤り（--mode・--round・--base・見張りの設定の値など）は、取れれば今回の .done に残す
 lanes_early_target "$wt" "$label" "$dry"
-lanes_require_label "$label"
 lanes_require_worktree "$wt"
 [[ "$mode" == "auto" || "$mode" == "full" || "$mode" == "delta" ]] || lanes_die "--mode は auto|full|delta（渡されたのは '$mode'）"
 [[ "$round" == <-> && ${#round} -le 6 ]] || lanes_die "--round は 0〜999999 の整数"
@@ -123,12 +129,9 @@ rvd_checks_query "$LANES_DIR" "$wt"
 [[ "$RVD_CHECKS_REUSE" == yes ]] && LANES_REVIEW_CHECKS_REUSED=1 || LANES_REVIEW_CHECKS_REUSED=0
 checks_key="$(rvd_checks_key)"
 
-logdir="$wt/logs"
 log="$logdir/$label.log"; json="$logdir/$label.json"; err="$logdir/$label.stderr.log"
 final="$logdir/$label.prompt.md"; evidence="$logdir/$label.evidence.md"
 json1="$logdir/$label.try1.json"; err1="$logdir/$label.try1.stderr.log"
-# 系列の記録（再利用の記録・後回し票・「使い回し禁止」の印）は label では名前が決まらないので、ランチャの記録の台帳へ名前で載せる
-series="$(rvd_series "$label")"
 # 親の chk-run の記録を使えないときは、子を起動せずに止める（LANES_REVIEW_REQUIRE_CHECKS=1 のとき。run-claude-review.sh と同じ）
 if rvd_checks_block "$allow_missing"; then lanes_die "$RVD_CHECKS_BLOCK"; fi
 if (( dry )); then
