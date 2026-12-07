@@ -1,0 +1,2 @@
+- プロセスの引数や環境変数の一覧・秘密変数の値（`-o` の無い `ps`（`ps -p <番号>`・引数なしの `ps`）・`ps` の全件や引数表示・`ps -E`・`pgrep -l` / `-a`・引数なしの `env` / `printenv` / `set` / `export`・`export -p`・`declare -p` / `typeset -p`・引数なしの `declare -x` / `typeset -x`・`printenv X` や秘密変数の `echo` / `printf` 表示）、鍵管理（`security find-*-password`・`op`）、各 CLI の MCP 設定（`claude mcp`・`codex mcp` など）を表示しない。ほかの道具の鍵が載っていることがある。
+- 仕事で使う安全な形: プロセスの確認は `pgrep -f <名前>` で番号（PID）だけを取り `ps -o pid,stat,etime,comm -p <番号>` で状態・経過時間・コマンド名だけを見る。変数の長さだけ見るなら `printenv X | wc -c`。鍵をヘッダで渡すときは引数に書かず `curl -K -`（設定を標準入力から渡す）を使う。

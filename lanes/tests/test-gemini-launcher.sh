@@ -72,7 +72,7 @@ started_tmp.write_text(' '.join(
 os.replace(started_tmp, started)
 settings = json.loads(sys.argv[sys.argv.index('--settings') + 1])
 assert '--sandbox' in sys.argv
-assert settings['permissions']['deny'] == ['mcp(*)']
+assert settings['permissions']['deny'][0] == 'mcp(*)' and len(settings['permissions']['deny']) == 30 and all(d.startswith('command(') and d.endswith(')') for d in settings['permissions']['deny'][1:])
 # 作業場所の外は、スキルのフォルダを読むだけ（read_file(<フォルダ>) の並び）。書き込み・端末の許可は足さない
 allow = settings['permissions']['allow']
 assert isinstance(allow, list) and all(isinstance(a, str) and a.startswith('read_file(/') and a.endswith(')') for a in allow), allow
