@@ -14,8 +14,8 @@
 #      台帳に載せた後は、どれも入力に数えない
 #   4. logs/ に置いた、ランチャの記録でないもの（ほかの名前・フォルダの中・リンク・ハードリンク・追跡ファイル・
 #      下の階層の logs/）と、依存・生成物の変化では、今までどおり使い回さない（照合をすり抜けない）
-#   5. 環境変数の条件は緩めていない（親のシェルに API キーの環境変数があっても同じ環境から呼べば使い回す。
-#      起動のときだけ外すと使い回さず、証跡に理由と一言が出る）
+#   5. 環境変数の条件は緩めていない（親のシェルに API キーの環境変数があっても、同じ環境から呼んでも起動のときだけ外しても
+#      chk-run.sh 側も外して記録するため使い回す。外す名前に入らない環境変数を起動のときだけ外すと使い回さず、証跡に理由と一言が出る）
 #   6. 確認コマンドが logs/input.json を読む構成で、中身を失敗する内容に変えたら、古い成功の記録を使い回さない（回し直して失敗する）
 #   7. 台帳の書き方（symlink・ハードリンクの台帳は辿らない・使わない。detach-run.sh は worktree の logs/ の直下のときだけ載せる）
 #   8. FIFO（名前付きパイプ）で止まらない・辿らない（台帳が FIFO でも chk-run.sh・問い合わせ・レビューの起動・台帳へ載せる側が待たずに返る。
@@ -334,21 +334,30 @@ pass "追跡している logs/ のファイルの変更は、記録の名前で�
 # ---- 5. 環境変数の条件は緩めていない（起動ログのせいではない違いは残る）----
 [[ "$(export EXTRA_FOR_REUSE_TEST=1; query "$wt")" == "reuse=no reason=input-changed" ]] || fail "環境変数が違うのに使い回す"
 pass "対照: 環境変数が違えば使い回さない（指紋の条件は緩めていない）"
-# 親のシェルに API キーの環境変数があっても、chk-run.sh とレビューを同じ環境から呼べば使い回す
-# （入口とランチャは CLI の子に渡す前に外し、問い合わせのときだけ元に戻す。値は鍵ではないダミー）
+# 親のシェルに API キーの環境変数があっても、chk-run.sh もランチャと同じ名前を外してから記録・照合するため、
+# 同じ環境から呼んでも、起動のときだけ外しても使い回す（値は鍵ではないダミー）
 mkrepo wt-key; wt="$REPLY"
 export ANTHROPIC_API_KEY=dummy
 chk "$wt"; [[ "$REPLY" == *'recorded=tree '* ]] || fail "API キーの環境変数がある状態で記録できない: $REPLY"
 launch "$wt" launch.log run-review.sh rev-key-r1 --base origin/develop --round 1
 reused "$wt" rev-key-r1 "API キーの環境変数があるシェルからの起動"
 pass "親のシェルに API キーの環境変数があっても、同じ環境から呼べば使い回す（detach-run.sh・入口経由）"
-# 起動のときだけ外すと、環境変数の違いとして使い回さない。証跡に理由と、人が読める一言が出る
+# 固定で外す名前（ANTHROPIC_API_KEY）を起動のときだけ外しても、chk-run.sh 側も外して指紋を取っているため使い回す
 unset ANTHROPIC_API_KEY
 launch "$wt" launch.log run-review.sh rev-key-r2 --base origin/develop --round 2 --force
-grep -q '^- 必須検証: レビューの中で回すよう指示（親の chk-run の記録は使わない: input-changed＝記録の後で入力が変わった' "$wt/logs/rev-key-r2.evidence.md" \
-  || { grep '必須検証' "$wt/logs/rev-key-r2.evidence.md" >&2 || true; fail "起動のときだけ環境変数を外したのに、証跡が「使わない: input-changed」と一言になっていない"; }
-if grep -q '親が同じ中身で実施済み' "$wt/logs/rev-key-r2.prompt.md"; then fail "使い回さないのに、指示書に「回さないこと」が入っている"; fi
-pass "起動のときだけ環境変数を外すと使い回さず、証跡に理由（input-changed）と一言が出る（証跡と指示書が食い違わない）"
+reused "$wt" rev-key-r2 "固定で外す環境変数を起動のときだけ外した起動"
+pass "固定で外す名前（ANTHROPIC_API_KEY）を起動のときだけ外しても、親の記録を使い回す"
+# 外す名前に入らない環境変数を、親が chk-run.sh を回したときだけ置き、起動のときには無い形にすると、
+# 環境変数の違いとして使い回さない。証跡に理由（input-changed）と、人が読める一言が出て、指示書と食い違わない
+mkrepo wt-extra-env; wt="$REPLY"
+export EXTRA_FOR_REUSE_TEST=1
+chk "$wt"; [[ "$REPLY" == *'recorded=tree '* ]] || fail "外す名前に入らない環境変数がある状態で記録できない: $REPLY"
+unset EXTRA_FOR_REUSE_TEST
+launch "$wt" launch.log run-review.sh rev-extra-r1 --base origin/develop --round 1
+grep -q '^- 必須検証: レビューの中で回すよう指示（親の chk-run の記録は使わない: input-changed＝記録の後で入力が変わった' "$wt/logs/rev-extra-r1.evidence.md" \
+  || { grep '必須検証' "$wt/logs/rev-extra-r1.evidence.md" >&2 || true; fail "起動のときだけ環境変数を外したのに、証跡が「使わない: input-changed」と一言になっていない"; }
+if grep -q '親が同じ中身で実施済み' "$wt/logs/rev-extra-r1.prompt.md"; then fail "使い回さないのに、指示書に「回さないこと」が入っている"; fi
+pass "外す名前に入らない環境変数を起動のときだけ外すと使い回さず、証跡に理由（input-changed）と一言が出る（証跡と指示書が食い違わない）"
 
 # ---- 6. 指摘の再現: 確認コマンドが logs/input.json を読む構成で、中身を変えたら古い成功の記録を使い回さない ----
 # （名前だけで外していたときは、logs/input.json も「ランチャの記録」として指紋から外れ、失敗する内容に変えても skip=same-tree になった）

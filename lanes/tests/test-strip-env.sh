@@ -1218,7 +1218,7 @@ run_clean 15 LANES_DIR="$T/no-such-lanes-dir" -- zsh -fc 'set -e; source "$1/_st
 (( bad_strip_rc != 0 )) || fail "存在しない LANES_DIR で _strip-env.zsh が止まらない"
 pass "LANES_DIR 未設定・空では _common.sh / _strip-env.zsh 自身の置き場所から設定と一覧を読み、不正な LANES_DIR 指定時は非 0 で止まる"
 
-# ---- 14. r3b 指摘 5 件の回帰確認（設定読込失敗時の doctor・REPLY 除外・復元直後シェル固定・空配列等の型検査・readonly 変数）----
+# ---- 14. r3b 指摘 5 件の回帰確認（設定読込失敗時の doctor・REPLY 除外・起動と照合のシェル固定・空配列等の型検査・readonly 変数）----
 # 14-1. 設定ファイル自体を読み切れなかったとき（環境変数に有効な一覧がある場合を含む）、doctor は CLI・python3(pin)・git を起動しない
 cf_cli_log="$T/cf-doc-cli.jsonl"
 cf_py_bin="$T/cf-py-bin"; mkdir -p "$cf_py_bin"
@@ -1309,7 +1309,7 @@ doc_reply="$(run_clean 15 LANES_TOOLS="claude codex" LANES_STRIP_ENV_FILE="$repl
   || fail "REPLY を含む一覧に対する doctor の出力が期待と違う: $doc_reply"
 pass "一覧の REPLY 等は内部変数と衝突せず子のシェル・環境から消える"
 
-# 14-3. レビューで値を戻した直後に起動するシェルは、PATH やラッパーを探し直さず固定の /bin/zsh -f・/bin/bash を使う
+# 14-3. レビューの振り分け・点検・照合で起動するシェルは、値を戻さず、PATH やラッパーを探し直さず固定の /bin/zsh -f・/bin/bash を使う
 rel_sh_root="$T/rel-sh-cwd"; mkdir -p "$rel_sh_root/rel-bin" "$wt/.venv/bin"
 sym_sh_bin="$T/sym-to-wt-bin"; mkdir -p "$sym_sh_bin"
 outside_wrap_bin="$T/outside-wrap-bin"; mkdir -p "$outside_wrap_bin"
@@ -1580,7 +1580,7 @@ for ro_v_spec in "listed:$T/ro-listed-var.conf:" "fixed:$T/ro-fixed-var.conf:" "
 done
 pass "readonly の正しい一覧パスはそのまま動き、誤ったパスや外せない readonly 変数は 126 で落ちず CLI 未起動で EXIT:2 を記録する"
 
-# ---- 15. r4 指摘 4 件の回帰確認（readonly 秘密の export 除去・照合時の BASH_ENV/ENV 除外・探索変数による環境汚染解消）----
+# ---- 15. r4 指摘 4 件の回帰確認（readonly 秘密の export 除去・BASH_ENV/ENV 環境での照合再利用と起動し直しシェル固定・探索変数による環境汚染解消）----
 # 15-1. 先に外す道と一覧で外す道の両方で、readonly 変数の export 属性が記録前に外れ、python3 や date 等の子プロセスへ値が渡らない
 ro_early_conf_seen="$T/ro-early-conf-seen.json"
 cat > "$T/ro-early-check.conf" <<'EOF'
