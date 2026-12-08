@@ -607,6 +607,8 @@ rvd_mark_blocked() {   # <logdir> → 0 = logs/ の外の印は置けた（logs/
 # 指紋に入らない（chk-run.sh の is_lane_record）ので、detach-run.sh が先に logs/launch.log を書いていても、前のレーンの記録が
 # 残っていても、記録と合う。台帳に無い名前のファイル（確認コマンドが読む logs/input.json など）は入力のまま。
 # chk-run.sh も _strip-env.zsh で同じ名前を外すため、外した後の環境のまま問い合わせても親の記録と指紋が合う。
+# 入口（run-review.sh）やランチャが外した名前の集合（LANES_AUTH_ENV_NAMES）も LANES_STRIP_ENV_PINNED で引き継ぎ、
+# 入口が外した直後に一覧ファイルが空になっても集合のずれを検出できるようにする。
 # ランチャが固定した python3 も LANES_PY_FIXED で渡す（chk-run.sh は補助処理の Python を選び直さず、環境の指紋からは外す）
 rvd_checks_query() {
   local lanes_dir="$1" wt="$2" out="" rc=0 line
@@ -614,7 +616,13 @@ rvd_checks_query() {
   if [[ "${LANES_REVIEW_REUSE_CHECKS:-1}" != 1 ]]; then RVD_CHECKS_REUSE=off; RVD_CHECKS_REASON="LANES_REVIEW_REUSE_CHECKS=0"; return 0; fi
   [[ -f "$lanes_dir/chk-run.sh" ]] || { RVD_CHECKS_REASON="chk-run.sh が無い"; return 0; }
   [[ -f /bin/bash && -x /bin/bash ]] || { RVD_CHECKS_REASON="/bin/bash が無い"; return 0; }
-  out="$(export LANES_PY_FIXED="${LANES_PY:-}"; /bin/bash "$lanes_dir/chk-run.sh" "$wt" --query 2>/dev/null)" || rc=$?
+  out="$(
+    export LANES_PY_FIXED="${LANES_PY:-}"
+    if (( ${+LANES_AUTH_ENV_NAMES} )); then
+      (( ${#LANES_AUTH_ENV_NAMES} )) && export LANES_STRIP_ENV_PINNED="${(j: :)LANES_AUTH_ENV_NAMES}"
+    fi
+    /bin/bash "$lanes_dir/chk-run.sh" "$wt" --query 2>/dev/null
+  )" || rc=$?
   if (( rc == 0 )) && [[ "${${(f)out}[1]:-}" == reuse=yes ]]; then
     for line in "${(@f)out}"; do
       case "$line" in

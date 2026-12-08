@@ -602,7 +602,7 @@ cmp -s "$T/env-direct.txt" "$T/env-detached.txt" \
 pass "detach-run.sh は、呼び出し元の環境変数をそのまま子へ渡す（python3 の入口が足した・書き換えた分を渡さない。k・log という名前や空の値・改行を含む値も、直に起動したときと同じ）"
 
 # 同じ確認（--core = 1 の最初の確認だけ）を、そのまま回しても、python3 の入口を一度通った後の環境で chk-run.sh の確認コマンドの中から
-# 回しても、同じ結果（緑）になる。確認コマンドの中には LANES_CHK_ENV_LOADED・lanes.env が export する設定キー・LANES_CHECK_PORT・
+# 回しても、同じ結果（緑）になる。確認コマンドの中には lanes.env が export する設定キー・LANES_CHECK_PORT・
 # LANES_CHECK_OUTDIR も持ち込まれ、作業場所は worktree になる。
 # chk-run.sh は監督役の Python を実体の絶対パスに固定して起動する（入口を通らない）ので、確認コマンドの先頭に PATH の python3（偽の入口）を
 # 明示して挟み、そこから --core に入る（入口が足した FAKE_PY_GROW・FAKE_PY_DIR を持った環境で始まる）。
