@@ -174,7 +174,7 @@ t.rstrip() + "\n\n" + rule.rstrip() + "\n\n---\n\n# 案件固有の指示\n\n" +
 + ("\n\n" if checks_rule.startswith("#") else "") + checks_rule.rstrip()
 # 受け入れ済みの限界（.lanes/accepted-limitations.md。review-dedup.zsh の rvd_accepted_note）
 + (("\n\n" + os.environ["LANES_ACCEPTED_NOTE"].rstrip()) if os.environ.get("LANES_ACCEPTED_NOTE", "").strip() else "")
-+ "\n\n最終行は次のいずれか1行だけ:\nVERDICT: CLEAN\nVERDICT: NEEDS_FIX\n").encode("utf-8"))
++ "\n\n最終行は次のいずれか1行だけ（前回の未解決指摘の解消宣言をすぐ次の行に1行だけ書く場合を除く）:\nVERDICT: CLEAN\nVERDICT: NEEDS_FIX\n").encode("utf-8"))
 PY
 
 # --base と自由形式 PROMPT は併用せず、保存した全文を developer_instructions に渡す。

@@ -908,13 +908,12 @@ def advance_cols(text, col=0):
         else:
             break
     return col
-lines, validation_lines, accepted_at, in_fence, fenced, fence, width, fence_indent = [], [], [], {}, set(), None, 0, 0
+lines, validation_lines, accepted_at, in_fence, fence, width, fence_indent = [], [], [], {}, None, 0, 0
 for i, line in enumerate(raw_lines):
     stripped = line.strip()
     marker = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
     if marker:
         token, suffix = marker.groups()
-        fenced.add(i)
         if fence is None:
             fence, width, fence_indent = token[0], len(token), indent_width(line)
         elif token[0] == fence and len(token) >= width and not suffix.strip():
@@ -923,7 +922,6 @@ for i, line in enumerate(raw_lines):
             in_fence[i] = fence_indent
         continue
     if fence is not None:
-        fenced.add(i)
         in_fence[i] = fence_indent
         continue
     if indent_width(line) >= 4 or stripped.startswith(">"):
@@ -1097,133 +1095,32 @@ if mode == "followups":
     print("\n\n".join(saved))
     sys.exit(0)
 text = "\n".join(lines)
-# 前回の未解決指摘の解消宣言（全件 RESOLVED_PREVIOUS_FINDINGS / 重い指摘のみ RESOLVED_PREVIOUS_BLOCKING）。
-# コードの囲み・字下げ行・引用（続きを含む）・箇条書き（続きを含む）・表・行内コード（複数行を含む）・閉じていない囲みの中は採用しない。
-# 否定（NO）が 1 行でもあれば解消扱いにしない。
+# 「確認できなかった点はない」のように、直後で否定された言い回しはレビュー不能の報告として扱わない。
+# 「…ないとは言えない」「…ないわけではない」「…ないか」のような打ち消し・疑問は否定として扱わない（安全側）。
+ja_negated = (r"(?![ \t]*(?:点|こと|もの|箇所|項目|部分|範囲)?[ \t]*(?:は|も)?[ \t]*(?:ない|無い|なし|無し|ありません|ございません)"
+              r"(?![ \t]*(?:とは|と言|といえ|わけ|か|かも|のでは)))")
+unavailable = re.search(
+    r"(?:レビュー|review).{0,40}(?:できません|できなかった|できない|できず|行えません|行えなかった|行えない|未実施|未完了)" + ja_negated +
+    r"|(?:unable to|could not|cannot|failed to)\s+(?:complete |perform |run )?(?:the )?review"
+    r"|review (?:was not|not) (?:performed|completed)"
+    r"|review (?:was )?(?:interrupted|aborted|incomplete)"
+    r"|(?:レビュー|review).{0,40}(?:中断|途中終了)" + ja_negated, text, re.I)
+# 元の本文の最後の空でない行（空白とタブだけの行を除く）と、採用する VERDICT 行の位置を 1 か所で決める。
+# 前回の未解決指摘の解消宣言（全件 RESOLVED_PREVIOUS_FINDINGS / 重い指摘のみ RESOLVED_PREVIOUS_BLOCKING）は、
+# 採用した VERDICT: の行のすぐ次の行（空行を挟まず、後ろに空でない行も続かない）が行全体でちょうど <宣言の名前>: YES（飾り・字下げなし）のときだけ許し、
+# 生の本文にその宣言の名前が 2 回以上出てきたら（説明・例・引用・表・NO と区別せず）解消扱いにしない。
+last_raw_i = next((i for i in range(len(raw_lines) - 1, -1, -1) if raw_lines[i].strip(" \t")), None)
+decl_re = re.compile(r"RESOLVED_PREVIOUS_(?:FINDINGS|BLOCKING): YES")
+verdict_at = verdicts[-1][0] if verdicts and verdicts[-1][1] is not None else None
+has_trailing_decl = (verdict_at is not None and last_raw_i == verdict_at + 1
+                     and decl_re.fullmatch(raw_lines[verdict_at + 1]) is not None)
+tail_at = verdict_at + 1 if has_trailing_decl else verdict_at
+explicit = verdict_at is not None and bool(accepted_at) and accepted_at[-1] == tail_at
 if mode in ("resolved", "resolved_blocking"):
-    if fence is not None:
-        print("NO")
-        sys.exit(0)
     tag = "RESOLVED_PREVIOUS_FINDINGS" if mode == "resolved" else "RESOLVED_PREVIOUS_BLOCKING"
-    paras, cur_para = [], []
-    list_indent, list_para, saw_blank, quote_para = None, False, False, False
-    thematic_re = re.compile(r"^(?:-[ \t]*){3,}$|^(?:\*[ \t]*){3,}$|^(?:_[ \t]*){3,}$")
-    list_re = re.compile(r"^([-*+]|[0-9]{1,9}[.)])(?:([ \t]+)(.*)|)$")
-    def flush_para():
-        if cur_para:
-            paras.append(list(cur_para))
-            cur_para.clear()
-    for i, line in enumerate(raw_lines):
-        w = indent_width(line)
-        if i in fenced:
-            flush_para()
-            quote_para = False
-            if list_indent is not None:
-                if w < list_indent:
-                    list_indent = None
-                list_para = saw_blank = False
-            continue
-        if not line.strip(" \t"):
-            flush_para()
-            quote_para = False
-            if list_indent is not None:
-                list_para = False
-                saw_blank = True
-            continue
-        if list_indent is not None and (saw_blank or not list_para) and w < list_indent:
-            list_indent = None
-            list_para = saw_blank = False
-        if w >= 4:
-            if list_indent is not None:
-                if not saw_blank or w < list_indent + 4:
-                    list_para = True
-                saw_blank = False
-            elif not quote_para and cur_para:
-                cur_para.append(line)
-            continue
-        s = line.lstrip(" \t")
-        if s.startswith(">"):
-            flush_para()
-            if list_indent is not None and w < list_indent:
-                list_indent = None
-            list_para = saw_blank = False
-            quote_para = True
-            continue
-        if re.match(r"^#{1,6}(?:[ \t]|$)", s) or thematic_re.match(s) or s.startswith("|"):
-            flush_para()
-            quote_para = False
-            if list_indent is not None:
-                if w < list_indent:
-                    list_indent = None
-                list_para = saw_blank = False
-            continue
-        m_list = list_re.match(s)
-        if m_list:
-            flush_para()
-            quote_para = False
-            mk, ws, rest = m_list.groups()
-            after_mk = w + len(mk)
-            end_col = advance_cols(ws, after_mk) if ws and rest else after_mk + 1
-            col = after_mk + 1 if end_col - after_mk >= 5 else end_col
-            if list_indent is None or w < list_indent:
-                list_indent = col
-            list_para = True
-            saw_blank = False
-            continue
-        if quote_para:
-            continue
-        if list_indent is not None:
-            list_para = True
-            saw_blank = False
-            continue
-        cur_para.append(line)
-    flush_para()
-    marks = []
-    ascii_punct = set('!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~')
-    for para in paras:
-        p_text = "\n".join(para)
-        tainted = set()
-        p, n = 0, len(p_text)
-        while p < n:
-            ch = p_text[p]
-            if ch == "\\" and p + 1 < n and p_text[p + 1] in ascii_punct:
-                p += 2
-                continue
-            if ch == "`":
-                q = p
-                while q < n and p_text[q] == "`":
-                    q += 1
-                tlen = q - p
-                r1 = p_text.count("\n", 0, p)
-                c, closed = q, None
-                while c < n:
-                    idx = p_text.find("`", c)
-                    if idx < 0:
-                        break
-                    end = idx
-                    while end < n and p_text[end] == "`":
-                        end += 1
-                    if end - idx == tlen:
-                        closed = end
-                        break
-                    c = end
-                if closed is not None:
-                    tainted.update(range(r1, p_text.count("\n", 0, closed) + 1))
-                    p = closed
-                else:
-                    tainted.update(range(r1, len(para)))
-                    p = q
-                continue
-            p += 1
-        for row, raw_line in enumerate(para):
-            if row in tainted:
-                continue
-            m0 = re.fullmatch(tag + r":[ \t]*(YES|NO)[ \t]*", raw_line)
-            if m0:
-                marks.append(m0[1])
-            elif re.fullmatch(tag + r":[ \t]*NO", raw_line.strip()):
-                marks.append("NO")
-    print("YES" if marks and all(m == "YES" for m in marks) else "NO")
+    ok = (not unavailable and fence is None and explicit and has_trailing_decl
+          and raw_lines[verdict_at + 1] == f"{tag}: YES" and raw.count(tag) == 1)
+    print("YES" if ok else "NO")
     sys.exit(0)
 # 指摘の重大度とは別に、必須検証が完了したかを判定する。
 # build はレビュー段階では回さない（統合先（LANES_BASE_BRANCH）に入れる直前の最終 head の chk-run と CI で 1 回だけ担保）。
@@ -1280,16 +1177,6 @@ if reused:
 if mode == "checks":
     print("COMPLETE" if checks_complete else "INCOMPLETE")
     sys.exit(0)
-# 「確認できなかった点はない」のように、直後で否定された言い回しはレビュー不能の報告として扱わない。
-# 「…ないとは言えない」「…ないわけではない」「…ないか」のような打ち消し・疑問は否定として扱わない（安全側）。
-ja_negated = (r"(?![ \t]*(?:点|こと|もの|箇所|項目|部分|範囲)?[ \t]*(?:は|も)?[ \t]*(?:ない|無い|なし|無し|ありません|ございません)"
-              r"(?![ \t]*(?:とは|と言|といえ|わけ|か|かも|のでは)))")
-unavailable = re.search(
-    r"(?:レビュー|review).{0,40}(?:できません|できなかった|できない|できず|行えません|行えなかった|行えない|未実施|未完了)" + ja_negated +
-    r"|(?:unable to|could not|cannot|failed to)\s+(?:complete |perform |run )?(?:the )?review"
-    r"|review (?:was not|not) (?:performed|completed)"
-    r"|review (?:was )?(?:interrupted|aborted|incomplete)"
-    r"|(?:レビュー|review).{0,40}(?:中断|途中終了)" + ja_negated, text, re.I)
 completed = False
 if mode == "codex" and sys.argv[3]:
     try:
@@ -1303,17 +1190,15 @@ success = re.search(
     r"|\bdid not find any (?:discrete, actionable )?(?:bugs|issues)\b"
     r"|(?:修正が必要な(?:具体的な)?(?:不具合|問題)|新たな不具合|変更に問題|不具合|問題)は?"
     r"(?:確認できなかった|見つかりませんでした|見つからなかった)", text, re.I)
-explicit = bool(verdicts) and verdicts[-1][1] is not None and verdicts[-1][0] == accepted_at[-1]
-# レビュー役（Claude・Gemini）の最終判断は、整形前の元の本文の最後の空でない行（前後の空白を除く）が
+# レビュー役（Claude・Gemini）の最終判断は、整形前の元の本文の最後の空でない行（そのすぐ次の最終行に飾りなしの解消宣言が 1 行だけ続く形を含む）が
 # `VERDICT: CLEAN` か `VERDICT: NEEDS_FIX` そのもの（前後に付けてよいのは空白とタブだけ）であるときだけ（判定はここ 1 か所）。
 # その行は、本文解析で採用した行そのもの（行番号で照合する）でなければならない。コード例（字下げ幅 4 以上）・引用・表・
 # コードの囲みの中の行が最後なら、空白を除いた中身が判定行に見えても採用しない。
-# 加えて、本文解析で採用できる判定行が末尾にあること（explicit）も求める（v0.1.8 と同じ強さ。弱めない）。
-# 空行として飛ばすのは、空白とタブだけの行に限る（全角空白・ノーブレークスペース・改ページなどだけの行が判定行の後ろにあれば、
-# それが最後の行になり、判定行ではないので NONE。判定行の後ろには何も書かない約束）。
-last_raw_i = next((i for i in range(len(raw_lines) - 1, -1, -1) if raw_lines[i].strip(" \t")), None)
-same_line = last_raw_i is not None and bool(accepted_at) and accepted_at[-1] == last_raw_i
-final_line = re.fullmatch(r"[ \t]*VERDICT: (CLEAN|NEEDS_FIX)[ \t]*", raw_lines[last_raw_i]) if same_line else None
+# 加えて、本文解析で採用できる判定行（またはその直後の正規の解消宣言 1 行）が末尾にあること（explicit）も求める（v0.1.8 と同じ強さ。弱めない）。
+# 空行として飛ばすのは、空白とタブだけの行に限る（全角空白・ノーブレークスペース・改ページなどだけの行が後ろにあれば、
+# それが最後の行になり、判定行ではないので NONE。判定行と直後の解消宣言 1 行の後ろには何も書かない約束）。
+same_line = last_raw_i is not None and explicit and last_raw_i == tail_at
+final_line = re.fullmatch(r"[ \t]*VERDICT: (CLEAN|NEEDS_FIX)[ \t]*", raw_lines[verdict_at]) if same_line else None
 if unavailable or fence is not None:
     verdict = "NONE"
 elif mode == "codex" and sys.argv[3] and not completed:

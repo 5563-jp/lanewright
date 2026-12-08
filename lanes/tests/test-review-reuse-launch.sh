@@ -187,9 +187,9 @@ for tools in "claude codex" "claude"; do
   git -C "$wt_ic" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'fix: c を足す'
   git -C "$wt_ic" config core.ignoreCase true
   if [[ "$kind" == codex ]]; then
-    export STUB_CODEX_REVIEW=$'全件解消を確認\nRESOLVED_PREVIOUS_FINDINGS: YES\nNo issues found.'
+    export STUB_CODEX_REVIEW=$'全件解消を確認\nNo issues found.\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_FINDINGS: YES'
   else
-    export STUB_CLAUDE_RESULT=$'全件解消を確認\nRESOLVED_PREVIOUS_FINDINGS: YES\n\nVERDICT: CLEAN'
+    export STUB_CLAUDE_RESULT=$'全件解消を確認\n\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_FINDINGS: YES'
   fi
   chk "$wt_ic"
   launch "$wt_ic" launch.log run-review.sh "rev-icfix-$kind-r2" --base origin/develop --round 2
