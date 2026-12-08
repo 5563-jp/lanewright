@@ -95,7 +95,7 @@ stop_scratch_pg() {
   pgctl="$(command -v pg_ctl 2>/dev/null || true)"
   [[ -n "$pgctl" ]] || pgctl="$(print -l /opt/homebrew/opt/postgresql@*/bin/pg_ctl(N) /usr/local/opt/postgresql@*/bin/pg_ctl(N) | tail -1)"
   python3 - "$pmf" "$apply" "$pgctl" <<'PG'
-import calendar, datetime, os, pathlib, subprocess, sys
+import calendar, datetime, os, pathlib, subprocess, sys, time
 pmf, apply, pgctl = pathlib.Path(sys.argv[1]), sys.argv[2] == "1", sys.argv[3]
 env = dict(os.environ, LC_ALL="C", TZ="UTC")
 def ps(field, pid):
@@ -141,18 +141,28 @@ try:
     if not apply:
         print("[dry-run] 一時 PostgreSQL の実体照合 OK（停止・削除はしない）")
         sys.exit(0)
+    raw_wait = os.environ.get("LANES_TEST_PG_STOP_WAIT_SEC", "")
+    wait_sec = 10.0 if raw_wait == "" else float(raw_wait)
+    if not (0.0 <= wait_sec <= 60.0):
+        raise ValueError()
     if not pgctl or verify() != identity:
         raise ValueError()
     r = subprocess.run([pgctl, "-D", str(pmf.parent), "stop", "-m", "fast", "-w", "-t", "20"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if r.returncode:
         raise ValueError()
-    # 同じ pid が直後に再利用された場合も安全側に倒して残す。
-    try:
-        os.kill(identity[0], 0)
-    except ProcessLookupError:
-        print("[apply] 一時 PostgreSQL の停止を確認")
-        sys.exit(0)
-    raise ValueError()
+    # pg_ctl stop -w は postmaster.pid 消失時点で戻るため、プロセス自身の終了・回収まで少し待つ。
+    # 待ち切っても残る場合や同じ pid が直後に再利用された場合も安全側に倒して残す。
+    deadline = time.monotonic() + wait_sec
+    while True:
+        try:
+            os.kill(identity[0], 0)
+        except ProcessLookupError:
+            print("[apply] 一時 PostgreSQL の停止を確認")
+            sys.exit(0)
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise ValueError()
+        time.sleep(min(0.05, rem))
 except (OSError, ValueError, IndexError, subprocess.SubprocessError):
     print("→ PostgreSQL の実体または停止を確認できない。停止要求の追加送信・削除は行わない", file=sys.stderr)
     sys.exit(1)
