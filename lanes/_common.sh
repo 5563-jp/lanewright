@@ -1495,7 +1495,7 @@ PYCHECKS
 
 # review は extract と同じ判定に「整形前の元の本文の最後の空でない行が VERDICT 行そのものでなければ NONE」を足したもの（Claude・Gemini のレビューランチャが使う。
 # Codex のレビューは完了証明が最終判断の代わりなので codex を使う。実装・QA の自己申告は extract のまま）
-lanes_parse_review() {   # <log> <extract|review|infer|codex|checks|resolved|followups|P0|P1|P2|P3> [完了証明]
+lanes_parse_review() {   # <log> <extract|review|infer|codex|checks|resolved|resolved_blocking|followups|P0|P1|P2|P3> [完了証明]
   "$LANES_PY" -I - "$1" "$2" "${3:-}" "${LANES_REVIEW_CHECKS_REUSED:-0}" <<'PYREVIEW'
 import hashlib, json, os, pathlib, re, sys
 mode = sys.argv[2]
@@ -1524,6 +1524,15 @@ def indent_width(line):
         else:
             break
     return w
+def advance_cols(text, col=0):
+    for ch in text:
+        if ch == " ":
+            col += 1
+        elif ch == "\t":
+            col += 4 - col % 4
+        else:
+            break
+    return col
 lines, validation_lines, accepted_at, in_fence, fence, width, fence_indent = [], [], [], {}, None, 0, 0
 for i, line in enumerate(raw_lines):
     stripped = line.strip()
@@ -1633,15 +1642,6 @@ if mode == "followups":
     if not blocks:
         sys.exit(1)
     bullet_re = re.compile(r"^([ \t]*)([-*+]|[0-9]+[.)])([ \t]+)(.*)$")
-    def advance_cols(text, col=0):
-        for ch in text:
-            if ch == " ":
-                col += 1
-            elif ch == "\t":
-                col += 4 - col % 4
-            else:
-                break
-        return col
     def dedent(i, drop, item_col=None, is_first=False):
         s = raw_lines[i]
         if not drop:
@@ -1719,14 +1719,25 @@ if mode == "followups":
         saved.append("\n".join(body))
     sys.stdout.buffer.write(("\n\n".join(saved) + "\n").encode("utf-8"))
     sys.exit(0)
-text = "\n".join(lines)
-# 前回の未解決指摘の解消宣言。コード例・引用・表・閉じていないコード領域の中は採用しない。
-# 否定（NO）が 1 行でもあれば解消扱いにしない。
-if mode == "resolved":
-    marks = [re.fullmatch(r"RESOLVED_PREVIOUS_FINDINGS:[ \t]*(YES|NO)", line) for line in lines]
-    marks = [m[1] for m in marks if m]
-    print("YES" if fence is None and marks and all(m == "YES" for m in marks) else "NO")
+# 前回の未解決指摘の解消宣言は、コードの囲み・引用・表の外の独立行だけを採用する。
+# 同じ宣言の NO が 1 行でもある場合や、コードの囲みが閉じていない場合は解消扱いにしない。
+if mode in ("resolved", "resolved_blocking"):
+    tag = "RESOLVED_PREVIOUS_FINDINGS" if mode == "resolved" else "RESOLVED_PREVIOUS_BLOCKING"
+    matches = [re.fullmatch(rf"{tag}:[ \t]*(YES|NO)", line) for line in lines]
+    decls = [m[1] for m in matches if m]
+    print("YES" if decls and all(v == "YES" for v in decls) and fence is None else "NO")
     sys.exit(0)
+text = "\n".join(lines)
+# 「確認できなかった点はない」のように、直後で否定された言い回しはレビュー不能の報告として扱わない。
+# 「…ないとは言えない」「…ないわけではない」「…ないか」のような打ち消し・疑問は否定として扱わない（安全側）。
+ja_negated = (r"(?![ \t]*(?:点|こと|もの|箇所|項目|部分|範囲)?[ \t]*(?:は|も)?[ \t]*(?:ない|無い|なし|無し|ありません|ございません)"
+              r"(?![ \t]*(?:とは|と言|といえ|わけ|か|かも|のでは)))")
+unavailable = re.search(
+    r"(?:レビュー|review).{0,40}(?:できません|できなかった|できない|できず|行えません|行えなかった|行えない|未実施|未完了)" + ja_negated +
+    r"|(?:unable to|could not|cannot|failed to)\s+(?:complete |perform |run )?(?:the )?review"
+    r"|review (?:was not|not) (?:performed|completed)"
+    r"|review (?:was )?(?:interrupted|aborted|incomplete)"
+    r"|(?:レビュー|review).{0,40}(?:中断|途中終了)" + ja_negated, text, re.I)
 # 指摘の重大度とは別に、必須検証が完了したかを判定する。
 # build はレビュー段階では回さない（統合先（LANES_BASE_BRANCH）に入れる直前の最終 head の chk-run と CI で 1 回だけ担保）。
 # build だけの「未実施・省略」は正当な報告として受理し、build の「失敗」と、他の項目の未実施は従来どおり不足とする。
@@ -1782,16 +1793,6 @@ if reused:
 if mode == "checks":
     print("COMPLETE" if checks_complete else "INCOMPLETE")
     sys.exit(0)
-# 「確認できなかった点はない」のように、直後で否定された言い回しはレビュー不能の報告として扱わない。
-# 「…ないとは言えない」「…ないわけではない」「…ないか」のような打ち消し・疑問は否定として扱わない（安全側）。
-ja_negated = (r"(?![ \t]*(?:点|こと|もの|箇所|項目|部分|範囲)?[ \t]*(?:は|も)?[ \t]*(?:ない|無い|なし|無し|ありません|ございません)"
-              r"(?![ \t]*(?:とは|と言|といえ|わけ|か|かも|のでは)))")
-unavailable = re.search(
-    r"(?:レビュー|review).{0,40}(?:できません|できなかった|できない|できず|行えません|行えなかった|行えない|未実施|未完了)" + ja_negated +
-    r"|(?:unable to|could not|cannot|failed to)\s+(?:complete |perform |run )?(?:the )?review"
-    r"|review (?:was not|not) (?:performed|completed)"
-    r"|review (?:was )?(?:interrupted|aborted|incomplete)"
-    r"|(?:レビュー|review).{0,40}(?:中断|途中終了)" + ja_negated, text, re.I)
 completed = False
 if mode == "codex" and sys.argv[3]:
     try:
@@ -1806,15 +1807,15 @@ success = re.search(
     r"|(?:修正が必要な(?:具体的な)?(?:不具合|問題)|新たな不具合|変更に問題|不具合|問題)は?"
     r"(?:確認できなかった|見つかりませんでした|見つからなかった)", text, re.I)
 explicit = bool(verdicts) and verdicts[-1][1] is not None and verdicts[-1][0] == accepted_at[-1]
-# レビュー役（Claude・Gemini）の最終判断は、整形前の元の本文の最後の空でない行（前後の空白を除く）が
+# レビュー役（Claude・Gemini）の最終判断は、整形前の元の本文の最後の空でない行が
 # `VERDICT: CLEAN` か `VERDICT: NEEDS_FIX` そのもの（前後に付けてよいのは空白とタブだけ）であるときだけ（判定はここ 1 か所）。
 # その行は、本文解析で採用した行そのもの（行番号で照合する）でなければならない。コード例（字下げ幅 4 以上）・引用・表・
 # コードの囲みの中の行が最後なら、空白を除いた中身が判定行に見えても採用しない。
 # 加えて、本文解析で採用できる判定行が末尾にあること（explicit）も求める（v0.1.8 と同じ強さ。弱めない）。
-# 空行として飛ばすのは、空白とタブだけの行に限る（全角空白・ノーブレークスペース・改ページなどだけの行が判定行の後ろにあれば、
+# 空行として飛ばすのは、空白とタブだけの行に限る（全角空白・ノーブレークスペース・改ページなどだけの行が後ろにあれば、
 # それが最後の行になり、判定行ではないので NONE。判定行の後ろには何も書かない約束）。
 last_raw_i = next((i for i in range(len(raw_lines) - 1, -1, -1) if raw_lines[i].strip(" \t")), None)
-same_line = last_raw_i is not None and bool(accepted_at) and accepted_at[-1] == last_raw_i
+same_line = last_raw_i is not None and explicit and last_raw_i == verdicts[-1][0]
 final_line = re.fullmatch(r"[ \t]*VERDICT: (CLEAN|NEEDS_FIX)[ \t]*", raw_lines[last_raw_i]) if same_line else None
 if unavailable or fence is not None:
     verdict = "NONE"

@@ -346,15 +346,20 @@ rvd_write_followups() {
     print -- ""; print -- "## round ${round}（$label / head $head / $(date '+%Y-%m-%d %H:%M %Z')）"; print -r -- "$lines"; } >> "$out"
 }
 
-# 前回本文の全指摘が P2/P3 なら後回し可能。1 は対象外、2 は読み取り／保存失敗（RVD_PREVIOUS_FAIL に read / write を残す）。
-# 前回に重大度付き指摘が無かった場合は、後続の軽微な指摘に紛れて解除しない。
-# <record> <out> <round> <head> <label> <write:0|1>
+# 前回本文の全指摘が P2/P3（または allow_blocking=1 で P0/P1 解消宣言済みかつ P2/P3 あり）なら後回し可能。
+# 1 は対象外（RVD_PREVIOUS_BLOCK に blocking / unmarked / no-minor を残す）、
+# 2 は読み取り／保存失敗（RVD_PREVIOUS_FAIL に read / write を残す）。
+# 前回に重大度付き指摘が無かった場合（または止めの印が 1 の記録）は、宣言があっても後続の軽微な指摘に紛れて解除しない。
+# <record> <out> <round> <head> <label> <write:0|1> [allow_blocking:0|1]
 rvd_previous_followups() {
-  local record="$1" out="$2" round="$3" head="$4" label="$5" write="$6" tmp level n
+  local record="$1" out="$2" round="$3" head="$4" label="$5" write="$6" allow_blocking="${7:-0}" tmp level n prev_blocking=""
   local -A counts
-  unset RVD_PREVIOUS_FAIL
-  typeset -g +x RVD_PREVIOUS_FAIL=""
-  [[ "$(rvd_record_get "$record" blocking_previous)" != 1 ]] || return 1
+  unset RVD_PREVIOUS_FAIL RVD_PREVIOUS_BLOCK
+  typeset -g +x RVD_PREVIOUS_FAIL="" RVD_PREVIOUS_BLOCK=""
+  prev_blocking="$(rvd_record_get "$record" blocking_previous)" || prev_blocking=""
+  if [[ -n "$prev_blocking" && "$prev_blocking" != 0 && "$prev_blocking" != p0p1 ]]; then
+    RVD_PREVIOUS_BLOCK=unmarked; return 1
+  fi
   tmp="$(mktemp "${LANES_SCRATCH%/}/review-previous.XXXXXX")" || { RVD_PREVIOUS_FAIL=read; return 2; }
   {
     rvd_record_get "$record" report > "$tmp" || { RVD_PREVIOUS_FAIL=read; return 2; }
@@ -364,7 +369,19 @@ rvd_previous_followups() {
       [[ "$n" == <-> ]] || { RVD_PREVIOUS_FAIL=read; return 2; }
       counts[$level]="$n"
     done
-    (( counts[P0] + counts[P1] == 0 && counts[P2] + counts[P3] > 0 )) || return 1
+    if (( counts[P0] + counts[P1] + counts[P2] + counts[P3] == 0 )); then
+      RVD_PREVIOUS_BLOCK=unmarked; return 1
+    fi
+    if (( counts[P0] + counts[P1] > 0 )) || [[ "$prev_blocking" == p0p1 ]]; then
+      if [[ "$allow_blocking" != 1 ]]; then
+        RVD_PREVIOUS_BLOCK=blocking; return 1
+      fi
+      if (( counts[P2] + counts[P3] == 0 )); then
+        RVD_PREVIOUS_BLOCK=no-minor; return 1
+      fi
+      # 実際に後回し保存を行わない回（write=0）では P0/P1 の止めの印 p0p1 を解除しない
+      (( write )) || { RVD_PREVIOUS_BLOCK=blocking; return 1; }
+    fi
     if (( write )); then rvd_write_followups "$tmp" "$out" "$round" "$head" "$label" || { RVD_PREVIOUS_FAIL=write; return 2; }; fi
     return 0
   } always {
@@ -372,7 +389,46 @@ rvd_previous_followups() {
   }
 }
 
-# <logdir> <series> <round> <head> <verdict> <gate> <label> <context> <tree> <base> <report> [未解決本文] [前回の解消確認必須:0|1]
+# 前回の指摘を次の回へ持ち越す理由の固定語（4 語）を上から順に最初に当たったもので返す。
+# <round> <defer_previous:0|1> <RVD_PREVIOUS_BLOCK>
+rvd_previous_reason() {
+  local round="$1" defer="${2:-0}" block="${3:-}"
+  if (( round < 3 )) || [[ "$block" == no-minor ]]; then
+    print -- not-resolved
+  elif (( ! defer )); then
+    print -- current-not-clean
+  elif [[ "$block" == blocking ]]; then
+    print -- previous-blocking
+  else
+    print -- previous-unmarked
+  fi
+}
+
+# 持ち越しの理由の語に対する決まった日本語の説明を返す。
+rvd_previous_reason_desc() {
+  case "${1:-}" in
+    not-resolved)      print -r -- "全件の解消の宣言が無く、後回しにできる形でもない（round 1・2 は後回しにしない／宣言はあるが前回に後回しにする P2/P3 が無い）" ;;
+    current-not-clean) print -r -- "今回の判定が CLEAN でない・今回に P0/P1 がある・必須検証が COMPLETE でない・rc が 0 でない（後回しの前提を満たさない）" ;;
+    previous-blocking) print -r -- "前回の指摘に P0/P1 があり、その解消の宣言（RESOLVED_PREVIOUS_BLOCKING: YES）が無い" ;;
+    previous-unmarked) print -r -- "前回の指摘に重大度の印が無い（または止めの印が 1 の記録）" ;;
+  esac
+  return 0
+}
+
+# 証跡に出す前回の指摘の 1 行（持ち越し、または P0/P1 解消宣言による後回し）。該当しなければ何も出さない。
+# <verdict> <previous_reason> <previous_deferred_blocking:0|1>
+rvd_previous_evidence() {
+  local verdict="${1:-}" reason="${2:-}" deferred="${3:-0}" desc
+  if [[ "$verdict" == 'VERDICT: CLEAN' ]] && (( deferred )); then
+    print -r -- "- 前回の指摘: P0/P1 の解消の宣言（RESOLVED_PREVIOUS_BLOCKING: YES）あり → 残りの P2/P3 を後回し票へ保存"
+  elif [[ "$verdict" == 'VERDICT: NEEDS_FIX' && -n "$reason" ]]; then
+    desc="$(rvd_previous_reason_desc "$reason")"
+    print -r -- "- 前回の指摘を次の回へ持ち越す: ${reason}（${desc}）"
+  fi
+  return 0
+}
+
+# <logdir> <series> <round> <head> <verdict> <gate> <label> <context> <tree> <base> <report> [未解決本文] [前回の解消確認必須:0|p0p1|1]
 #   [レビュー役: codex|claude|gemini]（入口の run-review.sh が、同じ系列の r2 以降を同じレビュー役で続けるのに読む。rvd_prev_reviewer）
 #   [有効な core.ignoreCase: true|false]（修正回の rvd_fix_mode が、無視設定の変更で全体を見直すのに読む）
 rvd_save_state() {
@@ -482,9 +538,9 @@ rvd_unresolved_note() {
   print -- '# 前回の未解決指摘（今回のレビューで全件の解消を確認する）'
   print -- '- 各指摘について現時点のファイル・行と解消根拠を記す。未解決・確認不能なら NEEDS_FIX。'
   print -- '- 解消を確かめた行の頭には、重大度の印（[P0]〜[P3]）を書かない（`[P2-1]`・`[P2・ブロックする]` のような番号や説明の付いた括弧の形も印として数える）（例: 前回 P2「…」: 解消済み（根拠））。ランチャは行頭の印を今回の指摘として数え、P0〜P2 があれば NEEDS_FIX にする。未解決の指摘は、今回の指摘として印を付けて書く。'
-  print -- '- 全件の解消を確認できた場合だけ、行頭からそのまま RESOLVED_PREVIOUS_FINDINGS: YES とだけ独立した行に記す（箇条書き・引用・表・コードブロック・行内コード・太字にしない）。'
+  print -- '- 全件の解消を確認できた場合だけ、行頭からそのまま、独立した 1 行に RESOLVED_PREVIOUS_FINDINGS: YES とだけ書く（箇条書き・引用・表・コードブロック・行内コード・太字にしない）。例や説明の中で宣言の名前を書かない。'
   if (( ${2:-0} >= 3 )); then
-    print -- '- round 3 以降: 前回の指摘が P2/P3 だけなら、今回の判定が元から CLEAN、または今回の印付きの P2/P3 を保存して CLEAN にした場合だけ、必須検証の成功後にランチャが前回本文も後回し票へ保存して通す（今回の指摘に重大度の印を付けずに NEEDS_FIX にすると止まるため、未解決の指摘には必ず印を付ける）。未解決のまま全件解消を宣言しない。前回に P0/P1 がある場合、または指摘の重大度を1件も判定できない場合は、引き続き全件の解消確認が必要。'
+    print -- '- round 3 以降: 前回の指摘が P2/P3 だけなら、今回の判定が元から CLEAN、または今回の印付きの P2/P3 を保存して CLEAN にした場合だけ、必須検証の成功後にランチャが前回本文も後回し票へ保存して通す（今回の指摘に重大度の印を付けずに NEEDS_FIX にすると止まるため、未解決の指摘には必ず印を付ける）。未解決のまま全件解消を宣言しない。前回の P0/P1 をすべて解消と確かめ、前回の指摘で残るのが P2/P3 だけなら、行頭からそのまま、独立した 1 行に RESOLVED_PREVIOUS_BLOCKING: YES とだけ書く（例や説明の中で宣言の名前を書かない。書式の決まりは RESOLVED_PREVIOUS_FINDINGS と同じ）。前回の P0/P1 が 1 件でも未解決・確認不能なら書かない。全件を解消と確かめたなら RESOLVED_PREVIOUS_FINDINGS: YES だけを書く。前回の指摘の重大度を 1 件も判定できない場合は後回しにしない。'
   fi
   rvd_record_get "$record" report
 }

@@ -314,18 +314,23 @@ fi
 # 解消宣言は判定と同じ解析器で読む。コード例・引用・表の中の書式例では未解決指摘を解除しない。
 resolved="$(lanes_parse_review "$log" resolved)" || resolved=NO
 pending_note="$unresolved_note"; blocking_previous=0
+previous_reason=""; previous_deferred_blocking=0
 [[ "$resolved" != YES ]] || pending_note=""
 if [[ -n "$unresolved_note" && "$resolved" != YES ]]; then
   # 前回の軽微な指摘も保存対象。今回の本文から省かれていても取りこぼさない。
-  defer_previous=0
-  if (( round >= 3 && rc == 0 && sev[P0] + sev[P1] == 0 )) && [[ "$verdict" == 'VERDICT: CLEAN' && "$checks" == COMPLETE ]]; then
-    defer_previous=1
+  defer_previous=0; blocking_resolved=0
+  if (( round >= 3 )); then
+    [[ "$(lanes_parse_review "$log" resolved_blocking || true)" != YES ]] || blocking_resolved=1
+    if (( rc == 0 && sev[P0] + sev[P1] == 0 )) && [[ "$verdict" == 'VERDICT: CLEAN' && "$checks" == COMPLETE ]]; then
+      defer_previous=1
+    fi
   fi
   previous_rc=0
-  rvd_previous_followups "$record" "$logdir/$series.followups.md" "$round" "$head_after" "$label" "$defer_previous" || previous_rc=$?
+  rvd_previous_followups "$record" "$logdir/$series.followups.md" "$round" "$head_after" "$label" "$defer_previous" "$blocking_resolved" || previous_rc=$?
   if (( previous_rc == 0 && defer_previous )); then
     pending_note=""; verdict="VERDICT: CLEAN"; gate=MERGE_WITH_FOLLOWUP
     followups="$logdir/$series.followups.md"
+    (( ! blocking_resolved )) || previous_deferred_blocking=1
   elif (( previous_rc == 2 )); then
     rc=3; verdict="VERDICT: NONE"; gate=FIX
     if [[ "${RVD_PREVIOUS_FAIL:-}" == write ]]; then
@@ -334,9 +339,14 @@ if [[ -n "$unresolved_note" && "$resolved" != YES ]]; then
       extra_reasons+=(previous-record-unreadable)
     fi
   else
-    (( previous_rc != 1 )) || blocking_previous=1
+    if [[ "$verdict" == 'VERDICT: NEEDS_FIX' ]] && (( sev[P0] + sev[P1] + sev[P2] + sev[P3] == 0 )); then
+      blocking_previous=1
+    elif (( previous_rc == 1 )); then
+      [[ "${RVD_PREVIOUS_BLOCK:-}" == unmarked ]] && blocking_previous=1 || blocking_previous=p0p1
+    fi
     [[ "$verdict" == 'VERDICT: NONE' ]] || verdict="VERDICT: NEEDS_FIX"
     [[ "$gate" == STOP_P0P1 ]] || gate=FIX
+    [[ "$verdict" == 'VERDICT: NONE' ]] || previous_reason="$(rvd_previous_reason "$round" "$defer_previous" "${RVD_PREVIOUS_BLOCK:-}")"
   fi
 fi
 snapshot_after="$(rvd_snapshot "$wt")" || snapshot_after=ERROR
@@ -376,6 +386,7 @@ codex_warn_line="$(lanes_state_value "$proof_meta" warning)"
   print -- "- 必須検証の成功確認: ${checks}（仕組みがあると見た項目: ${checks_present:-なし}。その項目の NA は受け付けない）"
   rvd_checks_evidence
   [[ -n "$followups" ]] && print -- "- 元の判定: $raw_verdict / P2/P3 の保存先: $followups"
+  rvd_previous_evidence "$verdict" "$previous_reason" "$previous_deferred_blocking"
   print -- "- 実行: $started / 約 ${elapsed} 分 / EXIT:$rc"
   print -- "- HEAD: $head_before → $head_after / 対象・条件の変更検出 ${dirty}（0=なし、1=あり）"
   print -- "- ログ: $log / $final"
@@ -388,6 +399,7 @@ final_rc=$rc
 (( rc == 0 )) && [[ "$verdict" != "VERDICT: CLEAN" && "$verdict" != "VERDICT: NEEDS_FIX" ]] && final_rc=3
 done_note="codex-review rc=$rc gate=$gate $sevsum"
 [[ "$verdict" != 'VERDICT: NONE' || -z "$none_reason" ]] || done_note+=" reason=$none_reason"
+[[ "$verdict" != 'VERDICT: NEEDS_FIX' || -z "$previous_reason" ]] || done_note+=" previous=$previous_reason"
 if [[ -n "$guard_changed" ]]; then
   ( print -u2 -- "→ Codex レビューの実行中に git の管理フォルダ（${guard_changed}）が変わった。不合格（NEEDS_FIX・EXIT:${final_rc}）にする" ) || true
   done_note+=" / git の管理フォルダの変更を検出（${guard_changed}）"

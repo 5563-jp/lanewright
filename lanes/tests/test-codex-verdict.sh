@@ -197,7 +197,8 @@ parse_case() {   # <mode> <期待> <本文>
   else fail=$(( fail + 1 )); print -- "FAIL $1 → $got（期待 $2）: ${3//$'\n'/ / }"; fi
 }
 nl=$'\n'; fence='```'
-# 解消宣言: 独立した実際の行だけを採用し、コード例・引用・表・閉じていない領域・否定の併記は解除しない。
+# 解消宣言: コード例・引用・表の外にある、行全体が <宣言の名前>: YES / NO の独立行だけを数え、
+# 1 件以上あってすべて YES かつ閉じていないコードの囲みが無いときだけ YES（ba77a6b と同じ読み方・Issue #116）。
 parse_case resolved YES "全件の解消根拠を確認${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
 parse_case resolved NO  "書式の例:${nl}${fence}${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}${fence}${nl}VERDICT: CLEAN"
 parse_case resolved NO  "~~~${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}~~~${nl}VERDICT: CLEAN"
@@ -208,6 +209,70 @@ parse_case resolved NO  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}${fence}${nl}途切
 parse_case resolved NO  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}RESOLVED_PREVIOUS_FINDINGS: NO${nl}VERDICT: CLEAN"
 parse_case resolved NO  "解消宣言は RESOLVED_PREVIOUS_FINDINGS: YES と書く${nl}VERDICT: CLEAN"
 parse_case resolved NO  "VERDICT: CLEAN"
+# 前回の重い指摘（P0/P1）のみの解消宣言（resolved_blocking）も resolved と同じ規則で読む（Issue #116）。
+parse_case resolved_blocking YES "前回の P1 の解消根拠を確認${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "書式の例:${nl}${fence}${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}${fence}${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "~~~${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}~~~${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "> RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "    RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "| RESOLVED_PREVIOUS_BLOCKING: YES | 例 |${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "- RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "\`RESOLVED_PREVIOUS_BLOCKING: YES\`${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "**RESOLVED_PREVIOUS_BLOCKING: YES**${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}${fence}${nl}途切れた出力"
+parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}RESOLVED_PREVIOUS_BLOCKING: NO${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "解消宣言は RESOLVED_PREVIOUS_BLOCKING: YES と書く${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "VERDICT: CLEAN"
+# 両方の宣言で、VERDICT の位置や説明中の名前への言及に左右されず独立行を読み、同一行の飾り・囲み・独立した NO は解消扱いにしない（Issue #116）。
+decl_tab=$'\t'
+decl_u3000="$(printf '\xe3\x80\x80')"
+decl_u00a0="$(printf '\xc2\xa0')"
+decl_u2028="$(printf '\xe2\x80\xa8')"
+for decl_mode decl_tag in resolved RESOLVED_PREVIOUS_FINDINGS resolved_blocking RESOLVED_PREVIOUS_BLOCKING; do
+  # 明示 VERDICT 行を出さない Codex の応答（No issues found.）や、VERDICT の前の任意位置にある独立行の宣言は YES
+  parse_case "$decl_mode" YES "全件の解消を確認${nl}${decl_tag}: YES${nl}No issues found."
+  parse_case "$decl_mode" YES "${decl_tag}: YES${nl}${nl}検証完了${nl}| unit | PASS |${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES $'確認済み\r\n'"${decl_tag}: YES"$'\r\nVERDICT: CLEAN\r\n'
+  # 説明文の中で宣言名に触れただけでは拒否しない（引用行・表行・コード囲み内の例があっても外の独立行 YES を読む）
+  parse_case "$decl_mode" YES "前回指摘は解消済みで ${decl_tag} の条件を満たす${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "${fence}${nl}${decl_tag}: NO${nl}${fence}${nl}> ${decl_tag}: NO${nl}| ${decl_tag}: NO | 例 |${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  # 独立した NO の行が 1 行でもあれば（引用の後ろや説明の後ろでも）解消扱いにしない
+  parse_case "$decl_mode" NO  "${decl_tag}: NO${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}> 引用例${nl}${decl_tag}: NO${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "> 引用例${nl}${decl_tag}: NO${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  # 同じ行の飾り・字下げ幅 4 以上・引用行・表行・未閉鎖フェンスは NO
+  parse_case "$decl_mode" NO  "- ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "* ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "1. ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "**${decl_tag}: YES**${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "\`${decl_tag}: YES\`${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tab}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "  ${decl_tab}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}: YES（全件確認済み）${nl}VERDICT: CLEAN"
+  # コロンの後の空白は半角空白・タブ・空白なしだけを受理し、全角空白（U+3000）・改行しない空白（U+00A0）・行区切り（U+2028）は拒否する
+  parse_case "$decl_mode" YES "${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "${decl_tag}:${decl_tab}YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "${decl_tag}:YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}${decl_tag}:${decl_tab}NO${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}${decl_tag}:NO${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}:${decl_u3000}YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}:${decl_u00a0}YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}:${decl_u2028}YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}: ${decl_u3000}YES${nl}VERDICT: CLEAN"
+done
+# 両方の宣言が同じ本文にあるときは、順序にかかわらずそれぞれの宣言を別々に確かめる（Issue #116）。
+for both_body in \
+  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN" \
+  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN" \
+  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}確認完了${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}No issues found."; do
+  parse_case resolved          YES "$both_body"
+  parse_case resolved_blocking YES "$both_body"
+done
+parse_case resolved          NO  "RESOLVED_PREVIOUS_FINDINGS: NO${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking YES "RESOLVED_PREVIOUS_FINDINGS: NO${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved          YES "RESOLVED_PREVIOUS_BLOCKING: NO${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_BLOCKING: NO${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
 # build はレビューでは回さない。build だけの未実施・省略は正直な報告として受理する。
 skip_line='CHECKS: typecheck=PASS lint=PASS unit=PASS build=SKIP'
 pass_line='CHECKS: typecheck=PASS lint=PASS unit=PASS build=PASS'
@@ -295,6 +360,13 @@ parse_case review  'VERDICT: NONE'      "書式例:${nl}${nl}    VERDICT: CLEAN"
 LANES_REVIEW_CHECKS_REUSED=1 parse_case review  'VERDICT: NONE'  "判定行の記入例:${nl}    VERDICT: CLEAN"
 LANES_REVIEW_CHECKS_REUSED=1 parse_case review  'VERDICT: NONE'  "書式例:${nl}${nl}    VERDICT: CLEAN"
 LANES_REVIEW_CHECKS_REUSED=1 parse_case review  'VERDICT: CLEAN' "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN"
+# VERDICT: CLEAN の後ろにレビュー用の解消宣言が付いた本文は、review でも実装・QA 用の extract でも ba77a6b と同じく VERDICT: NONE になる（Issue #116）
+parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
+parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
+parse_case review  'VERDICT: NONE'      "- [P2] 残件${nl}${skip_line}${nl}VERDICT: NEEDS_FIX${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
+LANES_REVIEW_CHECKS_REUSED=1 parse_case review 'VERDICT: NONE' "問題なし${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
+parse_case extract 'VERDICT: NONE'      "問題なし${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
+parse_case extract 'VERDICT: NONE'      "問題なし${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
 # 字下げの幅は、空白を 1 桁・タブを次の 4 の倍数の桁までとして数える（本文の入口の 1 か所）。空白とタブを混ぜても幅 4 以上ならコード例で NONE。
 # 必須検証の使い回しの有無・「書式例:」の後ろでも同じ。前後 1〜3 個の空白（とタブの後ろ側）だけの判定行は今までどおり採用する
 tab=$'\t'
@@ -466,6 +538,8 @@ followup_case '見出しP2直後の見出しP1を混ぜない' 0 \
 # 対照: 指摘なし・行頭に印の無い解消確認のみ・従来の半角空白／全角空白／行末・非対応の混在括弧・コード例や引用や表の中は変わらない
 severity_case '対照-指摘なし'           CLEAN     '0 0 0 0' "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-解消確認行のみ'     CLEAN     '0 0 0 0' "前回 P1「入力値の検証」: 解消済み（src/form.ts:20 で確認）${nl}- 前回 [P2]（ブロックする）並び順: 解消済み${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-独立行の重い指摘解消宣言' CLEAN '0 0 0 0' "前回 P1「入力値の検証」: 解消済み${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-独立行の重い指摘解消宣言とP2' NEEDS_FIX '0 0 1 0' "- [P2] 今回の軽微な指摘${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
 severity_case '対照-従来の半角空白'     NEEDS_FIX '0 1 0 0' "- [P1] 従来の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-従来の全角空白'     NEEDS_FIX '0 0 1 0' "- [P2]${u3000}従来の全角空白の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-従来の行末'         NEEDS_FIX '0 1 0 0' "- [P1]${nl}  次行に本文${nl}${skip_line}${nl}VERDICT: CLEAN"
@@ -1261,6 +1335,43 @@ if (( issue103_rc == 0 )); then
   pass=$(( pass + 1 )); print -- "ok   issue103-codex-warning-and-reasons"
 else
   fail=$(( fail + 1 )); print -- "FAIL issue103-codex-warning-and-reasons"
+fi
+# Issue #116: lanes_parse_review の埋め込み Python（PYREVIEW）が Python 3.7 で構文エラーにならないこと（:= を戻すと赤になること）
+py37_rc=0
+"$LANES_PY" -I - "$LANES_DIR/_common.sh" <<'PY_PARSE_REVIEW_PY37' || py37_rc=$?
+import ast, pathlib, re, sys
+
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+matches = re.findall(r"(?ms)<<'PYREVIEW'\n(.*?)\nPYREVIEW$", text)
+assert len(matches) == 1 and "RESOLVED_PREVIOUS_BLOCKING" in matches[0], len(matches)
+py_src = matches[0]
+
+def is_py37_syntax(src):
+    kw = {"feature_version": (3, 7)} if sys.version_info >= (3, 8) else {}
+    try:
+        tree = ast.parse(src, **kw)
+    except SyntaxError:
+        return False
+    # Python 3.9 の ast.parse(..., feature_version=(3, 7)) は NamedExpr（:=）・位置専用引数・緩和デコレータを
+    # SyntaxError にしない（3.10 以降では ast.parse 自体が拒否する）ため、AST ノードでも併せて拒否する。
+    named_expr = getattr(ast, "NamedExpr", ())
+    for node in ast.walk(tree):
+        if named_expr and isinstance(node, named_expr):
+            return False
+        if isinstance(node, ast.arguments) and getattr(node, "posonlyargs", ()):
+            return False
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if any(not isinstance(d, (ast.Name, ast.Attribute, ast.Call)) for d in node.decorator_list):
+                return False
+    return True
+
+assert is_py37_syntax(py_src), "PYREVIEW に Python 3.8 以上の構文がある"
+assert not is_py37_syntax(py_src + "\n_probe = [m for line in lines if (m := line)]\n"), ":= を検出できていない"
+PY_PARSE_REVIEW_PY37
+if (( py37_rc == 0 )); then
+  pass=$(( pass + 1 )); print -- "ok   pyreview-py37-syntax"
+else
+  fail=$(( fail + 1 )); print -- "FAIL pyreview-py37-syntax"
 fi
 print -- "---- $pass passed, $fail failed"
 (( fail == 0 ))
