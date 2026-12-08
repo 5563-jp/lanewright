@@ -114,7 +114,7 @@ o=$(LANES_ENTRY_PREFLIGHT=1 LANES_REVIEW_REUSE_CHECKS=1 LANES_REVIEW_REQUIRE_CHE
 has  "問い合わせ: 照合した入力の指紋を出す" "$o" '^fp=.+'
 # 指紋から外す制御の値は、確認コマンドにも届かない（届くと、値で結果を変えられるのに「同じ」と扱ってしまう）
 o=$(LANES_REVIEW_REUSE_CHECKS=1 LANES_REVIEW_REQUIRE_CHECKS=1 LANES_ENTRY_PREFLIGHT=1 LANES_CHECK_CMD='test -z "${LANES_REVIEW_REUSE_CHECKS:-}${LANES_REVIEW_REQUIRE_CHECKS:-}${LANES_ENTRY_PREFLIGHT:-}"' run --force); rc=$?
-[ $rc = 0 ] && ok "制御の値（LANES_REVIEW_REUSE_CHECKS・LANES_REVIEW_REQUIRE_CHECKS・LANES_ENTRY_PREFLIGHT）は確認コマンドに渡さない" || ng "制御の値が確認コマンドに届いた（exit $rc）"
+[ $rc = 0 ] && ok "制御の値（LANES_REVIEW_REUSE_CHECKS・LANES_REVIEW_REQUIRE_CHECKS・LANES_ENTRY_PREFLIGHT）は確認コマンドに渡さない" || ng "制御の値が確認コマンドに届いた（exit ${rc}）"
 o=$(LANES_CHECK_CMD="touch $qmark.b" q); rc=$?
 has  "問い合わせ: 確認コマンドの変更で no" "$o" '^reuse=no reason=input-changed$'; [ $rc = 1 ] && ok "問い合わせ: no は exit 1" || ng "問い合わせ: no なのに exit $rc"
 o=$(EXTRA_FOR_TEST=1 q); has "問い合わせ: 環境変数の違いで no" "$o" '^reuse=no reason=input-changed$'
@@ -287,9 +287,9 @@ for cg_mode in noop fail; do
     ' 2>&1); rc=$?
   if [ $rc = 2 ] && [ ! -e "$int_bypass_mark" ] && [ -n "$o" ] \
     && ! printf '%s\n' "$o" | grep -qE 'compgen-fn-fixed-never-print|compgen-fn-listed-never-print'; then
-    ok "内部引数直呼び出し + export 関数 compgen ($cg_mode・本実行): 確認コマンドを実行せず値を出さずに exit 2"
+    ok "内部引数直呼び出し + export 関数 compgen (${cg_mode}・本実行): 確認コマンドを実行せず値を出さずに exit 2"
   else
-    ng "内部引数直呼び出し + export 関数 compgen ($cg_mode・本実行) が期待外 (rc=$rc, mark=$( [ -e "$int_bypass_mark" ] && echo 1 || echo 0 )): $o"
+    ng "内部引数直呼び出し + export 関数 compgen (${cg_mode}・本実行) が期待外 (rc=$rc, mark=$( [ -e "$int_bypass_mark" ] && echo 1 || echo 0 )): $o"
   fi
   o=$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-$real_root}" \
     CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
@@ -303,9 +303,9 @@ for cg_mode in noop fail; do
       exec /bin/bash "$TARGET_CHK" --_lanes-chk-internal "$TARGET_REPO" --query
     ' 2>&1); rc=$?
   if [ $rc = 1 ] && [ "$o" = "reuse=no reason=state-error" ] && [ ! -e "$int_bypass_mark" ]; then
-    ok "内部引数直呼び出し + export 関数 compgen ($cg_mode・--query): reuse=no reason=state-error（exit 1）"
+    ok "内部引数直呼び出し + export 関数 compgen (${cg_mode}・--query): reuse=no reason=state-error（exit 1）"
   else
-    ng "内部引数直呼び出し + export 関数 compgen ($cg_mode・--query) が期待外 (rc=$rc): $o"
+    ng "内部引数直呼び出し + export 関数 compgen (${cg_mode}・--query) が期待外 (rc=$rc): $o"
   fi
 done
 
