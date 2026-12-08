@@ -8,9 +8,14 @@ source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lan
 setopt NO_BG_NICE
 SOURCE_DIR="${0:A:h:h}"
 T="$(mktemp -d "${LANES_SCRATCH:-$TMPDIR}/pg-stop.XXXXXX")"
+T="${T:A}"
+REAL_PY="$(command -v python3 || true)"
+[[ -n "$REAL_PY" && "$REAL_PY" == /* && -x "$REAL_PY" ]] || { print -u2 -- "FAIL: python3 が見つからない"; exit 1; }
+WRAP_PY="$T/pywrap/python3"
+export PG_REAL_PYTHON="$REAL_PY" PG_SITE_DIR="$T/site"
 export LANES_SCRATCH_ROOT="$T/scratch" LANES_ARCHIVE_ROOT="$T/archive" LANES_NOTIFY=0
 export TEST_DOWNLOADS="$T/downloads"
-mkdir -p "$T/lanes" "$T/bin" "$T/site"
+mkdir -p "$T/lanes" "$T/bin" "$T/site" "$T/pywrap"
 cp "$SOURCE_DIR"/{_common.sh,_strip-env.zsh,lanes.env,cleanup-after-merge.sh} "$T/lanes/"
 python3 - "$T/lanes/cleanup-after-merge.sh" <<'PY'
 import pathlib, sys
@@ -93,6 +98,10 @@ trap 'finish; exit 142' ALRM
 trap finish EXIT
 fail() { print -u2 -- "FAIL: $*（ログ: $T/out）"; [[ -f "$T/out" ]] && cat "$T/out" >&2; exit 1; }
 ok() { count=$((count + 1)); print -- "ok $count $*"; }
+require_hook_loaded() {
+  [[ -f "$PG_HOOK_LOG" ]] && grep -qx 'loaded' "$PG_HOOK_LOG" \
+    || fail "停止待ちの Python に見張りが入っていない（${1}）"
+}
 
 # テストの一時フォルダの中だけで動く偽の postgres / pg_ctl / ps / lsof と観測フック・待機役
 # 偽の postgres はケース専用のロックを保持し、終了指示ファイル（exit_flag）が置かれるまで生存する（異常時は上限秒数で自動終了）
@@ -172,7 +181,42 @@ def _hook_sleep(secs):
 
 os.kill = _hook_kill
 time.sleep = _hook_sleep
+if _is_stop_pg_proc():
+    _hook_log = os.environ.get("PG_HOOK_LOG", "")
+    if _hook_log:
+        with open(_hook_log, "a", encoding="utf-8") as _f:
+            _f.write("loaded\n")
 PY
+
+# cleanup-after-merge.sh の親補助 Python は "$LANES_PY" -I で動くため PYTHONPATH を読まない（Issue #109）。
+# 入口から LANES_PY_FIXED でこの包み役を渡し、stop_scratch_pg（-I - <…/postmaster.pid> <0|1> <pg_ctl>）のときだけ
+# -I を保ったまま sitecustomize を読み込んで標準入力を __main__ として実行する。それ以外はそのまま本物の Python へ exec する。
+cat > "$WRAP_PY" <<'WRAP'
+#!/bin/zsh -f
+if (( $# == 5 )) && [[ "$1" == "-I" && "$2" == "-" && "$3" == */postmaster.pid && ( "$4" == "0" || "$4" == "1" ) ]]; then
+  exec "$PG_REAL_PYTHON" -I -c '
+def _run():
+    import os, sys
+    b = __builtins__
+    sys.argv[0] = "-"
+    s = os.environ["PG_SITE_DIR"]
+    sys.modules.pop("sitecustomize", None)
+    sys.path.insert(0, s)
+    import sitecustomize
+    assert os.path.realpath(getattr(sitecustomize, "__file__", None) or "") == os.path.realpath(os.path.join(s, "sitecustomize.py"))
+    if sys.path and sys.path[0] == s:
+        sys.path.pop(0)
+    code = compile(sys.stdin.buffer.read(), "<stdin>", "exec")
+    g = globals()
+    g.clear()
+    g.update({"__name__": "__main__", "__doc__": None, "__package__": None, "__loader__": None, "__spec__": None, "__builtins__": b})
+    exec(code, g)
+_run()
+' "$3" "$4" "$5"
+fi
+exec "$PG_REAL_PYTHON" "$@"
+WRAP
+chmod +x "$WRAP_PY"
 
 # 新しいセッションで後片付けを起動し、期限超過時だけでなくシグナル中断・中断ファイル検出時にも子のグループを停止・回収する待機役
 cat > "$T/bin/run-cleanup.py" <<'PY'
@@ -181,8 +225,7 @@ import os, signal, subprocess, sys, time
 limit = float(sys.argv[1])
 out_path = sys.argv[2]
 abort_flag = sys.argv[3]
-site_dir = sys.argv[4]
-cmd = ["zsh", *sys.argv[5:]]
+cmd = ["zsh", *sys.argv[4:]]
 
 got_sig = 0
 in_wait = False
@@ -238,12 +281,8 @@ def _stop_group(p):
 if got_sig or os.path.exists(abort_flag):
     sys.exit(128 + (got_sig or int(signal.SIGTERM)))
 
-child_env = dict(os.environ)
-prev_pp = child_env.get("PYTHONPATH", "")
-child_env["PYTHONPATH"] = f"{site_dir}:{prev_pp}" if prev_pp else site_dir
-
 with open(out_path, "wb") as out:
-    p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=child_env, start_new_session=True)
+    p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         deadline = time.monotonic() + limit
         while True:
@@ -366,7 +405,7 @@ new_pg_case() {
   d="$LANES_SCRATCH_ROOT/repo/lane-$name"; mkdir -p "$d/pg"
   printf 'worktree=%s\nlabel=lane-%s\n' "$wt" "$name" > "$d/.lane"
   export PG_STOP_FLAG="$case_root/stop-flag" TEST_PG_CALLS="$case_root/pg-calls"
-  export PG_POLL_LOG="$case_root/poll-calls" PG_SLEEP_LOG="$case_root/sleep-calls"
+  export PG_POLL_LOG="$case_root/poll-calls" PG_SLEEP_LOG="$case_root/sleep-calls" PG_HOOK_LOG="$case_root/hook-loaded"
   unset PG_AFTER_STOP_REUSE PG_EXIT_AFTER_FIRST_ALIVE PG_RECREATE_PIDFILE_AFTER_FIRST_ALIVE PG_HOLD_LOCK_IN_STOP
   fake_lock="$case_root/fake-pg.lock"
   fake_exit_flag="$case_root/exit-flag"
@@ -391,8 +430,8 @@ new_pg_case() {
 start_cleanup_bg() {
   local limit="${TEST_CLEANUP_TIMEOUT_SEC:-60}"
   rm -f -- "$RUNNER_ABORT_FLAG"
-  PATH="$T/bin:$PATH" python3 "$T/bin/run-cleanup.py" \
-    "$limit" "$T/out" "$RUNNER_ABORT_FLAG" "$T/site" "$T/lanes/cleanup-after-merge.sh" "$wt" "$@" &
+  LANES_PY_FIXED="$WRAP_PY" PATH="$T/bin:$PATH" python3 "$T/bin/run-cleanup.py" \
+    "$limit" "$T/out" "$RUNNER_ABORT_FLAG" "$T/lanes/cleanup-after-merge.sh" "$wt" "$@" &
   cleanup_runner_pid=$!
 }
 
@@ -416,6 +455,7 @@ stop_fake_pg
 
 new_pg_case delayed-apply
 rc=0; PG_EXIT_AFTER_FIRST_ALIVE="$fake_exit_flag" run_cleanup --apply || rc=$?
+require_hook_loaded delayed-apply
 [[ "$rc" == 0 && ! -d "$d" && ! -d "$wt" ]] \
   && [[ -f "$TEST_PG_CALLS" && "$(wc -l < "$TEST_PG_CALLS" | tr -d ' ')" == 1 ]] \
   && [[ -s "$PG_POLL_LOG" && -s "$PG_SLEEP_LOG" ]] \
@@ -428,6 +468,7 @@ ok 'postmaster.pid 消失後に初回の生存確認と同期して終了する�
 # 2) 待ちの上限を過ぎても偽の postgres が終わらないときは、追加の停止要求も削除もせず exit 7 で止まる
 new_pg_case timeout
 rc=0; LANES_TEST_PG_STOP_WAIT_SEC=0.4 run_cleanup --apply || rc=$?
+require_hook_loaded timeout
 [[ "$rc" == 7 && -d "$d/pg" && -d "$wt" ]] \
   && [[ -f "$TEST_PG_CALLS" && "$(wc -l < "$TEST_PG_CALLS" | tr -d ' ')" == 1 ]] \
   && [[ -s "$PG_POLL_LOG" && -s "$PG_SLEEP_LOG" ]] \
@@ -440,6 +481,7 @@ ok '待ちの上限を過ぎても終了しない偽 postgres では削除せず
 # 3) 待ち時間を 0 にすると、初回の生存確認だけを 1 回行い待機処理（sleep）を一切呼ばずに exit 7 で止まる
 new_pg_case zero-wait
 rc=0; LANES_TEST_PG_STOP_WAIT_SEC=0 run_cleanup --apply || rc=$?
+require_hook_loaded zero-wait
 [[ "$rc" == 7 && -d "$d/pg" && -d "$wt" ]] \
   && [[ -f "$TEST_PG_CALLS" && "$(wc -l < "$TEST_PG_CALLS" | tr -d ' ')" == 1 ]] \
   && [[ -f "$PG_POLL_LOG" && "$(wc -l < "$PG_POLL_LOG" | tr -d ' ')" == 1 && ! -e "$PG_SLEEP_LOG" ]] \
@@ -466,6 +508,7 @@ ok '不正な待ち時間指定では独立検証ごとに pg_ctl を呼ばず�
 new_pg_case pidfile-recreated
 rc=0
 PG_RECREATE_PIDFILE_AFTER_FIRST_ALIVE=1 PG_EXIT_AFTER_FIRST_ALIVE="$fake_exit_flag" run_cleanup --apply || rc=$?
+require_hook_loaded pidfile-recreated
 [[ "$rc" == 7 && -f "$d/pg/postmaster.pid" && -d "$wt" ]] \
   && [[ -f "$TEST_PG_CALLS" && "$(wc -l < "$TEST_PG_CALLS" | tr -d ' ')" == 1 ]] \
   && [[ -s "$PG_POLL_LOG" ]] \
@@ -477,6 +520,7 @@ new_pg_case pidfile-broken-link
 rc=0
 PG_RECREATE_IN_PGCTL=broken-symlink PG_EXIT_IN_PGCTL="$fake_exit_flag" PG_WAIT_LOCK_IN_PGCTL="$fake_lock" \
   run_cleanup --apply || rc=$?
+require_hook_loaded pidfile-broken-link
 [[ "$rc" == 7 && -L "$d/pg/postmaster.pid" && -d "$wt" ]] \
   && [[ -f "$TEST_PG_CALLS" && "$(wc -l < "$TEST_PG_CALLS" | tr -d ' ')" == 1 ]] \
   && grep -q 'PostgreSQL の実体または停止を確認できない' "$T/out" \
@@ -488,6 +532,7 @@ ok '待機中・消滅後に postmaster.pid が再作成されたら（壊れた
 for reuse_kind in time comm owner; do
   new_pg_case "pid-reuse-$reuse_kind"
   rc=0; PG_AFTER_STOP_REUSE="$reuse_kind" LANES_TEST_PG_STOP_WAIT_SEC=0.2 run_cleanup --apply || rc=$?
+  require_hook_loaded "pid-reuse-$reuse_kind"
   [[ "$rc" == 7 && -d "$d/pg" && -d "$wt" ]] \
     && [[ -f "$TEST_PG_CALLS" && "$(wc -l < "$TEST_PG_CALLS" | tr -d ' ')" == 1 ]] \
     && fake_pg_alive "$fake_lock" \
@@ -501,12 +546,12 @@ ok '停止要求後に同じ番号が別プロセスとして残る場合は独�
 run_interrupt_signal_check() {
   local limit="${TEST_CLEANUP_TIMEOUT_SEC:-60}" sub_rc=0
   rm -f -- "$RUNNER_ABORT_FLAG"
-  PATH="$T/bin:$PATH" PG_HOLD_LOCK_IN_STOP="$stop_active_lock" LANES_TEST_PG_STOP_WAIT_SEC=30 \
-    python3 - "$limit" "$T/bin/run-cleanup.py" "$T/out" "$RUNNER_ABORT_FLAG" "$T/site" "$T/lanes/cleanup-after-merge.sh" "$wt" --apply "$PG_POLL_LOG" <<'PY' &
+  LANES_PY_FIXED="$WRAP_PY" PATH="$T/bin:$PATH" PG_HOLD_LOCK_IN_STOP="$stop_active_lock" LANES_TEST_PG_STOP_WAIT_SEC=30 \
+    python3 - "$limit" "$T/bin/run-cleanup.py" "$T/out" "$RUNNER_ABORT_FLAG" "$T/lanes/cleanup-after-merge.sh" "$wt" --apply "$PG_POLL_LOG" <<'PY' &
 import os, pathlib, signal, subprocess, sys, time
 limit = float(sys.argv[1])
-runner, out, abort_flag, site_dir, cleanup_sh, wt, apply_arg, poll_log = sys.argv[2:]
-p = subprocess.Popen([sys.executable, runner, str(limit), out, abort_flag, site_dir, cleanup_sh, wt, apply_arg])
+runner, out, abort_flag, cleanup_sh, wt, apply_arg, poll_log = sys.argv[2:]
+p = subprocess.Popen([sys.executable, runner, str(limit), out, abort_flag, cleanup_sh, wt, apply_arg])
 def _forward(_sig, _frame):
     p.terminate()
 for _s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
@@ -535,6 +580,7 @@ PY
 new_pg_case interrupt-signal
 stop_active_lock="$case_root/stop-active.lock"
 rc=0; run_interrupt_signal_check || rc=$?
+require_hook_loaded interrupt-signal
 [[ "$rc" == 143 && -d "$d/pg" && -d "$wt" ]] \
   && fake_pg_stopped "$stop_active_lock" \
   && fake_pg_alive "$fake_lock" \
@@ -549,6 +595,7 @@ while (( SECONDS < wait_end )); do
   [[ -s "$PG_POLL_LOG" ]] && fake_pg_alive "$stop_active_lock" && break
   sleep 0.02
 done
+require_hook_loaded interrupt-abort
 [[ -s "$PG_POLL_LOG" ]] && fake_pg_alive "$stop_active_lock" || fail "中断確認用の後片付け待機に入らなかった"
 stop_cleanup_runner
 rm -f -- "$RUNNER_ABORT_FLAG"
