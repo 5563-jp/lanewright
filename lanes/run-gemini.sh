@@ -7,7 +7,7 @@
 # --allow-path は必須・複数指定可。ファイルは完全一致、末尾 / は配下（フォルダへのリンク自体を変えるときは / を付けない。リンクを除く既存のフォルダに / が無ければ起動前に拒否）。開始時の未保存変更は拒否する。
 # agy には --sandbox / --settings / ANTIGRAVITY_HEADLESS=true を強制し、MCP・秘密を画面に出すコマンド・作業場所外の編集を拒否する。
 # MCP 設定自体の読み込み・接続開始を隔離するものではない。ツール呼び出しの拒否を強制する。
-# Git の書き込みはランチャが担当。許可範囲の差分を検証の前に index へ入れて検証し、成功後に今回の COMMIT_MSG.txt と合わせて保存する（未保存時は index に入れたまま残す）。
+# Git の書き込みはランチャが担当。許可範囲の差分を検証の前に index へ入れて検証し、成功後に今回の COMMIT_MSG.txt と合わせて保存する（未保存時はランチャが入れた分だけを index から戻す）。
 # agy の書き込み先は worktree と scratch だけ。Git 管理領域（.git 本体・フック・設定）はサンドボックスへ渡さない。
 # 本体 checkout（.git がディレクトリで作業場所の中にある）では起動しない。専用の linked worktree が前提。
 # agy の終了後、ランチャが git を実行する前に worktree の .git ファイル（管理領域への入口）が変わっていないことを確かめる。
@@ -56,16 +56,178 @@ lanes_early_target "$wt" "$label" "$dry"
 lanes_require_worktree "$wt"
 
 # 保存範囲は文章から推測しない。末尾 / はディレクトリ全体、それ以外は完全一致。
-# 起動前の変更、範囲外の変更、リンクで外へ向く変更は保存しない。Git のパスは NUL 区切りで扱う。
-gem_changes() {   # initial / precheck / prestage / check / stage。stage 系も直前に同じ検査を行う
-  python3 - "$wt" "$1" "${head_full_before:-}" "${allowed_paths[@]}" <<'PY'
-import os, stat, subprocess, sys
+# 起動前の変更、範囲外の変更、リンクで外へ向く変更、未追跡の入れ子リポジトリは保存しない。Git のパスは NUL 区切りで扱う。
+typeset -g gitdir="" stage_state="" gem_staged=0 gem_unstage_done=0 committed=0
+gem_changes() {   # initial / precheck / prestage / check / stage / unstage。stage 系も直前に同じ検査を行う
+  python3 - "$wt" "${gitdir:-}" "${stage_state:-}" "$1" "${head_full_before:-}" "${allowed_paths[@]}" <<'PY'
+import json, os, re, signal, stat, subprocess, sys, tempfile
 from pathlib import Path
-wt, mode, head_ref, *scopes = sys.argv[1:]
+wt, gitdir, state_path, mode, head_ref, *scopes = sys.argv[1:]
 root = Path(wt).resolve()
+git_env = {
+    k: v for k, v in os.environ.items()
+    if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR',
+                 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES')
+}
+base_git = ['git', *([f'--git-dir={gitdir}', f'--work-tree={wt}'] if gitdir else []), '-C', wt]
+MODE_RE = re.compile(r'^[0-7]{6}$')
+SHA_RE = re.compile(r'^[0-9a-f]{40,64}$')
+STAGE_RE = re.compile(r'^[0-3]$')
 def fail(message):
     print('[run-gemini] ' + message, file=sys.stderr)
     sys.exit(1)
+def read_index():
+    res = {}
+    for rec in subprocess.check_output([*base_git, 'ls-files', '-s', '-z'], env=git_env).split(b'\0'):
+        if not rec:
+            continue
+        meta, raw_p = rec.split(b'\t', 1)
+        m_str, s_str, stg_str = meta.decode('ascii').split(' ')
+        res.setdefault(raw_p, []).append([m_str, s_str, stg_str])
+    return res
+def read_head_tree():
+    chk = subprocess.run([*base_git, 'rev-parse', '--verify', '-q', 'HEAD'],
+                         env=git_env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if chk.returncode != 0:
+        return {}
+    res = {}
+    for rec in subprocess.check_output([*base_git, 'ls-tree', '-r', '-z', 'HEAD'], env=git_env).split(b'\0'):
+        if not rec:
+            continue
+        meta, raw_p = rec.split(b'\t', 1)
+        m_str, kind, s_str = meta.decode('ascii').split(' ')
+        if kind in ('blob', 'commit'):
+            res[raw_p] = [[m_str, s_str, '0']]
+    return res
+def valid_hex_path(hk):
+    if not isinstance(hk, str) or not hk or len(hk) % 2 != 0:
+        return False
+    try:
+        raw = bytes.fromhex(hk)
+    except ValueError:
+        return False
+    return bool(raw) and b'\0' not in raw
+def valid_item(val):
+    if val is None:
+        return True
+    if not isinstance(val, list) or not val:
+        return False
+    return all(
+        isinstance(it, list) and len(it) == 3 and all(isinstance(x, str) for x in it)
+        and MODE_RE.match(it[0]) and SHA_RE.match(it[1]) and STAGE_RE.match(it[2])
+        for it in val
+    )
+def load_state(require_exists=False):
+    if not state_path:
+        fail('控えファイルの指定が無い')
+    rflags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    try:
+        fd = os.open(state_path, rflags)
+    except FileNotFoundError:
+        if require_exists:
+            fail('控えファイルが無い')
+        return {'entries': {}, 'pending': None, 'pending_steps': []}
+    except OSError:
+        fail('控えファイルを開けない')
+    with os.fdopen(fd, 'r', encoding='utf-8') as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            fail('控えファイルが通常ファイルではない')
+        data = json.load(f)
+    if not isinstance(data, dict):
+        fail('控えファイルの形式が不正')
+    ent = data.get('entries')
+    pend = data.get('pending')
+    psteps = data.get('pending_steps', [])
+    if not isinstance(ent, dict) or not isinstance(psteps, list):
+        fail('控えファイルの構造が不正')
+    for hk, rec in ent.items():
+        if (not valid_hex_path(hk) or not isinstance(rec, dict)
+                or 'before' not in rec or 'after' not in rec
+                or not valid_item(rec['before']) or not valid_item(rec['after'])):
+            fail('控えファイルの項目が不正')
+    if pend is not None:
+        if not isinstance(pend, dict):
+            fail('控えファイルの途中記録が不正')
+        for hk, bval in pend.items():
+            if not valid_hex_path(hk) or not valid_item(bval):
+                fail('控えファイルの途中項目が不正')
+    if not all(valid_hex_path(hk) for hk in psteps):
+        fail('控えファイルの対象記録が不正')
+    return {'entries': ent, 'pending': pend, 'pending_steps': psteps}
+def save_state(data):
+    parent = os.path.dirname(state_path)
+    fd, tmp_path = tempfile.mkstemp(prefix='gemini-staged.', suffix='.tmp', dir=parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+        os.replace(tmp_path, state_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+def merge_entry(ent, raw_p, bval, aval):
+    hk = raw_p.hex()
+    if hk in ent and ent[hk]['after'] == bval:
+        ent[hk]['after'] = aval
+    else:
+        ent[hk] = {'before': bval, 'after': aval}
+if mode == 'unstage':
+    state = load_state(require_exists=True)
+    ent = state['entries']
+    cur_idx = read_index()
+    if state['pending'] is not None:
+        pmap = {bytes.fromhex(hk): bval for hk, bval in state['pending'].items()}
+        prefixes = tuple(bytes.fromhex(hk) + b'/' for hk in state['pending_steps'])
+        watch = set(pmap.keys()) | {k for k in cur_idx if prefixes and k.startswith(prefixes)}
+        for k in watch:
+            bval = pmap.get(k)
+            aval = cur_idx.get(k)
+            if bval != aval:
+                merge_entry(ent, k, bval, aval)
+    cur_head = read_head_tree()
+    candidates = []
+    sha_len = 40
+    for vals in (*cur_idx.values(), *(r['before'] or [] for r in ent.values()), *(r['after'] or [] for r in ent.values())):
+        for it in vals:
+            sha_len = len(it[1])
+            break
+        if sha_len != 40:
+            break
+    for hk, rec in ent.items():
+        raw_p = bytes.fromhex(hk)
+        before, after = rec['before'], rec['after']
+        if before == after:
+            continue
+        if cur_idx.get(raw_p) == after and cur_head.get(raw_p) != after:
+            candidates.append((raw_p, before))
+    to_delete = sorted(raw_p for raw_p, before in candidates if before is None)
+    remaining = set(cur_idx.keys()) - set(to_delete)
+    def df_conflicts(raw_p):
+        prefix = raw_p + b'/'
+        if any(r.startswith(prefix) for r in remaining):
+            return True
+        parts = raw_p.split(b'/')
+        return any(b'/'.join(parts[:i]) in remaining for i in range(1, len(parts)))
+    to_put = sorted(
+        ((raw_p, before) for raw_p, before in candidates if before is not None and not df_conflicts(raw_p)),
+        key=lambda x: x[0]
+    )
+    if to_delete or to_put:
+        zero_line = b'0 ' + (b'0' * sha_len) + b'\t'
+        buf = bytearray()
+        for raw_p in to_delete:
+            buf += zero_line + raw_p + b'\0'
+        for raw_p, before in to_put:
+            if len(before) > 1 or (cur_idx.get(raw_p) and len(cur_idx[raw_p]) > 1):
+                buf += zero_line + raw_p + b'\0'
+            for m_str, s_str, stg_str in before:
+                buf += f'{m_str} {s_str} {stg_str}\t'.encode('ascii') + raw_p + b'\0'
+        subprocess.run([*base_git, 'update-index', '-z', '--index-info'], input=bytes(buf),
+                       env=git_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    sys.exit(0)
 def reserved(p):
     return p.split('/')[0] in ('.git', 'logs')
 def non_dir_exists(path):
@@ -85,9 +247,30 @@ for scope in scopes:
         fail(f"--allow-path の '{scope}' は既存のフォルダ → フォルダなら git が記録する綴りに合わせて末尾に / を付ける")
 def allowed(p):
     return any(p == s or (s.endswith('/') and p.startswith(s)) for s in scopes)
-raw = subprocess.check_output(['git', '-C', wt, 'status', '--porcelain=v1', '-z', '--untracked-files=all'])
+idx_cache = None
+def get_index():
+    global idx_cache
+    if idx_cache is None:
+        idx_cache = read_index()
+    return idx_cache
+def is_untracked_nested_repo(flag, p):
+    if flag == '??' and p.endswith('/'):
+        return True
+    plain = p.rstrip('/')
+    cand = root / plain
+    try:
+        if not stat.S_ISDIR(os.lstat(cand).st_mode):
+            return False
+    except OSError:
+        return False
+    if not os.path.lexists(cand / '.git'):
+        return False
+    cur = get_index().get(os.fsencode(plain))
+    return not (cur and any(it[0] == '160000' for it in cur))
+raw = subprocess.check_output([*base_git, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], env=git_env)
 entries = iter(raw.split(b'\0'))
 paths = set()
+wt_changed = set()
 for entry in entries:
     if not entry:
         continue
@@ -102,42 +285,102 @@ for entry in entries:
         fail('開始時に未保存の変更がある → 起動禁止（変更はそのまま残す）')
     if mode in ('precheck', 'prestage') and flag not in (' M', ' T', ' D', '??'):
         fail('index に開始時以外の変更がある → commit しない')
+    if flag[1] != ' ':
+        wt_changed.add(name)
     for p in names:
         if reserved(p) or not allowed(p):
             fail('許可範囲外の変更がある → commit しない')
         if not (root / p).resolve().is_relative_to(root):
             fail('変更ファイルが作業場所の外を指している → commit しない')
+        if is_untracked_nested_repo(flag, p):
+            fail('未追跡の入れ子のリポジトリは保存できない → commit しない')
         paths.add(p)
 if mode in ('prestage', 'stage') and paths:
-    indexed = {os.fsdecode(x) for x in subprocess.check_output(['git', '-C', wt, 'ls-files', '-z']).split(b'\0') if x}
+    before_idx = get_index()
+    indexed = {os.fsdecode(x) for x in before_idx}
     ordered = sorted(paths)
     present = {p for p in ordered if non_dir_exists(root / p)}
     unindexed_present = [p for p in ordered if p not in indexed and p in present]
     head_files = set()
     if mode == 'stage' and head_ref and unindexed_present:
-        for rec in subprocess.check_output(['git', '-C', wt, 'ls-tree', '-r', '-z', head_ref]).split(b'\0'):
+        for rec in subprocess.check_output([*base_git, 'ls-tree', '-r', '-z', head_ref], env=git_env).split(b'\0'):
             if not rec:
                 continue
             meta, raw_path = rec.split(b'\t', 1)
             if meta.split(b' ')[1] == b'blob':
                 head_files.add(os.fsdecode(raw_path))
     delete_add = [p for p in ordered if p in indexed and p not in present]
-    normal_add = [p for p in ordered if p in present and (p in indexed or p not in head_files)]
+    normal_add = [
+        p for p in ordered
+        if p in present and ((p in indexed and p in wt_changed) or (p not in indexed and p not in head_files))
+    ]
     force_add = [p for p in unindexed_present if p in head_files]
     steps = [step for step in ((('-u',), delete_add), (('-A',), normal_add), (('-A', '--force'), force_add)) if step[1]]
-    # パス指定の特殊構文と部分成功を無効にし、確認した変更だけをステージする。
-    # 削除は add -u で入れ（無視設定の空フォルダが残っても止まらない）、複数回に分かれるときは先に --dry-run で確かめる。
-    def run_add(flags, items):
-        subprocess.run(
-            ['git', '-C', wt, '-c', 'add.ignoreErrors=false', '--literal-pathspecs',
-             'add', *flags, '--pathspec-from-file=-', '--pathspec-file-nul'],
-            input=b''.join(os.fsencode(p) + b'\0' for p in items), check=True)
-    for flags, items in steps[1:]:
-        run_add((*flags, '--dry-run'), items)
-    for flags, items in steps:
-        run_add(flags, items)
+    if steps:
+        state = load_state(require_exists=False)
+        step_raw = [os.fsencode(p) for _, items in steps for p in items]
+        step_raw_set = set(step_raw)
+        prefixes = tuple(rp + b'/' for rp in step_raw)
+        watch_before = step_raw_set | {k for k in before_idx if prefixes and k.startswith(prefixes)}
+        state['pending'] = {k.hex(): before_idx.get(k) for k in watch_before}
+        state['pending_steps'] = [rp.hex() for rp in step_raw]
+        save_state(state)
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, lambda s, _f: sys.exit(128 + s))
+        # パス指定の特殊構文と部分成功を無効にし、確認した変更だけをステージする。
+        # 削除は add -u で入れ、途中の失敗や想定外のステージ分も控えに記録して終了時の戻しへ渡す。
+        def run_add(flags, items):
+            subprocess.run(
+                [*base_git, '-c', 'add.ignoreErrors=false', '--literal-pathspecs',
+                 'add', *flags, '--pathspec-from-file=-', '--pathspec-file-nul'],
+                input=b''.join(os.fsencode(p) + b'\0' for p in items), env=git_env, check=True)
+        changed_raw = set()
+        try:
+            for flags, items in steps:
+                run_add(flags, items)
+        finally:
+            after_idx = read_index()
+            changed_raw = {k for k in (before_idx.keys() | after_idx.keys()) if before_idx.get(k) != after_idx.get(k)}
+            for k in changed_raw:
+                merge_entry(state['entries'], k, before_idx.get(k), after_idx.get(k))
+            state['pending'] = None
+            state['pending_steps'] = []
+            save_state(state)
+        if changed_raw != step_raw_set:
+            fail('ステージ結果が確認済みの対象と一致しない → commit しない')
 print(len(paths))
 PY
+}
+gem_prepare_stage_state() {
+  [[ -z "$stage_state" ]] || return 0
+  local cand="$scratch/gemini-staged.json"
+  rm -f -- "$cand" 2>/dev/null || true
+  [[ ! -e "$cand" && ! -L "$cand" ]] || return 1
+  stage_state="$cand"
+  return 0
+}
+gem_unstage_cleanup() {
+  (( ZSH_SUBSHELL )) && return 0
+  (( ! committed && ! gem_unstage_done )) || return 0
+  [[ -n "$stage_state" ]] && { (( gem_staged )) || [[ -e "$stage_state" || -L "$stage_state" ]]; } || return 0
+  gem_unstage_done=1
+  if ! gem_changes unstage >/dev/null 2>&1; then
+    print -u2 -- "[run-gemini] index の戻しに失敗（作業ツリーの変更は残している）"
+    return 1
+  fi
+  return 0
+}
+lanes_finish_after_stop() {
+  typeset -g LANES_FINISH_RC="$1"
+  local finish_note="$2"
+  if ! lanes_kill_child; then
+    LANES_FINISH_RC=3
+    finish_note+=" / 子の回収未確認（生存確認してから再起動）"
+  fi
+  if ! gem_unstage_cleanup; then
+    finish_note="${finish_note:+$finish_note / }index の戻しに失敗"
+  fi
+  lanes_mark_done "$LANES_FINISH_RC" "VERDICT: NONE" "$finish_note"
 }
 
 print_timeout="${GEMINI_PRINT_TIMEOUT:-75m}"
@@ -253,7 +496,7 @@ if (( dry )); then
   print -- "[dry-run] cd ${(q)wt} && ANTIGRAVITY_HEADLESS=true TMPDIR=${(q)scratch}/ LANES_SCRATCH=${(q)scratch} GIT_DIR=${(q)gitdir} GIT_WORK_TREE=${(q)wt} GIT_CONFIG_GLOBAL=${(q)scratch}/gitconfig lanes_start_child ${(q)cmd[@]} -p \"\$(<${(q)final})\" < /dev/null > ${(q)json} 2> ${(q)err}"
   print -- "[dry-run] 見張り: idle（root agent idle）の後 子が無く json が ${idle_grace} 秒動かなければ異常終了 / 出力 ${noout_sec} 秒なしで EXIT:8 / --print-timeout $print_timeout / 確認間隔 ${poll} 秒"
   print -- "[dry-run] 必須検証（サンドボックス外・commit 前）: $verify"
-  print -- "[dry-run] 終了後: 子孫を停止 → 書き込み・保存範囲検査 → 許可範囲の変更を index に入れる → 必須検証（未保存時は index に入れたまま残す） → 今回の COMMIT_MSG.txt と許可範囲の変更だけを commit（異常終了の救済は EXIT:3・push なし）"
+  print -- "[dry-run] 終了後: 子孫を停止 → 書き込み・保存範囲検査 → 許可範囲の変更を index に入れる → 必須検証（未保存時はランチャが入れた分だけを index から戻す） → 今回の COMMIT_MSG.txt と許可範囲の変更だけを commit（異常終了の救済は EXIT:3・push なし）"
   exit 0
 fi
 
@@ -600,13 +843,13 @@ else
 fi
 
 # 検証（サンドボックスの外・commit 前）。許可範囲の変更を先に index へ入れてから回し、Gemini の自己申告は信じない
-verify_line="未実施（前段で失敗）"; verified=0; entered_verify=0
+verify_line="未実施（前段で失敗）"; verified=0
 vlog="$logdir/$label.verify.log"
 if (( rc == 0 || (rc == 3 && changes > 0) )); then
-  if (( changes > 0 )) && ! gem_changes prestage >/dev/null; then
+  if (( changes > 0 )) && { ! gem_prepare_stage_state || ! gem_changes prestage >/dev/null; }; then
     rc=4; verify_line="未実施（検証前のステージに失敗）"; note="検証前のステージに失敗 → commit しない"
   else
-    entered_verify=1
+    if [[ -n "$stage_state" && -e "$stage_state" ]]; then gem_staged=1; else stage_state=""; fi
     lanes_rotate_log "$vlog"
     vt0=$(date +%s); vrc=0
     ( cd "$wt" && zsh -c "$verify" ) > "$vlog" 2>&1 || vrc=$?
@@ -624,29 +867,34 @@ fi
 # commit / push（ランチャが行う。Gemini のサンドボックスには Git 管理領域を渡していない）
 commit_line="なし"; push_line="なし"; committed=0
 if (( verified )); then
-  # 検証コマンド自身による範囲外の編集も見逃さない。
-  changes="$(gem_changes check)" || { rc=4; verified=0; changes=0; note="検証後に許可範囲外の変更を検出 → commit しない"; }
-  if [[ "$(git rev-parse HEAD)" != "$head_full_before" ]]; then
+  # 検証コマンド自身による範囲外の編集や .git 入口の変更も見逃さない。
+  if [[ ! -f "$gitlink" || -L "$gitlink" || "$(shasum -a 256 < "$gitlink" 2>/dev/null)" != "$gitlink_sum" ]]; then
+    rc=4; verified=0; changes=0; note="検証中に .git ファイルが変わった → commit しない"
+  else
+    changes="$(gem_changes check)" || { rc=4; verified=0; changes=0; note="検証後に許可範囲外の変更を検出 → commit しない"; }
+  fi
+  if (( verified )) && [[ "$(git --git-dir="$gitdir" --work-tree="$wt" rev-parse HEAD)" != "$head_full_before" ]]; then
     rc=4; verified=0; note="検証中に HEAD が変わった → commit しない"
   fi
 fi
 if (( verified && changes > 0 )); then
   if [[ -f "$msgfile" && ! -L "$msgfile" && -s "$msgfile" ]]; then
-    if ! gem_changes stage >/dev/null; then
+    if ! gem_prepare_stage_state || ! gem_changes stage >/dev/null; then
       rc=4; note="保存対象の最終確認に失敗 → commit しない"
-    elif git diff --cached --quiet; then
+    elif git --git-dir="$gitdir" --work-tree="$wt" diff --cached --quiet; then
       commit_line="ステージ後に差分なし"
     else
-      if git commit -q -F "$msgfile"; then
+      [[ -n "$stage_state" && -e "$stage_state" ]] && gem_staged=1
+      if git --git-dir="$gitdir" --work-tree="$wt" commit -q -F "$msgfile"; then
         committed=1
-        commit_line="$(git log --format='%h %s' -1)"
+        commit_line="$(git --git-dir="$gitdir" --work-tree="$wt" log --format='%h %s' -1)"
         if (( agy_err )); then note+="。検証成功の差分を救済 commit（EXIT:3・push なし）"; fi
       else rc=5; note="git commit に失敗"; fi
     fi
     if (( rc == 0 && push )); then
       case "$branch" in
         main|master|"${LANES_BASE_BRANCH:-develop}"|"(detached)") push_line="しない（枝 $branch）" ;;
-        *) if git push -q origin "HEAD:$branch" 2>>"$err"; then push_line="origin/$branch"; else rc=6; note="git push に失敗（stderr を見る）"; fi ;;
+        *) if git --git-dir="$gitdir" --work-tree="$wt" push -q origin "HEAD:$branch" 2>>"$err"; then push_line="origin/$branch"; else rc=6; note="git push に失敗（stderr を見る）"; fi ;;
       esac
     elif (( ! push )); then push_line="しない（--no-push）"
     fi
@@ -657,16 +905,15 @@ if (( verified && changes > 0 )); then
 elif (( rc == 0 )); then
   note="${note:-変更なし}"
 fi
-if (( entered_verify && ! committed )); then
-  staged_rc=0; git diff --cached --quiet 2>/dev/null || staged_rc=$?
-  (( staged_rc != 1 )) || note="${note:+$note / }変更は index に入れたまま（commit していない）"
+if (( ! committed )) && ! gem_unstage_cleanup; then
+  note="${note:+$note / }index の戻しに失敗"
 fi
 
 elapsed=$(( ($(date +%s) - t0) / 60 )); elapsed_s=$(( $(date +%s) - t0 ))
-head_after="$(git rev-parse --short=12 HEAD)"
-changed="$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
-untracked="$(git status --porcelain | grep -v '^?? logs/' | grep -c '^??')" || untracked=0
-files="$(git diff --stat "$head_before" HEAD 2>/dev/null | tail -1 | sed 's/^ *//')" || files=""
+head_after="$(git --git-dir="$gitdir" --work-tree="$wt" rev-parse --short=12 HEAD)"
+changed="$(git --git-dir="$gitdir" --work-tree="$wt" status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
+untracked="$(git --git-dir="$gitdir" --work-tree="$wt" status --porcelain | grep -v '^?? logs/' | grep -c '^??')" || untracked=0
+files="$(git --git-dir="$gitdir" --work-tree="$wt" diff --stat "$head_before" HEAD 2>/dev/null | tail -1 | sed 's/^ *//')" || files=""
 {
   print -- "## Gemini 実装証跡（$label）"
   print -- "- 結果: EXIT:$rc（agy: $gstatus）${note:+ / $note}"

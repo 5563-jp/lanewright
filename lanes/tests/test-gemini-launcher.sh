@@ -12,13 +12,28 @@ T="$(mktemp -d "${scratch_base%/}/test-gemini.XXXXXX")"
 trap 'st=$?; [[ $st -ne 0 && $st -ne 77 ]] || rm -rf -- "$T"' EXIT
 export LANES_TOOLS="${LANES_TOOLS:-claude codex gemini}" LANES_CONF="$T/no-such.conf"
 export LANES_SCRATCH_ROOT="$T/scratch" LANES_NOTIFY=0 GEMINI_POLL_SEC=1 GEMINI_IDLE_GRACE=1 GEMINI_IDLE_RESUME_GRACE=1 GEMINI_NOOUTPUT_SEC=20
+typeset -a partial_reasons
+partial_reasons=()
 export GEMINI_BIN="$T/agy-stub" GEMINI_PRINT_TIMEOUT=20s
 mkdir -p "$T/bin"
-# push はテストの失敗にする。ほかは実物の Git で使い捨て repo を検査する。
+# push はテストの失敗にする。ほかは実物の Git で使い捨て repo を検査する（特定の失敗条件の注入にも対応）。
 export GEM_TEST_GIT="$(command -v git)"
 cat > "$T/bin/git" <<'SH'
 #!/bin/zsh -f
 if [[ "$1" == push ]]; then print -r -- push >> "$GEM_TEST_PUSH"; exit 99; fi
+if [[ -n "${GEM_TEST_FAIL_ADD_AT:-}" && " $* " == *" --pathspec-from-file=- "* ]]; then
+  n=0; [[ -f "$GEM_TEST_ADD_COUNT" ]] && n="$(< "$GEM_TEST_ADD_COUNT")"
+  n=$((n + 1)); print -r -- "$n" > "$GEM_TEST_ADD_COUNT"
+  if [[ "$n" == "$GEM_TEST_FAIL_ADD_AT" ]]; then exit 128; fi
+fi
+if [[ -n "${GEM_TEST_FORCE_SWAP_DIR:-}" && " $* " == *" --force "* && " $* " == *" --pathspec-from-file=- "* ]]; then
+  rm -f -- "$GEM_TEST_FORCE_SWAP_DIR"
+  mkdir -p "$GEM_TEST_FORCE_SWAP_DIR"
+  print -r -- '未確認の無視対象' > "$GEM_TEST_FORCE_SWAP_DIR/extra.ign"
+fi
+if [[ "${GEM_TEST_FAIL_COMMIT:-0}" == 1 && " $* " == *" commit "* && " $* " == *" -F "* ]]; then
+  exit 128
+fi
 exec "$GEM_TEST_GIT" "$@"
 SH
 chmod +x "$T/bin/git"
@@ -125,13 +140,45 @@ if case == 'active_test':
     os.utime(2, (t, t))
     assert child.wait() == 0
     Path(os.environ['GEM_TEST_CHILD']).write_text('completed')
-elif case in ('change', 'verify_fail', 'verify_restage_kept', 'verify_outside_keep_staged', 'verify_staged_outside_only', 'verify_head_changed_keep_staged', 'verify_head_committed_staged', 'verify_edits_allowed', 'stage_ignore_errors', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout', 'denied_with_change', 'denied_change_empty'):
+elif case in ('change', 'verify_fail', 'verify_outside_revert_staged', 'verify_staged_outside_only', 'verify_head_changed_revert_staged', 'verify_edits_allowed', 'verify_commit_fail_keep_verify_del', 'verify_sigterm_revert', 'verify_logdir_tamper_revert', 'verify_gitdir_pinned', 'verify_unstage_fail_note', 'stage_ignore_errors', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout', 'denied_with_change', 'denied_change_empty'):
     change()
     if case != 'idle_stale':
         message()
     if case == 'message_symlink':
         (scr/'COMMIT_MSG.txt').unlink()
         (scr/'COMMIT_MSG.txt').symlink_to(Path(os.environ['GEM_TEST_MSG']))
+elif case == 'verify_mixed_revert_and_keep':
+    Path('owned.txt').write_text('更新\n')
+    Path(':literal.txt').write_text('特殊パス更新\n')
+    Path('space name.txt').unlink()
+    Path('lane new.txt').write_text('レーン新規\n')
+    message()
+elif case == 'verify_head_committed_staged':
+    Path('owned.txt').write_text('更新\n')
+    Path('space name.txt').unlink()
+    Path('added.txt').write_text('新規追加\n')
+    Path(':literal.txt').write_text('未コミット更新\n')
+    message()
+elif case == 'prestage_second_add_fail':
+    Path('owned.txt').unlink()
+    Path('added.txt').write_text('新規追加\n')
+    message()
+elif case in ('nested_repo_untracked', 'nested_repo_empty'):
+    sub = Path('vendor/lib')
+    sub.mkdir(parents=True)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(sub)], check=True)
+    if case == 'nested_repo_untracked':
+        subprocess.run(['git', '-C', str(sub), 'config', 'user.name', 'Test User'], check=True)
+        subprocess.run(['git', '-C', str(sub), 'config', 'user.email', 'you@example.com'], check=True)
+        (sub/'sub.txt').write_text('入れ子の内容\n')
+        subprocess.run(['git', '-C', str(sub), 'add', 'sub.txt'], check=True)
+        subprocess.run(['git', '-C', str(sub), 'commit', '-qm', 'test: 入れ子'], check=True)
+    message()
+elif case == 'nested_repo_replace_tracked':
+    Path('owned.txt').unlink()
+    Path('owned.txt').mkdir()
+    subprocess.run(['git', 'init', '-q', '-b', 'main', 'owned.txt'], check=True)
+    message()
 elif case == 'prestage_ignore_errors':
     change()
     Path('added.txt').write_text('読めない新規\n')
@@ -145,7 +192,7 @@ elif case == 'prestage_delete_ignore_errors':
 elif case == 'delete_tracked_ignored_dir':
     Path('igndir/kept.txt').unlink()
     message()
-elif case in ('recreate_tracked_ignored', 'recreate_tracked_as_dir', 'stage_force_ignore_errors'):
+elif case in ('recreate_tracked_ignored', 'recreate_tracked_as_dir', 'stage_force_ignore_errors', 'stage_second_add_fail', 'stage_force_dir_race'):
     Path('tracked.ign').unlink()
     if Path('igndir/kept.txt').exists():
         Path('igndir/kept.txt').unlink()
@@ -154,7 +201,7 @@ elif case in ('delete_ls_files', 'idle_delete_ls_files'):
     Path('owned.txt').unlink(); message()
 elif case == 'add_ls_files':
     Path('added.txt').write_text('新規追加\n'); message()
-elif case in ('verify_fail_keep_staged', 'error_verify_fail_keep_staged'):
+elif case in ('verify_fail_revert_staged', 'error_verify_fail_revert_staged'):
     Path('owned.txt').unlink()
     Path(':literal.txt').write_text('特殊パス更新\n')
     Path('space new.txt').write_text('空白入り新規\n')
@@ -240,14 +287,14 @@ elif case == 'retry':
     # 再試行前に退避されたメッセージを利用せず、書かないまま終了する。
 if case in ('noout', 'noout_links'):
     time.sleep(15); sys.exit(0)
-result('ERROR' if case in ('idle_nochange', 'idle_change', 'idle_delete_ls_files', 'idle_stale', 'error_change', 'error_verify_fail_keep_staged', 'log_link_idle') else 'SUCCESS')
+result('ERROR' if case in ('idle_nochange', 'idle_change', 'idle_delete_ls_files', 'idle_stale', 'error_change', 'error_verify_fail_revert_staged', 'log_link_idle') else 'SUCCESS')
 if case == 'active_test': os.utime(1, (t, t))
 if case in ('idle_nochange', 'idle_change', 'idle_delete_ls_files', 'idle_stale', 'log_link_idle'):
     print('root agent idle', file=sys.stderr, flush=True); time.sleep(8)
 if case in ('bad_json','bad_json_change'): print('{broken',flush=True)
 if case == 'blank': print('',flush=True)
 if case == 'missing_log': Path('logs/test.json').unlink()
-if case in ('error_change','error_verify_fail_keep_staged','nonzero_success'): sys.exit(1)
+if case in ('error_change','error_verify_fail_revert_staged','nonzero_success'): sys.exit(1)
 PY
 chmod +x "$GEMINI_BIN"
 print -r -- '担当の修正だけを行う。' > "$T/prompt.md"
@@ -310,7 +357,7 @@ run() {
   local -a push_args
   push_args=(--no-push)
   # 異常終了からの救済は、既定の push 有効状態でもローカル保存だけに留まる。
-  case "$GEM_TEST_CASE" in idle_change|idle_delete_ls_files|error_change|error_verify_fail_keep_staged|nonzero_success|denied_change_empty) push_args=() ;; esac
+  case "$GEM_TEST_CASE" in idle_change|idle_delete_ls_files|error_change|error_verify_fail_revert_staged|nonzero_success|denied_change_empty) push_args=() ;; esac
   actual=0
   rm -f -- "$GEM_TEST_STARTED" "$GEM_TEST_STARTED.tmp"
   zsh "$LANES_DIR/run-gemini.sh" "$repo" "$T/prompt.md" test --verify "$verify_cmd" "${scope[@]}" "${push_args[@]}" "$@" > "$T/$GEM_TEST_CASE.log" 2>&1 || actual=$?
@@ -402,16 +449,13 @@ HOME="$EH" GEM_TEST_ALLOW_OUT="$T/allow_e2e.out" run 0; unchanged
 want="[\"read_file($(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$T/e2e-real/s1"))\"]"
 [[ "$(< "$T/allow_e2e.out")" == "$want" ]] || fail "ランチャを通した読むだけの許可が違う: $(< "$T/allow_e2e.out" 2>/dev/null)（期待: $want）"
 setup nochange_verify_fail; verify_cmd='exit 9'; run 7; unchanged
-! grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" "$repo/logs/test.evidence.md" \
-  || fail 'nochange_verify_fail で index が空なのに保持の記録が付いた'
+git -C "$repo" diff --cached --quiet || fail 'nochange_verify_fail で index が汚れた'
 setup change; run 0; committed
 [[ "$(git -C "$repo" show --pretty= --name-only HEAD)" == owned.txt ]] || fail '無関係な変更を保存'
 setup verify_fail; verify_cmd='exit 9'; run 7; unchanged
-[[ "$(git -C "$repo" show :owned.txt)" == '更新' ]] || fail 'verify_fail で変更が index に残っていない'
+[[ "$(git -C "$repo" show :owned.txt)" == '元の内容' ]] && git -C "$repo" diff --cached --quiet \
+  || fail 'verify_fail でランチャが入れた変更が index から戻っていない'
 [[ "$(< "$repo/owned.txt")" == '更新' ]] || fail 'verify_fail で作業ツリーの変更が失われた'
-grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" \
-  && grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.evidence.md" \
-  || fail 'verify_fail で index 保持の note・証跡が無い'
 setup outside_scope; run 4; unchanged
 setup staged_outside; run 4; unchanged
 setup verify_outside; verify_cmd='printf changed > other.txt'; run 4; unchanged
@@ -453,10 +497,9 @@ archived=("$scratch"/COMMIT_MSG.prev-*.txt(N))
 setup error_change; run 3; committed
 setup nonzero_success; run 3; committed
 setup message_symlink; run 5; unchanged
-[[ "$(git -C "$repo" show :owned.txt)" == '更新' ]] || fail 'message_symlink で変更が index に残っていない'
-grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" \
-  && grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.evidence.md" \
-  || fail 'message_symlink で index 保持の note・証跡が無い'
+[[ "$(git -C "$repo" show :owned.txt)" == '元の内容' ]] && git -C "$repo" diff --cached --quiet \
+  && [[ "$(< "$repo/owned.txt")" == '更新' ]] \
+  || fail 'message_symlink で変更が index から戻っていないか作業ツリーが失われた'
 setup retry; run 5; unchanged
 [[ -f "$repo/logs/test.try1.json" && ! -e "$scratch/COMMIT_MSG.txt" ]] || fail '再試行の古いメッセージを再利用'
 # 時計と両ログの更新時刻を同じ固定基準にそろえ、子が生きたまま idle 猶予（10 秒）超過の停止判定を 1 回通してから解放する
@@ -507,13 +550,13 @@ run 2; unchanged
 [[ ! -e "$GEM_TEST_DEPS" ]] || { cat "$GEM_TEST_DEPS" >&2; fail '外向きの packages/ で依存の導入を動かした'; }
 grep -q '依存の導入先が worktree の外' "$T/deps_outside.log" || fail '止めた理由が出ていない'
 unset GEM_TEST_DEPS
-# Issue #80: 必須検証の前に許可範囲の変更を index に入れ、未 commit 時は index に入れたまま残す
+# Issue #80: 必須検証の前に許可範囲の変更を index に入れ、未 commit 時はランチャが入れた分だけを戻す
 setup dry_run_order
 actual=0
 zsh "$LANES_DIR/run-gemini.sh" "$repo" "$T/prompt.md" test --verify 'true' --allow-path owned.txt --no-push --dry-run > "$T/dry_run_order.log" 2>&1 || actual=$?
 [[ "$actual" == 0 && ! -e "$GEM_TEST_STARTED" ]] || fail "dry_run_order: EXIT:$actual"
-grep -q '\[dry-run\] 終了後: .*許可範囲の変更を index に入れる → 必須検証（未保存時は index に入れたまま残す）.*commit' "$T/dry_run_order.log" \
-  || fail 'dry-run の終了後手順が新しい順番（index に入れる → 必須検証（未保存時は index に入れたまま残す） → commit）になっていない'
+grep -q '\[dry-run\] 終了後: .*許可範囲の変更を index に入れる → 必須検証（未保存時はランチャが入れた分だけを index から戻す）.*commit' "$T/dry_run_order.log" \
+  || fail 'dry-run の終了後手順が新しい順番（index に入れる → 必須検証（未保存時はランチャが入れた分だけを index から戻す） → commit）になっていない'
 count=$((count + 1)); print -r -- "ok $count dry_run_order EXIT:$actual"
 
 ls_files_open_all='python3 -I -c "import os, subprocess; [open(os.fsdecode(p), \"rb\").close() for p in subprocess.check_output([\"git\", \"ls-files\", \"-z\"]).split(b\"\\0\") if p]"'
@@ -534,61 +577,137 @@ verify_check_staged_then_fail='
   : > "$LANES_SCRATCH/saw_staged"
   exit 9
 '
-for ks_case in verify_fail_keep_staged error_verify_fail_keep_staged; do
-  setup "$ks_case"
+for rv_case in verify_fail_revert_staged error_verify_fail_revert_staged; do
+  setup "$rv_case"
   scope=(--allow-path owned.txt --allow-path :literal.txt --allow-path 'space new.txt')
   verify_cmd="$verify_check_staged_then_fail"
-  want_rc=7; [[ "$ks_case" == error_verify_fail_keep_staged ]] && want_rc=3
+  want_rc=7; [[ "$rv_case" == error_verify_fail_revert_staged ]] && want_rc=3
   run "$want_rc"; unchanged
-  [[ -f "$scratch/saw_staged" ]] || fail "$ks_case: 検証中に変更が index に入っていなかった"
-  ! git -C "$repo" ls-files --error-unmatch owned.txt >/dev/null 2>&1 || fail "$ks_case: 削除のステージが消えている"
-  [[ "$(git -C "$repo" show ':0::literal.txt')" == '特殊パス更新' ]] || fail "$ks_case: 更新のステージが保たれていない"
-  [[ "$(git -C "$repo" show ':0:space new.txt')" == '空白入り新規' ]] || fail "$ks_case: 新規ファイルのステージが保たれていない"
+  [[ -f "$scratch/saw_staged" ]] || fail "$rv_case: 検証中に変更が index に入っていなかった"
+  git -C "$repo" diff --cached --quiet || fail "$rv_case: ランチャが入れた変更が index から戻っていない"
+  [[ "$(git -C "$repo" show :owned.txt)" == '元の内容' && "$(git -C "$repo" show ':0::literal.txt')" == '元の内容' ]] \
+    && ! git -C "$repo" ls-files --error-unmatch 'space new.txt' >/dev/null 2>&1 \
+    || fail "$rv_case: index の各項目が書き換え前へ戻っていない"
   [[ ! -e "$repo/owned.txt" && "$(< "$repo/:literal.txt")" == '特殊パス更新' && "$(< "$repo/space new.txt")" == '空白入り新規' ]] \
-    || fail "$ks_case: 作業ツリーの変更が保たれていない"
-  grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" \
-    && grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.evidence.md" \
-    || fail "$ks_case: index 保持の note・証跡が無い"
+    || fail "$rv_case: 作業ツリーの変更が保たれていない"
 done
 
-setup verify_restage_kept
-scope=(--allow-path owned.txt --allow-path :literal.txt)
-verify_cmd='printf "検証で整形\n" > owned.txt && rm -f :literal.txt && git --literal-pathspecs add -A -- owned.txt :literal.txt && exit 9'
+# 1 つの場面で同時に確認: ランチャが入れた変更（削除・新規）は戻り、検証側が入れ直した変更（同一パスの再更新・削除・新規追加）は残る
+setup verify_mixed_revert_and_keep
+scope=(--allow-path owned.txt --allow-path :literal.txt --allow-path 'space name.txt' --allow-path 'lane new.txt' --allow-path vnew.txt)
+verify_cmd='
+  [[ "$(git show :owned.txt)" == "更新" ]] || exit 21
+  [[ "$(git show ":0::literal.txt")" == "特殊パス更新" ]] || exit 22
+  ! git ls-files --error-unmatch "space name.txt" >/dev/null 2>&1 || exit 23
+  git ls-files --error-unmatch "lane new.txt" >/dev/null 2>&1 || exit 24
+  printf "検証で整形\n" > owned.txt
+  rm -f :literal.txt
+  printf "検証新規\n" > vnew.txt
+  git --literal-pathspecs add -A -- owned.txt :literal.txt vnew.txt
+  exit 9
+'
 run 7; unchanged
-[[ "$(git -C "$repo" show :owned.txt)" == '検証で整形' ]] || fail 'verify_restage_kept: 検証コマンドが git add した更新が書き換えられた'
-! git -C "$repo" --literal-pathspecs ls-files --error-unmatch -- :literal.txt >/dev/null 2>&1 \
-  || fail 'verify_restage_kept: 検証コマンドが git add した削除が書き換えられた'
-[[ "$(< "$repo/owned.txt")" == '検証で整形' && ! -e "$repo/:literal.txt" ]] || fail 'verify_restage_kept: 作業ツリーが変わった'
-grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" \
-  && grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.evidence.md" \
-  || fail 'verify_restage_kept: index 保持の note・証跡が無い'
+[[ "$(git -C "$repo" show ':0:space name.txt')" == '元の内容' ]] \
+  && ! git -C "$repo" ls-files --error-unmatch 'lane new.txt' >/dev/null 2>&1 \
+  || fail 'verify_mixed_revert_and_keep: ランチャが入れた変更が戻っていない'
+[[ "$(git -C "$repo" show :owned.txt)" == '検証で整形' && "$(git -C "$repo" show :vnew.txt)" == '検証新規' ]] \
+  && ! git -C "$repo" --literal-pathspecs ls-files --error-unmatch -- :literal.txt >/dev/null 2>&1 \
+  || fail 'verify_mixed_revert_and_keep: 検証側が入れ直した変更が消された'
+[[ "$(< "$repo/owned.txt")" == '検証で整形' && ! -e "$repo/:literal.txt" && ! -e "$repo/space name.txt" \
+   && "$(< "$repo/lane new.txt")" == 'レーン新規' && "$(< "$repo/vnew.txt")" == '検証新規' ]] \
+  || fail 'verify_mixed_revert_and_keep: 作業ツリーの内容が変わった'
+[[ -f "$scratch/gemini-staged.json" ]] \
+  && ! grep -qE '元の内容|更新|特殊パス更新|レーン新規|検証で整形' "$scratch/gemini-staged.json" \
+  || fail 'verify_mixed_revert_and_keep: 控えファイルが無い、またはファイルの中身が含まれている'
 
-setup verify_outside_keep_staged; verify_cmd='! git diff --cached --quiet -- owned.txt && printf changed > other.txt'; run 4; unchanged
-[[ "$(git -C "$repo" show :owned.txt)" == '更新' ]] || fail 'verify_outside_keep_staged: 検証後の範囲外停止で index が消えた'
-[[ "$(< "$repo/owned.txt")" == '更新' ]] || fail 'verify_outside_keep_staged: 作業ツリーの変更が消えた'
-grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" \
-  && grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.evidence.md" \
-  || fail 'verify_outside_keep_staged: index 保持の note・証跡が無い'
+# 検証側だけが削除をステージした後に git commit が失敗した場合も、ランチャ分は戻り検証側の削除は残る
+setup verify_commit_fail_keep_verify_del
+scope=(--allow-path owned.txt --allow-path 'space name.txt')
+verify_cmd='rm -f "space name.txt" && git add -u -- "space name.txt"'
+GEM_TEST_FAIL_COMMIT=1 run 5; unchanged
+[[ "$(git -C "$repo" show :owned.txt)" == '元の内容' ]] \
+  && ! git -C "$repo" ls-files --error-unmatch 'space name.txt' >/dev/null 2>&1 \
+  || fail 'verify_commit_fail_keep_verify_del: commit 失敗後にランチャ分の戻しまたは検証側削除の保持が崩れた'
+
+setup verify_outside_revert_staged; verify_cmd='! git diff --cached --quiet -- owned.txt && printf changed > other.txt'; run 4; unchanged
+git -C "$repo" diff --cached --quiet && [[ "$(< "$repo/owned.txt")" == '更新' ]] \
+  || fail 'verify_outside_revert_staged: 検証後の範囲外停止で index が戻っていないか作業ツリーが消えた'
 
 setup verify_staged_outside_only; verify_cmd='printf changed > other.txt && git add other.txt'; run 4; unchanged
-[[ "$(git -C "$repo" show :owned.txt)" == '更新' && "$(git -C "$repo" show :other.txt)" == 'changed' ]] \
-  || fail 'verify_staged_outside_only: index の内容が書き換えられた'
-grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" \
-  || fail 'verify_staged_outside_only: index 保持の note が無い'
+[[ "$(git -C "$repo" show :owned.txt)" == '元の内容' && "$(git -C "$repo" show :other.txt)" == 'changed' ]] \
+  || fail 'verify_staged_outside_only: ランチャ分が戻っていないか検証側のステージが消された'
 
-setup verify_head_changed_keep_staged; verify_cmd='git commit --only --allow-empty -qm "test: 検証中の HEAD 変更"'; run 4
-[[ "$(git -C "$repo" rev-list --count HEAD)" == 3 ]] || fail 'verify_head_changed_keep_staged: HEAD 変更後に保存した'
-[[ "$(git -C "$repo" show :owned.txt)" == '更新' && "$(< "$repo/owned.txt")" == '更新' ]] \
-  || fail 'verify_head_changed_keep_staged: HEAD 変更停止で index または作業ツリーが変わった'
-grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" \
-  && grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.evidence.md" \
-  || fail 'verify_head_changed_keep_staged: index 保持の note・証跡が無い'
+setup verify_head_changed_revert_staged; verify_cmd='git commit --only --allow-empty -qm "test: 検証中の HEAD 変更"'; run 4
+[[ "$(git -C "$repo" rev-list --count HEAD)" == 3 ]] || fail 'verify_head_changed_revert_staged: HEAD 変更後に保存した'
+git -C "$repo" diff --cached --quiet && [[ "$(< "$repo/owned.txt")" == '更新' ]] \
+  || fail 'verify_head_changed_revert_staged: 空 commit での HEAD 変更停止で未取り込みのステージが戻っていない'
 
-setup verify_head_committed_staged; verify_cmd='git commit -qm "test: 検証中の実 commit"'; run 4
+# 検証が実際に変更（更新・削除・新規）を commit したとき、その commit に入った項目は逆向きにならず、未 commit のステージ項目だけが戻る
+setup verify_head_committed_staged
+scope=(--allow-path owned.txt --allow-path 'space name.txt' --allow-path added.txt --allow-path :literal.txt)
+verify_cmd='git commit --only -qm "test: 検証中の実 commit" -- owned.txt "space name.txt" added.txt'
+run 4
 [[ "$(git -C "$repo" rev-list --count HEAD)" == 3 ]] || fail 'verify_head_committed_staged: HEAD 変更後に保存した'
-git -C "$repo" diff --cached --quiet || fail 'verify_head_committed_staged: 検証中の commit を逆向きにステージした'
-! grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" "$repo/logs/test.evidence.md" \
-  || fail 'verify_head_committed_staged: index が空なのに保持の note が付いた'
+git -C "$repo" diff --cached --quiet || fail 'verify_head_committed_staged: 検証中の commit を逆向きにステージしたか未取り込み分が残った'
+[[ "$(git -C "$repo" show HEAD:owned.txt)" == '更新' && "$(git -C "$repo" show HEAD:added.txt)" == '新規追加' ]] \
+  && ! git -C "$repo" ls-tree -r --name-only HEAD | grep -qx 'space name.txt' \
+  && [[ "$(< "$repo/:literal.txt")" == '未コミット更新' ]] \
+  || fail 'verify_head_committed_staged: commit 済み内容または未 commit の作業ツリーが崩れた'
+
+# 途中終了（シグナル SIGTERM、および logs/ 差し替え検出による exit 5）でも事前ステージが戻る
+setup verify_sigterm_revert
+verify_cmd='
+  [[ "$(git show :owned.txt)" == "更新" ]] || exit 21
+  : > "$LANES_SCRATCH/saw_staged"
+  lpid="$(sed -n "s/^pid=//p" logs/test.pid | head -1)"
+  kill -TERM "$lpid"
+'
+run 143; unchanged
+[[ -f "$scratch/saw_staged" ]] && grep -q 'SIGTERM' "$repo/logs/test.done" \
+  || fail 'verify_sigterm_revert: 事前ステージ後の SIGTERM 終了になっていない'
+git -C "$repo" diff --cached --quiet && [[ "$(< "$repo/owned.txt")" == '更新' ]] \
+  || fail 'verify_sigterm_revert: SIGTERM 途中終了で index が戻っていないか作業ツリーが消えた'
+
+setup verify_logdir_tamper_revert
+verify_cmd='
+  [[ "$(git show :owned.txt)" == "更新" ]] || exit 21
+  : > "$LANES_SCRATCH/saw_staged"
+  ln -s "$GEM_TEST_OUTSIDE" logs/tamper_link
+'
+run 5; unchanged; outside_unchanged 'logs/ 差し替え時の途中終了で外へ書いた'
+[[ -f "$scratch/saw_staged" && ! -e "$repo/logs/test.done" ]] \
+  || fail 'verify_logdir_tamper_revert: 差し替えられた logs/ に .done を書いた'
+git -C "$repo" diff --cached --quiet && [[ "$(< "$repo/owned.txt")" == '更新' ]] \
+  || fail 'verify_logdir_tamper_revert: logs/ 差し替え途中終了で index が戻っていない'
+
+# 検証中に作業ツリーの .git が別リポを指すように変わっても、起動時に確定した Git 管理領域だけを戻す
+setup verify_gitdir_pinned
+other_repo="$T/other-pinned-repo"
+git init -q -b main "$other_repo"; lanes_test_assert_repo "$other_repo"
+git -C "$other_repo" config user.name "Test User"; git -C "$other_repo" config user.email you@example.com
+git -C "$other_repo" config commit.gpgSign false
+print -r -- '別リポ初期' > "$other_repo/owned.txt"
+git -C "$other_repo" add owned.txt; git -C "$other_repo" commit -qm 'test: 別リポ'
+print -r -- '別リポステージ済み' > "$other_repo/owned.txt"; git -C "$other_repo" add owned.txt
+orig_gitdir="$(git -C "$repo" rev-parse --path-format=absolute --git-dir)"
+other_gitdir="$(git -C "$other_repo" rev-parse --path-format=absolute --git-dir)"
+verify_cmd="printf 'gitdir: %s\n' ${(q)other_gitdir} > .git && exit 9"
+run 7
+[[ "$(git -C "$other_repo" show :owned.txt)" == '別リポステージ済み' ]] \
+  || fail 'verify_gitdir_pinned: 別リポの index を書き換えた'
+git --git-dir="$orig_gitdir" --work-tree="$repo" diff --cached --quiet \
+  || fail 'verify_gitdir_pinned: 起動時の Git 管理領域の index が戻っていない'
+
+# 戻しに失敗したときは、値や中身を出さずに note と標準エラーへ記録する
+setup verify_unstage_fail_note
+orig_gitdir="$(git -C "$repo" rev-parse --path-format=absolute --git-dir)"
+verify_cmd=": > ${(q)orig_gitdir}/index.lock && exit 9"
+run 7
+rm -f -- "$orig_gitdir/index.lock"
+unchanged
+grep -qF 'index の戻しに失敗' "$repo/logs/test.done" \
+  && grep -qF 'index の戻しに失敗' "$T/verify_unstage_fail_note.log" \
+  || fail 'verify_unstage_fail_note: 戻し失敗が note と標準エラーに記録されていない'
 
 setup verify_edits_allowed; verify_cmd='! git diff --cached --quiet -- owned.txt && printf "整形済み\n" > owned.txt'; run 0; committed
 [[ "$(git -C "$repo" show HEAD:owned.txt)" == '整形済み' ]] || fail '検証コマンドが許可範囲内を書き換えた差分が commit に入っていない'
@@ -597,60 +716,121 @@ setup staged_inside; run 4; unchanged
 [[ ! -e "$scratch/verified" ]] || fail '検証前の index に変更がある前提崩れで検証へ進んだ'
 [[ "$(git -C "$repo" show :owned.txt)" == '既にステージ済み' && "$(< "$repo/owned.txt")" == '作業ツリー側' ]] \
   || fail '前提崩れ時に既存の index または作業ツリーを書き換えた'
-! grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" "$repo/logs/test.evidence.md" \
-  || fail 'staged_inside: 検証前の前提崩れで index 保持の note が付いた'
 
 setup ita_inside; scope=(--allow-path added.txt); run 4; unchanged
 [[ ! -e "$scratch/verified" ]] || fail '検証前の intent-to-add を検出せず検証へ進んだ'
 
-# add.ignoreErrors=true 設定時でも読めないファイルがあれば部分ステージせず止まる（検証前・保存直前の両方）
-setup prestage_ignore_errors
-git -C "$repo" config add.ignoreErrors true
-git -C "$repo" config add.ignore-errors true
+# 未追跡の入れ子のリポジトリが許可範囲にあれば、黙って読み飛ばさず検証の前に理由を出して止める
+for nrcase in nested_repo_untracked nested_repo_empty; do
+  setup "$nrcase"
+  scope=(--allow-path vendor/)
+  run 4; unchanged
+  [[ ! -e "$scratch/verified" ]] || fail "$nrcase: 入れ子のリポジトリで検証へ進んだ"
+  grep -q '未追跡の入れ子のリポジトリ' "$T/$nrcase.log" || fail "$nrcase: 入れ子のリポジトリで止めた理由が出ていない"
+done
+setup nested_repo_replace_tracked
+scope=(--allow-path owned.txt --allow-path owned.txt/)
+run 4; unchanged
+[[ ! -e "$scratch/verified" ]] && grep -q '未追跡の入れ子のリポジトリ' "$T/nested_repo_replace_tracked.log" \
+  || fail 'nested_repo_replace_tracked: 追跡ファイルを置き換えた入れ子リポジトリで検証前に理由を出して止まっていない'
+
+# 複数回の git add のうち 2 回目だけが失敗したとき、1 回目で入れた分も同じ仕組みで戻る（検証前・保存直前の両方）
+setup prestage_second_add_fail
+export GEM_TEST_ADD_COUNT="$T/prestage_add_count"
 scope=(--allow-path owned.txt --allow-path added.txt)
-run 4
-chmod 644 "$repo/added.txt" 2>/dev/null || true
-unchanged
-[[ ! -e "$scratch/verified" ]] || fail 'prestage_ignore_errors: 検証前ステージ失敗後に検証へ進んだ'
-git -C "$repo" diff --cached --quiet || fail 'prestage_ignore_errors: add.ignoreErrors=true で部分的に index へ入った'
-! grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" "$repo/logs/test.evidence.md" \
-  || fail 'prestage_ignore_errors: index が空なのに保持の note が付いた'
+GEM_TEST_FAIL_ADD_AT=2 run 4; unchanged
+unset GEM_TEST_ADD_COUNT
+[[ ! -e "$scratch/verified" ]] || fail 'prestage_second_add_fail: 検証前ステージ失敗後に検証へ進んだ'
+git -C "$repo" diff --cached --quiet && [[ "$(git -C "$repo" show :owned.txt)" == '元の内容' ]] \
+  || fail 'prestage_second_add_fail: 2 回目の git add 失敗時に 1 回目の削除が戻っていない'
+[[ ! -e "$repo/owned.txt" && "$(< "$repo/added.txt")" == '新規追加' ]] \
+  || fail 'prestage_second_add_fail: 作業ツリーの変更が失われた'
 
-setup prestage_delete_ignore_errors
-git -C "$repo" config add.ignoreErrors true
-scope=(--allow-path owned.txt --allow-path added.txt)
-run 4
-chmod 644 "$repo/added.txt" 2>/dev/null || true
-unchanged
-[[ ! -e "$scratch/verified" ]] || fail 'prestage_delete_ignore_errors: 検証前ステージ失敗後に検証へ進んだ'
-git -C "$repo" diff --cached --quiet || fail 'prestage_delete_ignore_errors: 削除と読めない新規が混ざるときに部分的に index へ入った'
-
-setup stage_ignore_errors
-git -C "$repo" config add.ignoreErrors true
-scope=(--allow-path owned.txt --allow-path added.txt --allow-path unreadable.txt)
-verify_cmd='printf "検証追加\n" > added.txt && printf "読めない\n" > unreadable.txt && chmod 000 unreadable.txt'
-run 4
-chmod 644 "$repo/unreadable.txt" 2>/dev/null || true
-unchanged
-[[ -z "$(git -C "$repo" ls-files -- added.txt unreadable.txt)" ]] || fail 'stage_ignore_errors: 保存直前ステージで部分的に index へ入った'
-[[ "$(git -C "$repo" show :owned.txt)" == '更新' ]] || fail 'stage_ignore_errors: 事前ステージ済みの index が消えた'
-grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" \
-  && grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.evidence.md" \
-  || fail 'stage_ignore_errors: 事前ステージ残存の note・証跡が無い'
-
-setup stage_force_ignore_errors
+setup stage_second_add_fail
 print -rl -- '*.ign' > "$repo/.gitignore"
 print -r -- '初期の追跡ファイル' > "$repo/tracked.ign"
 git -C "$repo" add -f .gitignore tracked.ign
 git -C "$repo" commit -qm 'test: 追跡済みの無視ファイル'; before="$(git -C "$repo" rev-parse HEAD)"
-git -C "$repo" config add.ignoreErrors true
+export GEM_TEST_ADD_COUNT="$T/stage_add_count"
 scope=(--allow-path tracked.ign --allow-path added.txt)
-verify_cmd='printf "検証追加\n" > added.txt && printf "読めない再生成\n" > tracked.ign && chmod 000 tracked.ign'
-run 4
-chmod 644 "$repo/tracked.ign" 2>/dev/null || true
-unchanged
-[[ -z "$(git -C "$repo" ls-files -- added.txt tracked.ign)" ]] \
-  || fail 'stage_force_ignore_errors: 通常追加と --force 追加が混ざるときに部分的に index へ入った'
+verify_cmd='printf "検証追加\n" > added.txt && printf "再生成\n" > tracked.ign'
+# 1 回目 = prestage の削除 (-u)、2 回目 = stage の通常追加 (-A)、3 回目 = stage の強制再追加 (-A --force) を失敗させる
+GEM_TEST_FAIL_ADD_AT=3 run 4; unchanged
+unset GEM_TEST_ADD_COUNT
+git -C "$repo" diff --cached --quiet && [[ "$(git -C "$repo" show :tracked.ign)" == '初期の追跡ファイル' ]] \
+  && [[ -z "$(git -C "$repo" ls-files -- added.txt)" ]] \
+  || fail 'stage_second_add_fail: 保存直前の 2 回目の git add 失敗時に先行ステージが戻っていない'
+
+# --force で確認済みのファイル以外（直前に置き換わった同名フォルダ配下の無視対象）が入ったら戻して EXIT:4 で止める
+setup stage_force_dir_race
+print -rl -- '*.ign' > "$repo/.gitignore"
+print -r -- '初期の追跡ファイル' > "$repo/tracked.ign"
+git -C "$repo" add -f .gitignore tracked.ign
+git -C "$repo" commit -qm 'test: --force フォルダ置換レース前提'; before="$(git -C "$repo" rev-parse HEAD)"
+scope=(--allow-path tracked.ign --allow-path tracked.ign/)
+verify_cmd='printf "再生成\n" > tracked.ign'
+GEM_TEST_FORCE_SWAP_DIR="$repo/tracked.ign" run 4; unchanged
+git -C "$repo" diff --cached --quiet \
+  && ! git -C "$repo" ls-files | grep -q '^tracked\.ign/' \
+  && [[ "$(git -C "$repo" show :tracked.ign)" == '初期の追跡ファイル' ]] \
+  || fail 'stage_force_dir_race: --force で混入した未確認ファイルと事前ステージが戻っていない'
+grep -q 'ステージ結果が確認済みの対象と一致しない' "$T/stage_force_dir_race.log" \
+  || fail 'stage_force_dir_race: 一致確認での停止理由が出ていない'
+
+# add.ignoreErrors=true 設定時でも読めないファイルがあれば部分ステージせず止まり、先行分も戻る。
+# 読めなくするのは chmod 000 なので、それでも読める（root など）環境では理由を出して省略する
+unread_probe="$T/unreadable-probe"
+print -r -- x > "$unread_probe"; chmod 000 "$unread_probe"
+if [[ -r "$unread_probe" ]]; then
+  partial_reasons+=("読み取りの権限を外しても読める（root など）ため、chmod 000 で読めないファイルを作る確かめを省略")
+else
+  setup prestage_ignore_errors
+  git -C "$repo" config add.ignoreErrors true
+  git -C "$repo" config add.ignore-errors true
+  scope=(--allow-path owned.txt --allow-path added.txt)
+  run 4
+  chmod 644 "$repo/added.txt" 2>/dev/null || true
+  unchanged
+  [[ ! -e "$scratch/verified" ]] || fail 'prestage_ignore_errors: 検証前ステージ失敗後に検証へ進んだ'
+  git -C "$repo" diff --cached --quiet || fail 'prestage_ignore_errors: add.ignoreErrors=true で部分的に index へ入った'
+
+  setup prestage_delete_ignore_errors
+  git -C "$repo" config add.ignoreErrors true
+  scope=(--allow-path owned.txt --allow-path added.txt)
+  run 4
+  chmod 644 "$repo/added.txt" 2>/dev/null || true
+  unchanged
+  [[ ! -e "$scratch/verified" ]] || fail 'prestage_delete_ignore_errors: 検証前ステージ失敗後に検証へ進んだ'
+  git -C "$repo" diff --cached --quiet || fail 'prestage_delete_ignore_errors: 削除と読めない新規が混ざるときに削除が残った'
+
+  setup stage_ignore_errors
+  git -C "$repo" config add.ignoreErrors true
+  scope=(--allow-path owned.txt --allow-path added.txt --allow-path unreadable.txt)
+  verify_cmd='printf "検証追加\n" > added.txt && printf "読めない\n" > unreadable.txt && chmod 000 unreadable.txt'
+  run 4
+  chmod 644 "$repo/unreadable.txt" 2>/dev/null || true
+  unchanged
+  git -C "$repo" diff --cached --quiet \
+    && [[ -z "$(git -C "$repo" ls-files -- added.txt unreadable.txt)" ]] \
+    || fail 'stage_ignore_errors: 保存直前ステージ失敗後に index が戻っていない'
+
+  setup stage_force_ignore_errors
+  print -rl -- '*.ign' > "$repo/.gitignore"
+  print -r -- '初期の追跡ファイル' > "$repo/tracked.ign"
+  git -C "$repo" add -f .gitignore tracked.ign
+  git -C "$repo" commit -qm 'test: 追跡済みの無視ファイル'; before="$(git -C "$repo" rev-parse HEAD)"
+  git -C "$repo" config add.ignoreErrors true
+  scope=(--allow-path tracked.ign --allow-path added.txt)
+  verify_cmd='printf "検証追加\n" > added.txt && printf "読めない再生成\n" > tracked.ign && chmod 000 tracked.ign'
+  run 4
+  chmod 644 "$repo/tracked.ign" 2>/dev/null || true
+  unchanged
+  git -C "$repo" diff --cached --quiet \
+    && [[ -z "$(git -C "$repo" ls-files -- added.txt)" ]] \
+    && [[ "$(git -C "$repo" show :tracked.ign)" == '初期の追跡ファイル' ]] \
+    || fail 'stage_force_ignore_errors: 通常追加と --force 追加が混ざるときの失敗後に index が戻っていない'
+fi
+rm -f -- "$unread_probe"
 
 # 起動時の HEAD で追跡していたファイルをレーンが消し、検証が同じ場所に作り直した場合は保存でき、未追跡の無視対象は入らない
 setup recreate_tracked_ignored
@@ -719,4 +899,5 @@ count=$((count + 1)); print -r -- "ok $count read_allow（スキルの形の実�
 got="$(HOME="$T/nohome" zsh -fc 'source "$1/_common.sh" >/dev/null 2>&1; lanes_gemini_read_allow ""' _ "$LANES_DIR")"
 [[ "$got" == '[]' ]] || { GEM_TEST_CASE=read_allow_none; fail "スキルのフォルダが無いのに許可がある: $got"; }
 count=$((count + 1)); print -r -- "ok $count read_allow_none（スキルのフォルダが無ければ空）"
+(( ! ${#partial_reasons} )) || print -r -- "LANES_PARTIAL: ${(j:・:)partial_reasons}"
 print -r -- "PASS: $count 件 / EXIT:0"
