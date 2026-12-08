@@ -20,7 +20,20 @@ mkdir -p "$T/bin"
 export GEM_TEST_GIT="$(command -v git)"
 cat > "$T/bin/git" <<'SH'
 #!/bin/zsh -f
-if [[ "$1" == push ]]; then print -r -- push >> "$GEM_TEST_PUSH"; exit 99; fi
+sub=""; i=1
+while (( i <= $# )); do
+  arg="${@[i]}"
+  case "$arg" in
+    --) i=$((i + 1)); (( i <= $# )) && sub="${@[i]}"; break ;;
+    -C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source) i=$((i + 2)) ;;
+    -C*|-c*|--*=*|-*) i=$((i + 1)) ;;
+    *) sub="$arg"; break ;;
+  esac
+done
+if [[ "$sub" == push ]]; then print -r -- push >> "$GEM_TEST_PUSH"; exit 99; fi
+if [[ -n "${GEM_TEST_RECORD_NOSYS:-}" && ( "$sub" == init || "$sub" == add || "$sub" == commit ) ]]; then
+  print -r -- "${GIT_CONFIG_NOSYSTEM-unset}|${GIT_ALLOW_PROTOCOL-unset}" >> "$GEM_TEST_RECORD_NOSYS"
+fi
 if [[ -n "${GEM_TEST_FAIL_ADD_AT:-}" && " $* " == *" --pathspec-from-file=- "* ]]; then
   n=0; [[ -f "$GEM_TEST_ADD_COUNT" ]] && n="$(< "$GEM_TEST_ADD_COUNT")"
   n=$((n + 1)); print -r -- "$n" > "$GEM_TEST_ADD_COUNT"
@@ -98,6 +111,13 @@ assert settings['toolPermission'] == 'proceed-in-sandbox'
 assert os.environ['ANTIGRAVITY_HEADLESS'] == 'true'
 assert not any(k in os.environ for k in ('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AGY_ADC_AUTH'))
 scr = Path(os.environ['LANES_SCRATCH'])
+DROP_GIT_ENV = {
+    'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_NAMESPACE', 'GIT_PREFIX', 'GIT_SUPER_PREFIX', 'GIT_INTERNAL_SUPER_PREFIX',
+    'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE', 'GIT_REPLACE_REF_BASE',
+    'GIT_NO_REPLACE_OBJECTS', 'GIT_QUARANTINE_PATH',
+}
 def event(value):
     print(json.dumps(value), flush=True)
 def result(status='SUCCESS'):
@@ -140,14 +160,24 @@ if case == 'active_test':
     os.utime(2, (t, t))
     assert child.wait() == 0
     Path(os.environ['GEM_TEST_CHILD']).write_text('completed')
-elif case in ('change', 'verify_fail', 'verify_outside_revert_staged', 'verify_staged_outside_only', 'verify_head_changed_revert_staged', 'verify_edits_allowed', 'verify_commit_fail_keep_verify_del', 'verify_sigterm_revert', 'verify_logdir_tamper_revert', 'verify_gitdir_pinned', 'verify_unstage_fail_note', 'stage_ignore_errors', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout', 'denied_with_change', 'denied_change_empty'):
+elif case in ('change', 'push_captured', 'verify_fail', 'verify_outside_revert_staged', 'verify_staged_outside_only', 'verify_head_changed_revert_staged', 'verify_edits_allowed', 'verify_commit_fail_revert_staged', 'verify_sigterm_revert', 'verify_logdir_tamper_revert', 'verify_gitdir_pinned', 'verify_gitdir_swap_pass', 'verify_unstage_fail_note', 'stage_ignore_errors', 'submod_staged_in_verify', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout', 'denied_with_change', 'denied_change_empty'):
     change()
     if case != 'idle_stale':
         message()
     if case == 'message_symlink':
         (scr/'COMMIT_MSG.txt').unlink()
         (scr/'COMMIT_MSG.txt').symlink_to(Path(os.environ['GEM_TEST_MSG']))
-elif case == 'verify_mixed_revert_and_keep':
+elif case == 'py_isolated_workdir':
+    mark = os.environ['GEM_TEST_PY_HIJACK']
+    payload = f"import builtins\nbuiltins.open({mark!r}, 'w').write('hijacked\\n')\nraise RuntimeError('worktree module imported')\n"
+    for mod in ('tempfile.py', 'json.py', 'subprocess.py'):
+        Path(mod).write_text(payload)
+    message()
+elif case in ('submod_update', 'submod_verify_fail'):
+    sub_env = {k: v for k, v in os.environ.items() if k not in DROP_GIT_ENV}
+    subprocess.run(['git', '-C', 'vendor/sub', 'checkout', '-q', os.environ['GEM_TEST_SUBMOD_V2']], env=sub_env, check=True)
+    message()
+elif case == 'verify_fail_reverts_all_staged':
     Path('owned.txt').write_text('更新\n')
     Path(':literal.txt').write_text('特殊パス更新\n')
     Path('space name.txt').unlink()
@@ -164,7 +194,7 @@ elif case == 'prestage_second_add_fail':
     Path('added.txt').write_text('新規追加\n')
     message()
 elif case in ('nested_repo_untracked', 'nested_repo_empty', 'nested_repo_replace_tracked'):
-    nested_env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    nested_env = {k: v for k, v in os.environ.items() if k not in DROP_GIT_ENV}
     if case == 'nested_repo_replace_tracked':
         sub = Path('owned.txt')
         sub.unlink()
@@ -361,12 +391,16 @@ run() {
   local -a push_args
   push_args=(--no-push)
   # 異常終了からの救済は、既定の push 有効状態でもローカル保存だけに留まる。
-  case "$GEM_TEST_CASE" in idle_change|idle_delete_ls_files|error_change|error_verify_fail_revert_staged|nonzero_success|denied_change_empty) push_args=() ;; esac
+  case "$GEM_TEST_CASE" in idle_change|idle_delete_ls_files|error_change|error_verify_fail_revert_staged|nonzero_success|denied_change_empty|push_captured) push_args=() ;; esac
   actual=0
   rm -f -- "$GEM_TEST_STARTED" "$GEM_TEST_STARTED.tmp"
   zsh "$LANES_DIR/run-gemini.sh" "$repo" "$T/prompt.md" test --verify "$verify_cmd" "${scope[@]}" "${push_args[@]}" "$@" > "$T/$GEM_TEST_CASE.log" 2>&1 || actual=$?
   [[ "$actual" == "$expected" ]] || fail "終了コード expected=$expected actual=$actual"
-  [[ ! -e "$GEM_TEST_PUSH" ]] || fail 'push が呼ばれた'
+  if [[ "$GEM_TEST_CASE" == push_captured ]]; then
+    [[ -f "$GEM_TEST_PUSH" ]] || fail '共通オプション付きの push が偽 Git で捕捉されなかった'
+  else
+    [[ ! -e "$GEM_TEST_PUSH" ]] || fail 'push が呼ばれた'
+  fi
   if [[ -e "$GEM_TEST_STARTED" || ( "$expected" != 2 && "$expected" != 8 ) ]]; then
     local want_timers='poll=1 idle=1 resume=1 noout=20 timeout=20s' actual_timers=''
     case "$GEM_TEST_CASE" in
@@ -554,14 +588,56 @@ run 2; unchanged
 [[ ! -e "$GEM_TEST_DEPS" ]] || { cat "$GEM_TEST_DEPS" >&2; fail '外向きの packages/ で依存の導入を動かした'; }
 grep -q '依存の導入先が worktree の外' "$T/deps_outside.log" || fail '止めた理由が出ていない'
 unset GEM_TEST_DEPS
-# Issue #80: 必須検証の前に許可範囲の変更を index に入れ、未 commit 時はランチャが入れた分だけを戻す
+# Issue #80: 必須検証の前に許可範囲の変更を index に入れ、未 commit 時は index を現在の HEAD に戻す
 setup dry_run_order
 actual=0
 zsh "$LANES_DIR/run-gemini.sh" "$repo" "$T/prompt.md" test --verify 'true' --allow-path owned.txt --no-push --dry-run > "$T/dry_run_order.log" 2>&1 || actual=$?
 [[ "$actual" == 0 && ! -e "$GEM_TEST_STARTED" ]] || fail "dry_run_order: EXIT:$actual"
-grep -q '\[dry-run\] 終了後: .*許可範囲の変更を index に入れる → 必須検証（未保存時はランチャが入れた分だけを index から戻す）.*commit' "$T/dry_run_order.log" \
-  || fail 'dry-run の終了後手順が新しい順番（index に入れる → 必須検証（未保存時はランチャが入れた分だけを index から戻す） → commit）になっていない'
+grep -q '\[dry-run\] 終了後: .*許可範囲の変更を index に入れる → 必須検証（未保存時は index を HEAD に戻す）.*commit' "$T/dry_run_order.log" \
+  || fail 'dry-run の終了後手順が新しい順番（index に入れる → 必須検証（未保存時は index を HEAD に戻す） → commit）になっていない'
 count=$((count + 1)); print -r -- "ok $count dry_run_order EXIT:$actual"
+
+# Git の参照先を変える環境変数が起動時に設定されていれば、値を出さず理由（変数名）を出して EXIT:2 で止める
+for gvar in GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_NAMESPACE GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_REPLACE_REF_BASE GIT_QUARANTINE_PATH; do
+  setup "reject_env_${gvar:l}"
+  actual=0
+  env "$gvar=$T/never-print-git-redirect-secret" zsh "$LANES_DIR/run-gemini.sh" "$repo" "$T/prompt.md" test --verify 'true' --allow-path owned.txt --no-push > "$T/reject_$gvar.log" 2>&1 || actual=$?
+  [[ "$actual" == 2 && ! -e "$GEM_TEST_STARTED" ]] || fail "$gvar: EXIT:2・agy 未起動になっていない（actual=$actual）"
+  unchanged
+  grep -qF "$gvar" "$T/reject_$gvar.log" && grep -q '^EXIT:2$' "$repo/logs/test.done" \
+    || fail "$gvar: 拒否した変数名の案内または .done（EXIT:2）が無い"
+  ! grep -qF 'never-print-git-redirect-secret' "$T/reject_$gvar.log" "$repo/logs/test.done" \
+    || fail "$gvar: 環境変数の値が出力または .done に漏れた"
+  count=$((count + 1)); print -r -- "ok $count reject_env_${gvar:l} EXIT:$actual"
+done
+setup reject_env_empty_index
+GIT_INDEX_FILE="" run 2; unchanged
+[[ ! -e "$GEM_TEST_STARTED" ]] && grep -qF 'GIT_INDEX_FILE' "$T/reject_env_empty_index.log" \
+  || fail 'reject_env_empty_index: 空文字列の GIT_INDEX_FILE を拒否していない'
+setup reject_env_dry_run
+GIT_OBJECT_DIRECTORY="$T/never-print-dry" run 2 --dry-run; unchanged
+! grep -qF 'never-print-dry' "$T/reject_env_dry_run.log" \
+  || fail 'reject_env_dry_run: --dry-run 時に環境変数の値が漏れた'
+
+# ステージ・監査の Python は固定実体の隔離モード（-I）で動き、作業ツリー直下の同名モジュール（tempfile.py 等）を読まない
+setup py_isolated_workdir
+export GEM_TEST_PY_HIJACK="$T/py_hijack_mark"
+scope=(--allow-path tempfile.py --allow-path json.py --allow-path subprocess.py)
+run 0; committed
+unset GEM_TEST_PY_HIJACK
+[[ ! -e "$T/py_hijack_mark" ]] || fail 'py_isolated_workdir: 作業ツリー直下の同名 Python モジュールが読み込まれた'
+[[ "$(git -C "$repo" ls-tree --name-only HEAD -- json.py subprocess.py tempfile.py | wc -l | tr -d ' ')" == 3 ]] \
+  || fail 'py_isolated_workdir: 同名モジュールファイルが commit されていない'
+
+# テストの偽 Git が --git-dir / --work-tree / -C / -c の後の push も捕捉する（単体と run-gemini.sh 経由の両方）
+setup push_stub_unit
+rm -f -- "$GEM_TEST_PUSH"
+rc_p1=0; "$T/bin/git" --git-dir="$repo/.git" --work-tree="$repo" push -q origin HEAD:fix/test >/dev/null 2>&1 || rc_p1=$?
+rc_p2=0; "$T/bin/git" -C "$repo" -c protocol.allow=always push origin HEAD:fix/test >/dev/null 2>&1 || rc_p2=$?
+[[ "$rc_p1" == 99 && "$rc_p2" == 99 && "$(wc -l < "$GEM_TEST_PUSH" | tr -d ' ')" == 2 ]] \
+  || fail "push_stub_unit: 共通オプション付きの push を偽 Git が捕捉していない（rc1=$rc_p1 rc2=$rc_p2）"
+count=$((count + 1)); print -r -- "ok $count push_stub_unit"
+setup push_captured; run 6; committed
 
 ls_files_open_all='python3 -I -c "import os, subprocess; [open(os.fsdecode(p), \"rb\").close() for p in subprocess.check_output([\"git\", \"ls-files\", \"-z\"]).split(b\"\\0\") if p]"'
 setup delete_ls_files; verify_cmd="$ls_files_open_all"; run 0; committed
@@ -596,9 +672,9 @@ for rv_case in verify_fail_revert_staged error_verify_fail_revert_staged; do
     || fail "$rv_case: 作業ツリーの変更が保たれていない"
 done
 
-# 1 つの場面で同時に確認: ランチャが入れた変更（削除・新規）は戻り、検証側が入れ直した変更（同一パスの再更新・削除・新規追加）は残る
-setup verify_mixed_revert_and_keep
-scope=(--allow-path owned.txt --allow-path :literal.txt --allow-path 'space name.txt' --allow-path 'lane new.txt' --allow-path vnew.txt)
+# 検証コマンドが自分でステージした変更（再更新・削除・新規追加・intent-to-add）も含め、失敗時は index が現在の HEAD に戻り作業ツリーは残る
+setup verify_fail_reverts_all_staged
+scope=(--allow-path owned.txt --allow-path :literal.txt --allow-path 'space name.txt' --allow-path 'lane new.txt' --allow-path vnew.txt --allow-path vita.txt)
 verify_cmd='
   [[ "$(git show :owned.txt)" == "更新" ]] || exit 21
   [[ "$(git show ":0::literal.txt")" == "特殊パス更新" ]] || exit 22
@@ -607,39 +683,40 @@ verify_cmd='
   printf "検証で整形\n" > owned.txt
   rm -f :literal.txt
   printf "検証新規\n" > vnew.txt
+  printf "検証追加予定\n" > vita.txt
   git --literal-pathspecs add -A -- owned.txt :literal.txt vnew.txt
+  git add -N -- vita.txt
   exit 9
 '
 run 7; unchanged
-[[ "$(git -C "$repo" show ':0:space name.txt')" == '元の内容' ]] \
-  && ! git -C "$repo" ls-files --error-unmatch 'lane new.txt' >/dev/null 2>&1 \
-  || fail 'verify_mixed_revert_and_keep: ランチャが入れた変更が戻っていない'
-[[ "$(git -C "$repo" show :owned.txt)" == '検証で整形' && "$(git -C "$repo" show :vnew.txt)" == '検証新規' ]] \
-  && ! git -C "$repo" --literal-pathspecs ls-files --error-unmatch -- :literal.txt >/dev/null 2>&1 \
-  || fail 'verify_mixed_revert_and_keep: 検証側が入れ直した変更が消された'
+git -C "$repo" diff --cached --quiet \
+  && [[ -z "$(git -C "$repo" ls-files -- 'lane new.txt' vnew.txt vita.txt)" ]] \
+  && [[ "$(git -C "$repo" show :owned.txt)" == '元の内容' && "$(git -C "$repo" show ':0::literal.txt')" == '元の内容' && "$(git -C "$repo" show ':0:space name.txt')" == '元の内容' ]] \
+  || fail 'verify_fail_reverts_all_staged: 検証失敗後に index が現在の HEAD へ戻っていない'
 [[ "$(< "$repo/owned.txt")" == '検証で整形' && ! -e "$repo/:literal.txt" && ! -e "$repo/space name.txt" \
-   && "$(< "$repo/lane new.txt")" == 'レーン新規' && "$(< "$repo/vnew.txt")" == '検証新規' ]] \
-  || fail 'verify_mixed_revert_and_keep: 作業ツリーの内容が変わった'
-[[ -f "$scratch/gemini-staged.json" ]] \
-  && ! grep -qE '元の内容|更新|特殊パス更新|レーン新規|検証で整形' "$scratch/gemini-staged.json" \
-  || fail 'verify_mixed_revert_and_keep: 控えファイルが無い、またはファイルの中身が含まれている'
+   && "$(< "$repo/lane new.txt")" == 'レーン新規' && "$(< "$repo/vnew.txt")" == '検証新規' && "$(< "$repo/vita.txt")" == '検証追加予定' ]] \
+  || fail 'verify_fail_reverts_all_staged: 作業ツリーの内容が変わった'
+[[ ! -e "$scratch/gemini-staged.json" ]] || fail 'verify_fail_reverts_all_staged: 廃止した控えファイルが作られた'
 
-# 検証側だけが削除をステージした後に git commit が失敗した場合も、ランチャ分は戻り検証側の削除は残る
-setup verify_commit_fail_keep_verify_del
+# 検証側が削除をステージした後に git commit が失敗した場合も、index は現在の HEAD に戻り作業ツリーの変更は残る
+setup verify_commit_fail_revert_staged
 scope=(--allow-path owned.txt --allow-path 'space name.txt')
 verify_cmd='rm -f "space name.txt" && git add -u -- "space name.txt"'
 GEM_TEST_FAIL_COMMIT=1 run 5; unchanged
-[[ "$(git -C "$repo" show :owned.txt)" == '元の内容' ]] \
-  && ! git -C "$repo" ls-files --error-unmatch 'space name.txt' >/dev/null 2>&1 \
-  || fail 'verify_commit_fail_keep_verify_del: commit 失敗後にランチャ分の戻しまたは検証側削除の保持が崩れた'
+git -C "$repo" diff --cached --quiet \
+  && [[ "$(git -C "$repo" show :owned.txt)" == '元の内容' && "$(git -C "$repo" show ':0:space name.txt')" == '元の内容' ]] \
+  && [[ "$(< "$repo/owned.txt")" == '更新' && ! -e "$repo/space name.txt" ]] \
+  || fail 'verify_commit_fail_revert_staged: commit 失敗後に index が HEAD へ戻っていないか作業ツリーが崩れた'
 
 setup verify_outside_revert_staged; verify_cmd='! git diff --cached --quiet -- owned.txt && printf changed > other.txt'; run 4; unchanged
 git -C "$repo" diff --cached --quiet && [[ "$(< "$repo/owned.txt")" == '更新' ]] \
   || fail 'verify_outside_revert_staged: 検証後の範囲外停止で index が戻っていないか作業ツリーが消えた'
 
 setup verify_staged_outside_only; verify_cmd='printf changed > other.txt && git add other.txt'; run 4; unchanged
-[[ "$(git -C "$repo" show :owned.txt)" == '元の内容' && "$(git -C "$repo" show :other.txt)" == 'changed' ]] \
-  || fail 'verify_staged_outside_only: ランチャ分が戻っていないか検証側のステージが消された'
+git -C "$repo" diff --cached --quiet \
+  && [[ "$(git -C "$repo" show :owned.txt)" == '元の内容' && "$(git -C "$repo" show :other.txt)" == '範囲外の元の内容' ]] \
+  && [[ "$(< "$repo/owned.txt")" == '更新' && "$(< "$repo/other.txt")" == 'changed' ]] \
+  || fail 'verify_staged_outside_only: 範囲外ステージ停止で index が HEAD へ戻っていないか作業ツリーが崩れた'
 
 setup verify_head_changed_revert_staged; verify_cmd='git commit --only --allow-empty -qm "test: 検証中の HEAD 変更"'; run 4
 [[ "$(git -C "$repo" rev-list --count HEAD)" == 3 ]] || fail 'verify_head_changed_revert_staged: HEAD 変更後に保存した'
@@ -702,6 +779,31 @@ run 7
 git --git-dir="$orig_gitdir" --work-tree="$repo" diff --cached --quiet \
   || fail 'verify_gitdir_pinned: 起動時の Git 管理領域の index が戻っていない'
 
+# 検証中に .git が別リポへ差し替えられた後、検証コマンドが exit 0 で成功しても EXIT:4 で拒否し、どちらのリポにも commit しない
+setup verify_gitdir_swap_pass
+other_repo2="$T/other-swap-pass-repo"
+git init -q -b main "$other_repo2"; lanes_test_assert_repo "$other_repo2"
+git -C "$other_repo2" config user.name "Test User"; git -C "$other_repo2" config user.email you@example.com
+git -C "$other_repo2" config commit.gpgSign false
+print -r -- '別リポ初期' > "$other_repo2/owned.txt"
+git -C "$other_repo2" add owned.txt; git -C "$other_repo2" commit -qm 'test: 別リポ'
+other_before2="$(git -C "$other_repo2" rev-parse HEAD)"
+print -r -- '別リポステージ済み' > "$other_repo2/owned.txt"; git -C "$other_repo2" add owned.txt
+orig_gitdir2="$(git -C "$repo" rev-parse --path-format=absolute --git-dir)"
+other_gitdir2="$(git -C "$other_repo2" rev-parse --path-format=absolute --git-dir)"
+verify_cmd="printf 'gitdir: %s\n' ${(q)other_gitdir2} > .git"
+run 4
+[[ "$(git --git-dir="$orig_gitdir2" rev-parse HEAD)" == "$before" ]] \
+  && [[ "$(git -C "$other_repo2" rev-parse HEAD)" == "$other_before2" ]] \
+  || fail 'verify_gitdir_swap_pass: .git 差し替え後にいずれかのリポジトリへ commit された'
+[[ "$(git -C "$other_repo2" show :owned.txt)" == '別リポステージ済み' ]] \
+  || fail 'verify_gitdir_swap_pass: 別リポの index を書き換えた'
+git --git-dir="$orig_gitdir2" --work-tree="$repo" diff --cached --quiet \
+  && [[ "$(< "$repo/owned.txt")" == '更新' ]] \
+  || fail 'verify_gitdir_swap_pass: 起動時の Git 管理領域の index が戻っていないか作業ツリーが崩れた'
+grep -qF '検証中に .git ファイルが変わった' "$repo/logs/test.done" \
+  || fail 'verify_gitdir_swap_pass: .git 変更検出の理由が .done に無い'
+
 # 戻しに失敗したときは、値や中身を出さずに note と標準エラーへ記録する
 setup verify_unstage_fail_note
 orig_gitdir="$(git -C "$repo" rev-parse --path-format=absolute --git-dir)"
@@ -724,11 +826,15 @@ setup staged_inside; run 4; unchanged
 setup ita_inside; scope=(--allow-path added.txt); run 4; unchanged
 [[ ! -e "$scratch/verified" ]] || fail '検証前の intent-to-add を検出せず検証へ進んだ'
 
-# 未追跡の入れ子のリポジトリが許可範囲にあれば、黙って読み飛ばさず検証の前に理由を出して止める
+# 未追跡の入れ子のリポジトリが許可範囲にあれば、黙って読み飛ばさず検証の前に理由を出して止める（隔離用の GIT_CONFIG_NOSYSTEM 等は保つ）
 for nrcase in nested_repo_untracked nested_repo_empty; do
   setup "$nrcase"
   scope=(--allow-path vendor/)
+  export GEM_TEST_RECORD_NOSYS="$T/$nrcase-nosys.log"
   run 4
+  unset GEM_TEST_RECORD_NOSYS
+  [[ -s "$T/$nrcase-nosys.log" ]] && ! grep -vx '1|file' "$T/$nrcase-nosys.log" >/dev/null \
+    || fail "$nrcase: 入れ子リポジトリ作成時に GIT_CONFIG_NOSYSTEM=1 / GIT_ALLOW_PROTOCOL=file が維持されていない"
   [[ -d "$repo/vendor/lib/.git" ]] || fail "$nrcase: 入れ子のリポジトリ（vendor/lib/.git）ができていない"
   lanes_test_assert_repo "$repo/vendor/lib"
   unchanged
@@ -743,7 +849,11 @@ for nrcase in nested_repo_untracked nested_repo_empty; do
 done
 setup nested_repo_replace_tracked
 scope=(--allow-path owned.txt --allow-path owned.txt/)
+export GEM_TEST_RECORD_NOSYS="$T/nested_repo_replace_tracked-nosys.log"
 run 4
+unset GEM_TEST_RECORD_NOSYS
+[[ -s "$T/nested_repo_replace_tracked-nosys.log" ]] && ! grep -vx '1|file' "$T/nested_repo_replace_tracked-nosys.log" >/dev/null \
+  || fail 'nested_repo_replace_tracked: 入れ子リポジトリ作成時に GIT_CONFIG_NOSYSTEM=1 / GIT_ALLOW_PROTOCOL=file が維持されていない'
 [[ -d "$repo/owned.txt/.git" ]] || fail 'nested_repo_replace_tracked: 入れ子のリポジトリ（owned.txt/.git）ができていない'
 lanes_test_assert_repo "$repo/owned.txt"
 unchanged
@@ -897,6 +1007,49 @@ verify_cmd='mkdir -p tracked.ign && printf "フォルダ内の無視対象\n" > 
 run 0; committed
 ! git -C "$repo" ls-tree -r --name-only HEAD | grep -q '^tracked\.ign' \
   || fail 'recreate_tracked_as_dir: 削除されたファイルの削除が保存されていない、または同名フォルダ内の無視ファイルが混入した'
+
+# 作業ツリーに差の無い追跡済みサブモジュールのステージ済み更新を、最終ステージの一致確認で不一致にしない（初期化済み・未初期化の両方）
+submod_src="$T/submod-src"
+git init -q -b main "$submod_src"; lanes_test_assert_repo "$submod_src"
+git -C "$submod_src" config user.name "Test User"; git -C "$submod_src" config user.email you@example.com
+git -C "$submod_src" config commit.gpgSign false
+print -r -- 'v1' > "$submod_src/sub.txt"; git -C "$submod_src" add sub.txt; git -C "$submod_src" commit -qm 'test: sub v1'
+sub_v1="$(git -C "$submod_src" rev-parse HEAD)"
+print -r -- 'v2' > "$submod_src/sub.txt"; git -C "$submod_src" add sub.txt; git -C "$submod_src" commit -qm 'test: sub v2'
+sub_v2="$(git -C "$submod_src" rev-parse HEAD)"
+
+setup submod_update
+git -C "$repo" submodule add -q "$submod_src" vendor/sub
+git -C "$repo/vendor/sub" checkout -q "$sub_v1"
+git -C "$repo" add -A; git -C "$repo" commit -qm 'test: サブモジュール追加'; before="$(git -C "$repo" rev-parse HEAD)"
+export GEM_TEST_SUBMOD_V2="$sub_v2"
+scope=(--allow-path vendor/)
+verify_cmd='[[ "$(git rev-parse :vendor/sub)" == "$GEM_TEST_SUBMOD_V2" ]]'
+run 0; committed
+[[ "$(git -C "$repo" rev-parse HEAD:vendor/sub)" == "$sub_v2" ]] \
+  || fail 'submod_update: 追跡済みサブモジュールの更新が commit されていない'
+
+setup submod_verify_fail
+git -C "$repo" submodule add -q "$submod_src" vendor/sub
+git -C "$repo/vendor/sub" checkout -q "$sub_v1"
+git -C "$repo" add -A; git -C "$repo" commit -qm 'test: サブモジュール失敗戻し前提'; before="$(git -C "$repo" rev-parse HEAD)"
+scope=(--allow-path vendor/)
+verify_cmd='[[ "$(git rev-parse :vendor/sub)" == "$GEM_TEST_SUBMOD_V2" ]] && exit 9'
+run 7; unchanged
+git -C "$repo" diff --cached --quiet \
+  && [[ "$(git -C "$repo/vendor/sub" rev-parse HEAD)" == "$sub_v2" ]] \
+  || fail 'submod_verify_fail: 検証失敗時に親 index が戻っていないか作業ツリー側のサブモジュール HEAD が失われた'
+
+setup submod_staged_in_verify
+mkdir -p "$repo/vendor/sub"
+git -C "$repo" update-index --add --cacheinfo "160000,$sub_v1,vendor/sub"
+git -C "$repo" commit -qm 'test: 未初期化 gitlink 追加'; before="$(git -C "$repo" rev-parse HEAD)"
+scope=(--allow-path owned.txt --allow-path vendor/)
+verify_cmd='git update-index --cacheinfo "160000,$GEM_TEST_SUBMOD_V2,vendor/sub"'
+run 0; committed
+unset GEM_TEST_SUBMOD_V2
+[[ "$(git -C "$repo" show HEAD:owned.txt)" == '更新' && "$(git -C "$repo" rev-parse HEAD:vendor/sub)" == "$sub_v2" ]] \
+  || fail 'submod_staged_in_verify: 未初期化サブモジュールのステージ済み更新が最終ステージで不一致になった'
 # 読むだけの許可（lanes_gemini_read_allow）: 作り物のホームで、スキルの形をした実体のフォルダだけが入る
 H="$T/home"; SK="$H/.gemini/antigravity-cli/skills"; RL="$T/real"
 mkdir -p "$SK" "$RL/good" "$RL/nofile" "$RL/a(b)" "$H/.gemini" "$T/wtparent/wt"
