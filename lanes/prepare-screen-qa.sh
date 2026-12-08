@@ -26,10 +26,11 @@ while (( $# )); do
 done
 [[ -n "$label" ]] || label="screen-qa"
 lanes_require_label "$label"
+lanes_python_require "$wt"
 
 # URL から認証情報やクエリを除き、接続先名（host/owner/repo 等）だけを取り出す
 sanitize_origin_name() {
-  python3 - "${1:-}" <<'PY'
+  "$LANES_PY" -I - "${1:-}" <<'PY'
 import re, sys
 from urllib.parse import urlsplit
 
@@ -110,7 +111,7 @@ if [[ -n "$viewpoints" ]]; then
 fi
 
 if [[ -n "$url" ]]; then
-  url="$(python3 - "$url" <<'PY'
+  url="$("$LANES_PY" -I - "$url" <<'PY'
 import re, sys
 from urllib.parse import urlsplit, urlunsplit
 raw = sys.argv[1].strip()

@@ -111,6 +111,10 @@ if [[ -n "$QA_PROMPT" ]]; then
   lanes_require_prompt "$QA_PROMPT"
 fi
 if [[ -d "$FEATURE_WT" ]]; then
+  _top="$(git -C "$FEATURE_WT" rev-parse --path-format=absolute --show-toplevel 2>/dev/null || true)"
+  [[ -z "$_top" ]] || FEATURE_WT="$_top"
+  unset _top
+  lanes_python_require "$FEATURE_WT"
   lanes_require_worktree "$FEATURE_WT"
   FEATURE_WT="$(git -C "$FEATURE_WT" rev-parse --path-format=absolute --show-toplevel)"
   _common_dir="$(git -C "$FEATURE_WT" rev-parse --path-format=absolute --git-common-dir)"
@@ -121,6 +125,7 @@ if [[ -d "$FEATURE_WT" ]]; then
 else
   [[ -n "$MAIN_OVERRIDE" && "$HEAD_OVERRIDE" =~ '^[0-9a-fA-F]{40}$' ]] || lanes_die "削除済み feature は --main-checkout と --feature-head（40桁）が必要"
   MAIN_CHECKOUT="${MAIN_OVERRIDE:A}"
+  lanes_python_require "$MAIN_CHECKOUT"
   lanes_require_worktree "$MAIN_CHECKOUT"
   FEATURE_HEAD="$(git -C "$MAIN_CHECKOUT" rev-parse --verify "$HEAD_OVERRIDE^{commit}")" || lanes_die "指定した feature HEAD が無い"
 fi
@@ -190,7 +195,7 @@ _resolve_merged_pr() {
   PR_NUMBER=""; PR_TITLE=""; PR_URL=""; PR_BASE=""; CHANGED_FILES=(); CHANGED_FILES_NOTE=""
   local api_json="" parsed="" list_json=""
   [[ -n "$REPO_SLUG" ]] && api_json="$(gh api -H 'Accept: application/vnd.github+json' "repos/${REPO_SLUG}/commits/${FEATURE_HEAD}/pulls" 2>/dev/null || true)"
-  parsed="$(print -r -- "$api_json" | python3 -c '
+  parsed="$(print -r -- "$api_json" | "$LANES_PY" -I -c '
 import json,sys
 try: data=json.load(sys.stdin)
 except (ValueError,TypeError): sys.exit(0)
@@ -205,7 +210,7 @@ if len(candidates)==1:
   if [[ -z "$parsed" && -n "$REPO_SLUG" ]]; then
     list_json="$(gh pr list -R "$REPO_SLUG" --base "$BASE_BRANCH" --state merged --limit 100 --json number,title,url,mergeCommit,headRefOid,baseRefOid 2>/dev/null || true)"
     # パイプ左辺への環境変数代入では Python に届かないため、固定値は引数で渡す。
-    parsed="$(print -r -- "$list_json" | python3 -c '
+    parsed="$(print -r -- "$list_json" | "$LANES_PY" -I -c '
 import json,sys
 try: data=json.load(sys.stdin)
 except (ValueError,TypeError): sys.exit(0)
@@ -279,7 +284,7 @@ _default_label() { print -r -- "qa-auto-${PR_NUMBER:-${MERGE_SHA[1,12]}}"; }
 # 未起動 QA の巻き戻し用。無視された追加物も含め、別の処理が触った場所は撤去しない。
 # 依存（node_modules/）はここで入れた生成物なので比較から外す（巨大な木を毎回読まない）。
 _pending_qa_snapshot() {
-  python3 - "$QA_WORKTREE" <<'PY_PENDING'
+  "$LANES_PY" -I - "$QA_WORKTREE" <<'PY_PENDING'
 import hashlib, os, pathlib, stat, subprocess, sys
 root = pathlib.Path(sys.argv[1])
 def git(*args):
@@ -309,7 +314,7 @@ PY_PENDING
 
 # 親リンクも解決し、書き込み先が QA 専用 worktree 内に収まる場合だけ準備を続ける。
 _qa_require_local_path() {
-  python3 - "$QA_WORKTREE" "$1" <<'PY_QA_PATH' || { print -u2 -- "QA 領域外／解決不能の準備先: $1"; return 1; }
+  "$LANES_PY" -I - "$QA_WORKTREE" "$1" <<'PY_QA_PATH' || { print -u2 -- "QA 領域外／解決不能の準備先: $1"; return 1; }
 import pathlib, sys
 try:
     root = pathlib.Path(sys.argv[1]).resolve(strict=True)
@@ -463,7 +468,7 @@ _sweep_finished_qa() {
     done
     print -r -- "終わった QA worktree を後片付け: $qpath（${(j:, :)summaries}）"
     (( ! ${#alerts} )) || print -r -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: $qpath（${(j:, :)alerts}）— 未対応ならログ（退避先、後片付け停止時は元の logs/）を確認して対処する"
-    rc=0; zsh -f "$SCRIPT_DIR/cleanup-after-merge.sh" "$qpath" --apply || rc=$?
+    rc=0; LANES_PY_FIXED="$LANES_PY" zsh -f "$SCRIPT_DIR/cleanup-after-merge.sh" "$qpath" --apply || rc=$?
     if (( rc == 0 )); then n=$(( n + 1 )); else print -u2 -- "注意: QA worktree の後片付けが EXIT:$rc で止まった（残したまま進む）: $qpath"; fi
   done
   (( n == 0 )) || print -- "終わった QA worktree ${n} 件を後片付けした（ログは退避先へ）"
@@ -509,7 +514,7 @@ if (( ! IS_MAIN )) && [[ "${PWD:A}/" == "$FEATURE_WT/"* ]]; then
   lanes_die "cwd が削除対象 feature-worktree の中。cd $MAIN_CHECKOUT してから再実行する"
 fi
 cd "$MAIN_CHECKOUT"
-if (( SKIP_QA )); then exec "${CLEANUP_CMD[@]}"; fi
+if (( SKIP_QA )); then LANES_PY_FIXED="$LANES_PY" exec "${CLEANUP_CMD[@]}"; fi
 
 _sweep_finished_qa
 # 本体の統合先の枝の未送信履歴や未保存変更を変更せず、共有先由来の固定履歴だけを展開する。
@@ -536,7 +541,7 @@ fi
 # プロンプトの複製が完了してから feature を削除する。
 pending_snapshot="$(_pending_qa_snapshot)" || lanes_die "未起動 QA の内容を確認できない"
 cleanup_rc=0
-"${CLEANUP_CMD[@]}" || cleanup_rc=$?
+LANES_PY_FIXED="$LANES_PY" "${CLEANUP_CMD[@]}" || cleanup_rc=$?
 if (( cleanup_rc == 8 )); then
   # scratch の保全だけが残った。一覧と手順は cleanup-after-merge.sh が出している。QA は止めない。
   print -u2 -- "注意: feature の scratch を保全したまま QA へ進む（上の一覧を手順に沿って確認してから手で削除する）"
@@ -563,9 +568,9 @@ print -- "== run-qa.sh: $QA_WORKTREE / $LABEL =="
 if (( AFTER_MERGE_DETACH_QA )); then
   launch_log="$QA_WORKTREE/logs/${LABEL}.launch.log"
   _qa_require_local_path "$launch_log" || lanes_die "QA 起動ログの保存先が不正"
-  qa_pid="$("$SCRIPT_DIR/detach-run.sh" "$launch_log" zsh -f "$SCRIPT_DIR/run-qa.sh" "$QA_WORKTREE" "$LOCAL_PROMPT" "$LABEL")"
+  qa_pid="$(LANES_PY_FIXED="$LANES_PY" "$SCRIPT_DIR/detach-run.sh" "$launch_log" zsh -f "$SCRIPT_DIR/run-qa.sh" "$QA_WORKTREE" "$LOCAL_PROMPT" "$LABEL")"
   print -- "QA 起動要求 pid=$qa_pid label=$LABEL / launch-log: $launch_log"
   print -- "lanes-status.sh $QA_WORKTREE $LABEL で RUNNING/DONE を確認する"
   exit 0
 fi
-exec zsh -f "$SCRIPT_DIR/run-qa.sh" "$QA_WORKTREE" "$LOCAL_PROMPT" "$LABEL"
+LANES_PY_FIXED="$LANES_PY" exec zsh -f "$SCRIPT_DIR/run-qa.sh" "$QA_WORKTREE" "$LOCAL_PROMPT" "$LABEL"

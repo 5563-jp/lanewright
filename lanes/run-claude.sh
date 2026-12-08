@@ -124,7 +124,7 @@ LANES_CHILD=""
 elapsed=$(( ($(date +%s) - t0) / 60 ))
 head_after="$(git rev-parse --short=12 HEAD)"
 # 最終テキストを log 末尾へ（result イベントがあれば）
-python3 - "$json" "$log" <<'PY' || true
+"$LANES_PY" -I - "$json" "$log" <<'PY' || true
 import json, pathlib, sys
 src, dst = sys.argv[1], sys.argv[2]
 raw = pathlib.Path(src).read_text(encoding="utf-8", errors="replace")

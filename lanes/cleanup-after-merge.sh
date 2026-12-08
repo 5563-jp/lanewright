@@ -60,6 +60,12 @@ missing_wt=0
 if [[ ! -d "$wt" ]]; then
   missing_wt=1; wt="${wt:A}"
 else
+  _top="$(git -C "$wt" rev-parse --path-format=absolute --show-toplevel 2>/dev/null || true)"
+  [[ -z "$_top" ]] || wt="$_top"
+  unset _top
+fi
+lanes_python_require "$wt"
+if (( ! missing_wt )); then
   lanes_require_worktree "$wt"
   wt="$(git -C "$wt" rev-parse --path-format=absolute --show-toplevel)"
 fi   # サブディレクトリを渡されても toplevel に正規化
@@ -67,7 +73,7 @@ say() { if (( apply )); then print -- "[apply] $*"; else print -- "[dry-run] $*"
 g() { git -c core.quotePath=false -C "$wt" "$@"; }                       # 非 ASCII ファイル名をそのまま出す
 
 # 生存情報は worktree と削除する scratch の外に置く。途中で worktree が消えても再確認できる。
-guard_key="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$wt")"
+guard_key="$("$LANES_PY" -I -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$wt")"
 guard_dir="$LANES_SCRATCH_ROOT/.cleanup-guards/$guard_key"
 [[ "${guard_dir:A}/" != "${wt:A}/"* ]] || lanes_die "生存情報の退避先が削除対象の中にある"
 check_active_lanes() {
@@ -78,7 +84,7 @@ check_active_lanes() {
       blocked=1
       if (( apply )) && [[ "${pf:h}" != "$guard_dir" ]]; then
         mkdir -p "$guard_dir"
-        key="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$pf")"
+        key="$("$LANES_PY" -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$pf")"
         saved="$guard_dir/$key.pid"
         cp -p "$pf" "$saved"
       fi
@@ -94,7 +100,7 @@ stop_scratch_pg() {
   local pmf="$1" pgctl
   pgctl="$(command -v pg_ctl 2>/dev/null || true)"
   [[ -n "$pgctl" ]] || pgctl="$(print -l /opt/homebrew/opt/postgresql@*/bin/pg_ctl(N) /usr/local/opt/postgresql@*/bin/pg_ctl(N) | tail -1)"
-  python3 - "$pmf" "$apply" "$pgctl" <<'PG'
+  "$LANES_PY" -I - "$pmf" "$apply" "$pgctl" <<'PG'
 import calendar, datetime, os, pathlib, subprocess, sys, time
 pmf, apply, pgctl = pathlib.Path(sys.argv[1]), sys.argv[2] == "1", sys.argv[3]
 env = dict(os.environ, LC_ALL="C", TZ="UTC")

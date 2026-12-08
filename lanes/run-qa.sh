@@ -71,7 +71,7 @@ scratch_rule="$(lanes_scratch_rule "$scratch_path")"
 
 # テンプレ + 案件固有プロンプトを結合して、実際に渡した全文を残す。結合した全文は標準出力に出し、書くのは lanes_write_file
 # （待たずに開いて普通のファイルか確かめてから書く。dry-run の書き先が FIFO・リンクに差し替えられても止まらない・辿らない。断れば 2 で終わり、set -e で止まる）
-python3 - "$template" "$prompt" "$wt" "$branch" "$head" "$base" "$mode" "$(lanes_now)" "$scratch_rule" "$scratch_path" <<'PY' | lanes_write_file "$final"
+"$LANES_PY" -I - "$template" "$prompt" "$wt" "$branch" "$head" "$base" "$mode" "$(lanes_now)" "$scratch_rule" "$scratch_path" <<'PY' | lanes_write_file "$final"
 import sys, pathlib
 tpl, case, wt, branch, head, base, mode, date, rule, scratch = sys.argv[1:11]
 t = pathlib.Path(tpl).read_text(encoding="utf-8")
@@ -104,7 +104,7 @@ cd "$wt"
 # 状態の記号だけでなく、履歴・索引・各ファイルの内容/種類/実行権限を記録する。
 # 既存の未保存変更が同じ M のまま書き換えられても検出する。実値は保存しない。
 qa_snapshot() {
-  python3 - "$wt" "$1" "$label" <<'SNAP'
+  "$LANES_PY" -I - "$wt" "$1" "$label" <<'SNAP'
 import hashlib, json, os, pathlib, stat, subprocess, sys
 root, out, label = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 def git(*args):
@@ -162,7 +162,7 @@ before_sum="$(shasum -a 256 < "$before")" || lanes_die "QA 開始時の写しの
 # QA も Bash 付きのツール集合で動くので、Claude レビューと同じく git の管理フォルダ側（共通の config・config.worktree・hooks・
 # info/attributes・タグ・stash）も前後で比べる
 guard_before="$(rvd_git_guard "$wt")" || lanes_die "QA 開始時の git 管理フォルダの確認に失敗"
-python3 - "$before" "$head" <<'EXPECTED' || lanes_die "QA 準備中に対象履歴が変化した"
+"$LANES_PY" -I - "$before" "$head" <<'EXPECTED' || lanes_die "QA 準備中に対象履歴が変化した"
 import json, sys
 sys.exit(0 if json.load(open(sys.argv[1]))["HEAD"] == sys.argv[2] else 1)
 EXPECTED
@@ -182,7 +182,7 @@ elapsed=$(( ($(date +%s) - t0) / 60 ))
 # stream-json（1 行 1 イベント）から最後の result イベントを抜いて本文にする。旧形式（単一 JSON）にも対応。
 # result が無ければ exit 4（完走せず）: 生を本文に残すが、途中の tool_result 等から VERDICT を拾わない
 conv_rc=0
-python3 - "$json" "$log" <<'PY' || conv_rc=$?
+"$LANES_PY" -I - "$json" "$log" <<'PY' || conv_rc=$?
 import json, sys, pathlib
 src, dst = sys.argv[1], sys.argv[2]
 raw = pathlib.Path(src).read_text(encoding="utf-8", errors="replace")
@@ -235,7 +235,7 @@ qa_snapshot "$after" || lanes_die "QA 終了時の内容を記録できない"
 before_ok=1
 [[ -f "$before" && ! -L "$before" && "$(shasum -a 256 < "$before" 2>/dev/null)" == "$before_sum" ]] || before_ok=0
 guard_after="$(rvd_git_guard "$wt")" || guard_after=ERROR
-touched="$(python3 - "$before" "$after" <<'COMPARE'
+touched="$("$LANES_PY" -I - "$before" "$after" <<'COMPARE'
 import json, sys
 a, b = (json.load(open(p)) for p in sys.argv[1:])
 for key in ("HEAD", "branch", "index"):

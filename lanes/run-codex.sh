@@ -76,7 +76,7 @@ if [[ "$CODEX_IMPL_SANDBOX" == workspace-write ]]; then
   else
     git_roots=("${git_dir:A}" "${git_common:A}/objects" "${git_common:A}/refs" "${git_common:A}/logs")
   fi
-  roots="$(python3 -c 'import json, sys; print(json.dumps(sorted(set(sys.argv[1:]))))' "${git_roots[@]}")"
+  roots="$("$LANES_PY" -I -c 'import json, sys; print(json.dumps(sorted(set(sys.argv[1:]))))' "${git_roots[@]}")"
   sandbox_args+=(-c "sandbox_workspace_write.writable_roots=$roots")
 fi
 
