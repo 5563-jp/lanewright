@@ -184,8 +184,10 @@ if mode in ('prestage', 'stage') and paths:
     steps = [step for step in ((('-u',), delete_add), (('-A',), normal_add), (('-A', '--force'), force_add)) if step[1]]
     if steps:
         step_raw_set = {os.fsencode(p) for _, items in steps for p in items}
+        if mode == 'prestage':
+            print('STAGE', flush=True)
         # パス指定の特殊構文と部分成功を無効にし、確認した変更だけをステージする。
-        # 削除は add -u で入れ、途中の失敗や想定外のステージ分は終了時の reset -q で HEAD に戻す。
+        # 削除は add -u で入れ、途中の失敗や想定外のステージ分は終了時の read-tree HEAD で戻す。
         for flags, items in steps:
             subprocess.run(
                 [*base_git, '-c', 'add.ignoreErrors=false', '--literal-pathspecs',
@@ -198,11 +200,17 @@ if mode in ('prestage', 'stage') and paths:
 print(len(paths))
 PY
 }
+gem_prestage() {
+  local line
+  gem_changes prestage | while IFS= read -r line; do
+    if [[ "$line" == STAGE ]]; then gem_need_reset=1; fi
+  done
+}
 gem_unstage_cleanup() {
   (( ZSH_SUBSHELL )) && return 0
   (( gem_need_reset && ! committed && ! gem_unstage_done )) || return 0
   gem_unstage_done=1
-  if [[ -z "$gitdir" || -z "$wt" ]] || ! git --git-dir="$gitdir" --work-tree="$wt" -c submodule.recurse=false reset -q >/dev/null 2>&1; then
+  if [[ -z "$gitdir" || -z "$wt" ]] || ! git --git-dir="$gitdir" --work-tree="$wt" -c submodule.recurse=false read-tree HEAD >/dev/null 2>&1; then
     print -u2 -- "[run-gemini] index の戻しに失敗（作業ツリーの変更は残している）"
     return 1
   fi
@@ -684,11 +692,11 @@ fi
 verify_line="未実施（前段で失敗）"; verified=0
 vlog="$logdir/$label.verify.log"
 if (( rc == 0 || (rc == 3 && changes > 0) )); then
-  gem_need_reset=1
-  if (( changes > 0 )) && ! gem_changes prestage >/dev/null; then
+  if (( changes > 0 )) && ! gem_prestage; then
     rc=4; verify_line="未実施（検証前のステージに失敗）"; note="検証前のステージに失敗 → commit しない"
   else
     lanes_rotate_log "$vlog"
+    gem_need_reset=1
     vt0=$(date +%s); vrc=0
     ( cd "$wt" && zsh -c "$verify" ) > "$vlog" 2>&1 || vrc=$?
     lanes_logdir_check

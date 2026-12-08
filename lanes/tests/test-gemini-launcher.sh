@@ -44,6 +44,14 @@ if [[ -n "${GEM_TEST_FORCE_SWAP_DIR:-}" && " $* " == *" --force "* && " $* " == 
   mkdir -p "$GEM_TEST_FORCE_SWAP_DIR"
   print -r -- '未確認の無視対象' > "$GEM_TEST_FORCE_SWAP_DIR/extra.ign"
 fi
+if [[ -n "${GEM_TEST_STAGE_AFTER_PRECHECK_AT:-}" && -f "${GEM_TEST_STARTED:-}" && "$sub" == status && " $* " == *" --porcelain=v1 "* ]]; then
+  n=0; [[ -f "$GEM_TEST_STATUS_COUNT" ]] && n="$(< "$GEM_TEST_STATUS_COUNT")"
+  n=$((n + 1)); print -r -- "$n" > "$GEM_TEST_STATUS_COUNT"
+  if [[ "$n" == "$GEM_TEST_STAGE_AFTER_PRECHECK_AT" ]]; then
+    print -r -- '利用者ステージ' > "$GEM_TEST_STAGE_FILE"
+    "$GEM_TEST_GIT" -C "${GEM_TEST_STAGE_FILE:h}" --literal-pathspecs add -- "${GEM_TEST_STAGE_FILE:t}"
+  fi
+fi
 if [[ "${GEM_TEST_FAIL_COMMIT:-0}" == 1 && " $* " == *" commit "* && " $* " == *" -F "* ]]; then
   exit 128
 fi
@@ -160,7 +168,7 @@ if case == 'active_test':
     os.utime(2, (t, t))
     assert child.wait() == 0
     Path(os.environ['GEM_TEST_CHILD']).write_text('completed')
-elif case in ('change', 'push_captured', 'verify_fail', 'verify_outside_revert_staged', 'verify_staged_outside_only', 'verify_head_changed_revert_staged', 'verify_edits_allowed', 'verify_commit_fail_revert_staged', 'verify_sigterm_revert', 'verify_logdir_tamper_revert', 'verify_gitdir_pinned', 'verify_gitdir_swap_pass', 'verify_unstage_fail_note', 'stage_ignore_errors', 'submod_staged_in_verify', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout', 'denied_with_change', 'denied_change_empty'):
+elif case in ('change', 'py_pinned_executable', 'push_captured', 'verify_fail', 'verify_fail_preserves_orig_head', 'prestage_reject_preserves_index', 'verify_outside_revert_staged', 'verify_staged_outside_only', 'verify_head_changed_revert_staged', 'verify_edits_allowed', 'verify_commit_fail_revert_staged', 'verify_sigterm_revert', 'verify_logdir_tamper_revert', 'verify_gitdir_pinned', 'verify_gitdir_swap_pass', 'verify_unstage_fail_note', 'stage_ignore_errors', 'submod_staged_in_verify', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout', 'denied_with_change', 'denied_change_empty'):
     change()
     if case != 'idle_stale':
         message()
@@ -629,6 +637,32 @@ unset GEM_TEST_PY_HIJACK
 [[ "$(git -C "$repo" ls-tree --name-only HEAD -- json.py subprocess.py tempfile.py | wc -l | tr -d ' ')" == 3 ]] \
   || fail 'py_isolated_workdir: 同名モジュールファイルが commit されていない'
 
+# 事前ステージ・最終ステージ・書き込み監査のいずれも、PATH の python3 ではなく LANES_PY に固定した実行ファイルを -I 付きで使う
+setup py_pinned_executable
+real_py="$(command -v python3)"
+pinned_py="$T/pinned-python-entry"
+pinned_log="$T/pinned-python.log"
+cat > "$pinned_py" <<SH
+#!/bin/zsh -f
+if [[ "\${1:-}" == "-I" && "\${2:-}" == "-" ]]; then
+  if [[ "\${3:-}" == */gemini-audit.txt ]]; then
+    print -r -- "audit" >> ${(q)pinned_log}
+  elif [[ "\${5:-}" == (initial|precheck|prestage|check|stage) ]]; then
+    print -r -- "changes:\$5" >> ${(q)pinned_log}
+  fi
+fi
+exec ${(q)real_py} "\$@"
+SH
+chmod +x "$pinned_py"
+export LANES_PY_FIXED="$pinned_py"
+run 0
+unset LANES_PY_FIXED
+committed
+grep -qx 'changes:prestage' "$pinned_log" \
+  && grep -qx 'changes:stage' "$pinned_log" \
+  && grep -qx 'audit' "$pinned_log" \
+  || fail 'py_pinned_executable: 事前ステージ・最終ステージ・書き込み監査のいずれかが固定した LANES_PY（-I）を通っていない'
+
 # テストの偽 Git が --git-dir / --work-tree / -C / -c の後の push も捕捉する（単体と run-gemini.sh 経由の両方）
 setup push_stub_unit
 rm -f -- "$GEM_TEST_PUSH"
@@ -697,6 +731,30 @@ git -C "$repo" diff --cached --quiet \
    && "$(< "$repo/lane new.txt")" == 'レーン新規' && "$(< "$repo/vnew.txt")" == '検証新規' && "$(< "$repo/vita.txt")" == '検証追加予定' ]] \
   || fail 'verify_fail_reverts_all_staged: 作業ツリーの内容が変わった'
 [[ ! -e "$scratch/gemini-staged.json" ]] || fail 'verify_fail_reverts_all_staged: 廃止した控えファイルが作られた'
+
+# 失敗時の後始末は index だけを HEAD に戻し、直前のマージ等の目印（ORIG_HEAD）や MERGE_HEAD を上書き・削除しない
+setup verify_fail_preserves_orig_head
+git -C "$repo" checkout -qb side-merge
+print -r -- '別枝の変更' > "$repo/side.txt"
+git -C "$repo" add side.txt
+git -C "$repo" commit -qm 'test: マージ用の別枝'
+git -C "$repo" checkout -q fix/test
+pre_merge_head="$(git -C "$repo" rev-parse HEAD)"
+git -C "$repo" merge -q --no-ff side-merge -m 'test: 直前のマージ'
+before="$(git -C "$repo" rev-parse HEAD)"
+orig_head_before="$(git -C "$repo" rev-parse ORIG_HEAD)"
+[[ "$orig_head_before" == "$pre_merge_head" && "$orig_head_before" != "$before" ]] \
+  || fail 'verify_fail_preserves_orig_head: 前提の ORIG_HEAD がマージ前の HEAD を指していない'
+orig_gitdir="$(git -C "$repo" rev-parse --path-format=absolute --git-dir)"
+verify_cmd="printf '%s\n' ${(q)pre_merge_head} > ${(q)orig_gitdir}/MERGE_HEAD && exit 9"
+run 7; unchanged
+[[ "$(git -C "$repo" rev-parse ORIG_HEAD)" == "$orig_head_before" ]] \
+  && [[ -f "$orig_gitdir/MERGE_HEAD" && "$(< "$orig_gitdir/MERGE_HEAD")" == "$pre_merge_head" ]] \
+  || fail 'verify_fail_preserves_orig_head: 後始末が ORIG_HEAD または MERGE_HEAD を書き換えた'
+rm -f -- "$orig_gitdir/MERGE_HEAD"
+git -C "$repo" diff --cached --quiet \
+  && [[ "$(git -C "$repo" show :owned.txt)" == '元の内容' && "$(< "$repo/owned.txt")" == '更新' ]] \
+  || fail 'verify_fail_preserves_orig_head: index が HEAD に戻っていないか作業ツリーの変更が失われた'
 
 # 検証側が削除をステージした後に git commit が失敗した場合も、index は現在の HEAD に戻り作業ツリーの変更は残る
 setup verify_commit_fail_revert_staged
@@ -825,6 +883,22 @@ setup staged_inside; run 4; unchanged
 
 setup ita_inside; scope=(--allow-path added.txt); run 4; unchanged
 [[ ! -e "$scratch/verified" ]] || fail '検証前の intent-to-add を検出せず検証へ進んだ'
+
+# 最初の範囲検査（precheck）の後・事前ステージ（prestage）の git add 開始前に別処理がファイルをステージして止まったときは、利用者の index を戻さない
+setup prestage_reject_preserves_index
+export GEM_TEST_STATUS_COUNT="$T/prestage_reject_status_count"
+export GEM_TEST_STAGE_AFTER_PRECHECK_AT=2
+export GEM_TEST_STAGE_FILE="$repo/:literal.txt"
+scope=(--allow-path owned.txt --allow-path :literal.txt)
+run 4; unchanged
+unset GEM_TEST_STATUS_COUNT GEM_TEST_STAGE_AFTER_PRECHECK_AT GEM_TEST_STAGE_FILE
+[[ ! -e "$scratch/verified" ]] || fail 'prestage_reject_preserves_index: 前提違反後に検証へ進んだ'
+[[ "$(git -C "$repo" show ':0::literal.txt')" == '利用者ステージ' ]] \
+  && [[ "$(git -C "$repo" show :owned.txt)" == '元の内容' ]] \
+  && [[ "$(< "$repo/owned.txt")" == '更新' ]] \
+  || fail 'prestage_reject_preserves_index: 書き込み前の拒否で利用者がステージしたファイルが取り消されたか作業ツリーが崩れた'
+grep -q 'index に開始時以外の変更がある' "$T/prestage_reject_preserves_index.log" \
+  || fail 'prestage_reject_preserves_index: 事前ステージの前提違反理由が出ていない'
 
 # 未追跡の入れ子のリポジトリが許可範囲にあれば、黙って読み飛ばさず検証の前に理由を出して止める（隔離用の GIT_CONFIG_NOSYSTEM 等は保つ）
 for nrcase in nested_repo_untracked nested_repo_empty; do
@@ -1036,6 +1110,9 @@ git -C "$repo" add -A; git -C "$repo" commit -qm 'test: サブモジュール失
 scope=(--allow-path vendor/)
 verify_cmd='[[ "$(git rev-parse :vendor/sub)" == "$GEM_TEST_SUBMOD_V2" ]] && exit 9'
 run 7; unchanged
+grep -qF '検証が失敗（EXIT:9）' "$repo/logs/test.done" \
+  && grep -qF 'EXIT:9（' "$repo/logs/test.evidence.md" \
+  || fail 'submod_verify_fail: 検証結果に EXIT:9 が残っていない'
 git -C "$repo" diff --cached --quiet \
   && [[ "$(git -C "$repo/vendor/sub" rev-parse HEAD)" == "$sub_v2" ]] \
   || fail 'submod_verify_fail: 検証失敗時に親 index が戻っていないか作業ツリー側のサブモジュール HEAD が失われた'
