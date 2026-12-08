@@ -12,7 +12,7 @@
 
 - 実装したら**必ず別のレーンでレビューする**。レビューを通していない変更を PR にしない。
 - レビューは読み取り専用で回す（`run-review.sh`）。判定は最終行の `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` だけ。`VERDICT: NONE`（途中で切れた・判定なし）は失敗として回し直す。
-  - 実行中に作業ツリーや git の制御ファイル・管理フォルダが変わると `VERDICT: NEEDS_FIX`・`EXIT:4` で止まる。ただし共通の `config` のうち、並行する別 worktree の枝操作で変わる無害な `[branch "<名前>"]` 節（見出しがその形だけの単一行で古い `[branch.<名前>]` でない・キーが `remote` と `merge` だけ・`remote` が同じ `config` に `[remote "<その名前>"]` がある `/` と `:` を含まない名前・`merge` が `refs/heads/` で始まる形。継続行など迷う形は除かない）だけは除いて比べる。制御ファイルの指紋不一致（Codex 実装・Codex レビュー・Gemini レビュー）で止まったときは、`.done` の `note` と標準エラーに変わったものの名前（`.git`・`commondir`・`gitdir`・`gitdir の config`・`config.worktree`・`共通の config`・`hooks/…` のどれか。値や節名は出さない）が出る。
+  - 実行中に作業ツリーや git の制御ファイル・管理フォルダが変わると `VERDICT: NEEDS_FIX`・`EXIT:4` で止まる。ただし共通の `config` のうち、並行する別 worktree の枝操作で変わる無害な `[branch "<名前>"]` 節（見出しがその形だけの単一行で先頭 BOM 無し・古い `[branch.<名前>]` やドットと引用の組み合わせでない・キーが `remote` と `merge` だけ・`remote` が同じ `config` に `[remote "<その名前>"]` がある `/` と `:` を含まない名前・`merge` が `refs/heads/` で始まる形。名前なしの `[branch]` 節はそのまま比べつつ他の名前付き節の判定には影響させず、継続行・変則見出しを含む同名節の重複など迷う形は両方とも除かない）だけは除いて比べる。制御ファイルや git の管理フォルダの変更検出（Codex 実装・Codex レビュー・Claude レビュー・Gemini レビュー）で止まったときは、`.done` の `note` と標準エラーに変わったものの名前（`.git`・`commondir`・`gitdir`・`gitdir の config`・`config.worktree`・`共通の config`・`hooks/…`・`info/attributes`・`refs/tags`・`stash` のどれか。値や節名は出さない）が出る。
 - **P0 / P1**: 直したら必ず再レビューする（`--mode auto` で 2 回目からは前回レビューした HEAD からの `delta`。前回の指摘は全件引き継ぐ。起点が揃わないときだけ `full`。条件表は [roles.md](roles.md)）。ゼロになるまで「直す → 再レビュー」を繰り返す。残っている間は push も PR もしない。
 - **P2 / P3**: 必須のループではないが、ロジック・エラー経路・テストを触った直しなら原則もう一度レビューする。2 回目からは delta（前回レビューした HEAD からの差分だけ）になる。
 - **S-***: コードの欠陥ではないので、仕様を決める人に確認する。

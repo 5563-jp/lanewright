@@ -143,7 +143,8 @@ print(snapshot(pathlib.Path(sys.argv[1]), exclude_logs=True))
 PY_SNAPSHOT
 }
 
-# Claude レビュー（③④）の前後比較に足す、git の管理フォルダ側の指紋。rvd_snapshot（省略判定の鍵にも使う）とは分ける。
+# Claude レビュー（③④）の前後比較に足す、git の管理フォルダ側の項目別指紋（1 行 1 項目。lanes_git_ctl_changed で変更項目名を取り出せる）。
+# rvd_snapshot（省略判定の鍵にも使う）とは分ける。
 # 対象: 共通の config（_common.sh の LANES_GIT_COMMON_CONFIG_PY で無害な [branch "<名前>"] 節を除いた残り）・
 #       この worktree の config.worktree・hooks の中身・info/attributes・タグ・stash。
 # 枝（refs/heads）と origin の追跡枝は入れない。worktree 同士で共有され、並行する他のレーンの commit や fetch で変わるため（誤検出になる）。
@@ -154,51 +155,39 @@ rvd_git_guard() {
     return $?
   fi
   "${LANES_PY:-python3}" -I -c "$LANES_GIT_COMMON_CONFIG_PY"'
-import hashlib, os, pathlib, stat, subprocess, sys
+import hashlib, os, pathlib, subprocess, sys
 wt = sys.argv[1]
 def git(*args):
     return subprocess.check_output(["git", "-C", wt, *args], stderr=subprocess.DEVNULL)
 common = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip())
 gitdir = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-dir").decode().strip())
-h = hashlib.sha256()
-def add_file(p, is_common_cfg=False):
-    h.update(os.fsencode(str(p)) + b"\0")
-    try:
-        st = os.lstat(p)
-        if stat.S_ISLNK(st.st_mode):
-            h.update(b"link:" + os.readlink(os.fsencode(p)))
-        elif stat.S_ISREG(st.st_mode):
-            fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-            with os.fdopen(fd, "rb") as f:
-                fst = os.fstat(f.fileno())
-                if stat.S_ISREG(fst.st_mode):
-                    data = f.read()
-                    if is_common_cfg:
-                        data = common_config_filtered_bytes(data)
-                    h.update(str(fst.st_mode).encode() + b":" + data)
-                else:
-                    h.update(b"unreadable")
-        else:
-            h.update(b"missing")
-    except FileNotFoundError:
-        h.update(b"missing")
-    except OSError:
-        h.update(b"unreadable")
-add_file(common / "config", True)
-for p in [gitdir / "config.worktree", common / "info" / "attributes"]:
-    add_file(p)
+for key, label, p, is_cfg in [
+    (b"common/config", "共通の config", common / "config", True),
+    (b"gitdir/config.worktree", "config.worktree", gitdir / "config.worktree", False),
+    (b"info/attributes", "info/attributes", common / "info" / "attributes", False),
+]:
+    print(f"{key.hex()}\t{ctl_file_digest(p, is_cfg)}\t{label}")
 hooks = common / "hooks"
 if hooks.is_dir():
-    for root_dir, dirs, files in os.walk(hooks):
+    hooks_b = os.fsencode(hooks)
+    for root_dir, dirs, files in os.walk(hooks_b):
         dirs.sort()
         for name in sorted(files):
-            add_file(pathlib.Path(root_dir) / name)
-h.update(git("for-each-ref", "--format=%(refname) %(objectname)", "refs/tags"))
+            full = os.path.join(root_dir, name)
+            rel = os.path.relpath(full, hooks_b).replace(os.sep.encode(), b"/")
+            key = b"hooks/" + rel
+            print(f"{key.hex()}\t{ctl_file_digest(full)}\thooks/{safe_hook_rel(rel)}")
+tags_d = hashlib.sha256(git("for-each-ref", "--format=%(refname) %(objectname)", "refs/tags")).hexdigest()
 try:
-    h.update(git("stash", "list", "--format=%H"))
+    stash_raw = b"ok:" + git("stash", "list", "--format=%H")
 except subprocess.CalledProcessError:
-    pass
-print(h.hexdigest())
+    stash_raw = b"err"
+stash_d = hashlib.sha256(stash_raw).hexdigest()
+for raw_k, digest_hex, label in (
+    (b"refs/tags", tags_d, "refs/tags"),
+    (b"stash", stash_d, "stash"),
+):
+    print(f"{raw_k.hex()}\tF:{digest_hex}\t{label}")
 ' "$1"
 }
 

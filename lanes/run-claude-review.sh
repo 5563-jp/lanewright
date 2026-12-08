@@ -346,9 +346,14 @@ snapshot_after="$(rvd_snapshot "$wt")" || snapshot_after=ERROR
 conditions_after="$(review_context)" || conditions_after=ERROR
 # 設定（core.hooksPath など）・hooks・タグ・stash の書き換えも、作業ツリーの変更と同じく不合格にする
 guard_after="$(rvd_git_guard "$wt")" || guard_after=ERROR
+guard_changed=""
+if [[ "$guard_after" == ERROR || "$guard_before" != "$guard_after" ]]; then
+  guard_changed="$(lanes_git_ctl_changed "$guard_before" "$guard_after" 2>/dev/null)" || guard_changed="確認失敗"
+  [[ -n "$guard_changed" ]] || guard_changed="確認失敗"
+fi
 dirty=0
 if [[ "$snapshot_after" == ERROR || "$snapshot_before" != "$snapshot_after" || "$conditions_after" != "$context" \
-    || "$guard_after" == ERROR || "$guard_before" != "$guard_after" ]] || (( state_tampered )); then
+    || -n "$guard_changed" ]] || (( state_tampered )); then
   dirty=1; verdict="VERDICT: NEEDS_FIX"
   [[ "$gate" == STOP_P0P1 ]] || gate=FIX
   (( rc != 0 )) || rc=4
@@ -379,5 +384,10 @@ cat "$evidence"
 final_rc=$rc
 (( rc == 0 )) && rvd_save_state "$logdir" "$series" "$round" "$(git -C "$wt" rev-parse HEAD)" "$verdict" "$gate" "$label" "$context" "$snapshot_after" "$review_base" "$log" "$pending_note" "$blocking_previous" claude "$(rvd_stable_ignore_case "$wt" "$ignore_case")"
 (( rc == 0 )) && [[ "$verdict" != "VERDICT: CLEAN" && "$verdict" != "VERDICT: NEEDS_FIX" ]] && final_rc=3   # 完走したのに VERDICT が無い
-lanes_mark_done "$final_rc" "$verdict" "claude rc=$rc gate=$gate $sevsum"
+done_note="claude rc=$rc gate=$gate $sevsum"
+if [[ -n "$guard_changed" ]]; then
+  ( print -u2 -- "→ Claude レビューの実行中に git の管理フォルダ（${guard_changed}）が変わった。不合格（NEEDS_FIX・EXIT:$final_rc）にする" ) || true
+  done_note+=" / git の管理フォルダの変更を検出（${guard_changed}）"
+fi
+lanes_mark_done "$final_rc" "$verdict" "$done_note"
 exit $final_rc

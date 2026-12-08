@@ -643,7 +643,7 @@ gem_after_child() {
   local changed
   changed="$(lanes_git_ctl_changed "$git_fp_before" "$now" 2>/dev/null)" || changed="確認失敗"
   [[ -n "$changed" ]] || changed="確認失敗"
-  # 実行の記録（原本の .json）に最後の応答の本文があれば、git を呼ばずに字下げして（判定の行として読まれないように）.log に写す。取れなければそのまま進む
+  # 実行の記録（原本の .json）に最後の応答の本文があれば、git を呼ばずに各行の頭へ「    > 」を付けて（閉じていないコード囲みや判定の行として読まれないように）.log に写す。取れなければそのまま進む
   "$LANES_PY" -I - "$pjson" "$plog" <<'PY_GEM_CTL_BODY' 2>/dev/null || true
 import json, os, re, stat, sys
 src, dst = sys.argv[1], sys.argv[2]
@@ -662,9 +662,9 @@ with os.fdopen(fd, "rb") as f:
             if isinstance(r, dict) and isinstance(r.get("response"), str):
                 resp = r["response"]
 if resp.strip():
-    indented = "\n".join("    " + l for l in re.split(r"\r\n|\r|\n", resp.rstrip("\r\n")))
+    quoted = "\n".join("    > " + l for l in re.split(r"\r\n|\r|\n", resp.rstrip("\r\n")))
     with open(dst, "a", encoding="utf-8") as out:
-        out.write("----\n" + indented + "\n")
+        out.write("----\n" + quoted + "\n")
 PY_GEM_CTL_BODY
   {
     print -- "[見張り] $(lanes_now) git の制御ファイル（${changed}）が変わった → git を実行せず停止"
@@ -768,7 +768,7 @@ if mode == "write":
             f.write(f"[meta] agy が正常に終わっていない（{why}）ため VERDICT は採用しない\n")
             text = response if response.strip() else error
             if text.strip():
-                f.write("\n" + "\n".join("    " + l for l in text.rstrip().splitlines()) + "\n")
+                f.write("\n" + "\n".join("    > " + l for l in re.split(r"\r\n|\r|\n", text.rstrip("\r\n"))) + "\n")
 print(f"status={safe(status)}")
 print(f"asks={asks}")
 print(f"violations={len(violations)}")
@@ -924,9 +924,14 @@ snapshot_after="$(rvd_snapshot "$wt")" || snapshot_after=ERROR
 conditions_after="$(review_context)" || conditions_after=ERROR
 # 設定（core.hooksPath など）・hooks・タグ・stash の書き換えも、作業ツリーの変更と同じく不合格にする
 guard_after="$(rvd_git_guard "$wt")" || guard_after=ERROR
+guard_changed=""
+if [[ "$guard_after" == ERROR || "$guard_before" != "$guard_after" ]]; then
+  guard_changed="$(lanes_git_ctl_changed "$guard_before" "$guard_after" 2>/dev/null)" || guard_changed="確認失敗"
+  [[ -n "$guard_changed" ]] || guard_changed="確認失敗"
+fi
 dirty=0
 if [[ "$snapshot_after" == ERROR || "$snapshot_before" != "$snapshot_after" || "$conditions_after" != "$context" \
-    || "$guard_after" == ERROR || "$guard_before" != "$guard_after" ]] || (( state_tampered )); then
+    || -n "$guard_changed" ]] || (( state_tampered )); then
   dirty=1; verdict="VERDICT: NEEDS_FIX"
   [[ "$gate" == STOP_P0P1 ]] || gate=FIX
   (( rc != 0 )) || rc=4
@@ -985,5 +990,10 @@ cat "$evidence"
 final_rc=$rc
 (( rc == 0 )) && rvd_save_state "$logdir" "$series" "$round" "$(git -C "$wt" rev-parse HEAD)" "$verdict" "$gate" "$label" "$context" "$snapshot_after" "$review_base" "$plog" "$pending_note" "$blocking_previous" gemini "$(rvd_stable_ignore_case "$wt" "$ignore_case")"
 (( rc == 0 )) && [[ "$verdict" != "VERDICT: CLEAN" && "$verdict" != "VERDICT: NEEDS_FIX" ]] && final_rc=3   # 完走したのに VERDICT が無い
-lanes_mark_done "$final_rc" "$verdict" "gemini rc=$rc gate=$gate $sevsum"
+done_note="gemini rc=$rc gate=$gate $sevsum"
+if [[ -n "$guard_changed" ]]; then
+  ( print -u2 -- "→ Gemini レビューの実行中に git の管理フォルダ（${guard_changed}）が変わった。不合格（NEEDS_FIX・EXIT:$final_rc）にする" ) || true
+  done_note+=" / git の管理フォルダの変更を検出（${guard_changed}）"
+fi
+lanes_mark_done "$final_rc" "$verdict" "$done_note"
 exit $final_rc

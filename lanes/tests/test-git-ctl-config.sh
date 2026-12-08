@@ -215,6 +215,90 @@ for label snippet in \
 done
 reset_cfg
 
+# (j) 名前なしの [branch] 節（branch.sort など）はそのまま比べ、ほかの名前付き [branch "<名前>"] 節の除外判定には影響させない
+reset_cfg
+printf '%s\n' '[branch]' '	sort = -committerdate' >> "$cfg"
+both_diff "(j-1) 名前なしの [branch] 節（branch.sort）の追加そのものは検出" "$fp0" "$gd0"
+fp_bsort="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_bsort="$(rvd_git_guard "$wt")"
+cp -p "$cfg" "$T/cfg.bsort"
+printf '%s\n' '[branch "feat/with-bsort"]' '	remote = origin' '	merge = refs/heads/main' >> "$cfg"
+both_same "(j-2) branch.sort がある状態で無害な追跡枝の節を追加" "$fp_bsort" "$gd_bsort"
+sed 's|refs/heads/main|refs/heads/develop|' "$cfg" > "$T/cfg.bsort.mod" && mv "$T/cfg.bsort.mod" "$cfg"
+both_same "(j-3) branch.sort がある状態で無害な追跡枝の merge を変更" "$fp_bsort" "$gd_bsort"
+cp -p "$T/cfg.bsort" "$cfg"
+both_same "(j-4) branch.sort がある状態で無害な追跡枝の節を削除" "$fp_bsort" "$gd_bsort"
+sed 's|-committerdate|refname|' "$cfg" > "$T/cfg.bsort.val" && mv "$T/cfg.bsort.val" "$cfg"
+both_diff "(j-5) branch.sort の値を変えると指紋が変わる" "$fp_bsort" "$gd_bsort"
+
+# 名前なし [branch] と同じ行にコメント・継続行キーがあっても名前付き節の除外を妨げず、1 行複数見出し（[branch] [branch "x"]）は安全側でブロック
+reset_cfg
+printf '[BRANCH] # sort config\n\tsort = -committerdate\n[branch] autoSetupMerge = al\\\nways\n' >> "$cfg"
+fp_binl="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_binl="$(rvd_git_guard "$wt")"
+printf '%s\n' '[branch "feat/with-inline-bare"]' '	remote = origin' '	merge = refs/heads/main' >> "$cfg"
+both_same "(j-6) コメント・継続行付きの名前なし [branch] 節があっても無害な追跡枝は除外" "$fp_binl" "$gd_binl"
+
+reset_cfg
+for mhdr_prefix mhdr_name in "[core]" "multi-core" "[branch]" "multi-br"; do
+  { printf '%s [branch "%s"]\n\tremote = origin\n\tmerge = refs/heads/develop\n' "$mhdr_prefix" "$mhdr_name"; cat "$T/cfg.orig"; } > "$cfg"
+  [[ "$(git config --file "$cfg" --get-all "branch.${mhdr_name}.merge" | tail -1)" == "refs/heads/develop" ]] \
+    || fail "git が 1 行複数見出し ($mhdr_prefix) を読めていない"
+  fp_mhdr="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+  gd_mhdr="$(rvd_git_guard "$wt")"
+  printf '[branch "%s"]\n\tremote = origin\n\tmerge = refs/heads/main\n' "$mhdr_name" >> "$cfg"
+  [[ "$(git config --file "$cfg" --get-all "branch.${mhdr_name}.merge" | tail -1)" == "refs/heads/main" ]] \
+    || fail "1 行複数見出し ($mhdr_prefix) の後続節で実効の追跡先が変わっていない"
+  both_diff "(j-7) 1 行複数見出し $mhdr_prefix [branch \"$mhdr_name\"] と同名節の追加で追跡先が変わると指紋が変化" "$fp_mhdr" "$gd_mhdr"
+done
+
+# (k) 除外できるかの判定と、同じ名前の節があるかの判定の分離（先頭 BOM・見出し同行の継続行・ドットと引用の組み合わせ・孤立 CR）
+# (k-1) ファイル先頭の UTF-8 BOM 付き見出し
+{ printf '\xef\xbb\xbf[branch "bom-dup"]\n\tremote = origin\n\tmerge = refs/heads/develop\n'; cat "$T/cfg.orig"; } > "$cfg"
+[[ "$(git config --file "$cfg" --get-all branch.bom-dup.merge | tail -1)" == "refs/heads/develop" ]] \
+  || fail "(k-1) git が先頭 BOM 付き見出しを読めていない"
+fp_bom="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_bom="$(rvd_git_guard "$wt")"
+printf '[branch "bom-dup"]\n\tremote = origin\n\tmerge = refs/heads/main\n' >> "$cfg"
+[[ "$(git config --file "$cfg" --get-all branch.bom-dup.merge | tail -1)" == "refs/heads/main" ]] \
+  || fail "(k-1) 後続節追加で実効の追跡先が変わっていない"
+both_diff "(k-1) 先頭 BOM 付き [branch] 見出しと同名節の追加で実効の追跡先が変わると指紋が変化" "$fp_bom" "$gd_bom"
+
+# (k-2) 見出しと同じ行の値が次の行へ続く形
+{ printf '[branch "cont-dup"] remote = ori\\\ngin\n\tmerge = refs/heads/develop\n'; cat "$T/cfg.orig"; } > "$cfg"
+[[ "$(git config --file "$cfg" --get-all branch.cont-dup.merge | tail -1)" == "refs/heads/develop" ]] \
+  || fail "(k-2) git が同行継続行付き見出しを読めていない"
+fp_chdr="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_chdr="$(rvd_git_guard "$wt")"
+printf '[branch "cont-dup"]\n\tremote = origin\n\tmerge = refs/heads/main\n' >> "$cfg"
+[[ "$(git config --file "$cfg" --get-all branch.cont-dup.merge | tail -1)" == "refs/heads/main" ]] \
+  || fail "(k-2) 後続節追加で実効の追跡先が変わっていない"
+both_diff "(k-2) 見出し同行の継続行と同名節の追加で実効の追跡先が変わると指紋が変化" "$fp_chdr" "$gd_chdr"
+
+# (k-3) ドットと引用を組み合わせた見出し（大小混在を含む）
+reset_cfg
+printf '[branch.Dot "Quoted"]\n\tremote = origin\n\tmerge = refs/heads/develop\n' >> "$cfg"
+[[ "$(git config --file "$cfg" --get-all branch.dot.Quoted.merge | tail -1)" == "refs/heads/develop" ]] \
+  || fail "(k-3) git がドット＋引用見出しを読めていない"
+fp_dq="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_dq="$(rvd_git_guard "$wt")"
+printf '[branch "dot.Quoted"]\n\tremote = origin\n\tmerge = refs/heads/main\n' >> "$cfg"
+[[ "$(git config --file "$cfg" --get-all branch.dot.Quoted.merge | tail -1)" == "refs/heads/main" ]] \
+  || fail "(k-3) 後続節追加で実効の追跡先が変わっていない"
+both_diff "(k-3) ドットと引用を組み合わせた見出しと同名節の追加で実効の追跡先が変わると指紋が変化" "$fp_dq" "$gd_dq"
+
+# (k-4) 孤立した CR（\r\n でない \r）を含む見出し
+{ printf ' \r[branch "bare-cr"]\n\tremote = origin\n\tmerge = refs/heads/develop\n'; cat "$T/cfg.orig"; } > "$cfg"
+[[ "$(git config --file "$cfg" --get-all branch.bare-cr.merge | tail -1)" == "refs/heads/develop" ]] \
+  || fail "(k-4) git が孤立 CR 付き見出しを読めていない"
+fp_cr="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_cr="$(rvd_git_guard "$wt")"
+printf '[branch "bare-cr"]\n\tremote = origin\n\tmerge = refs/heads/main\n' >> "$cfg"
+[[ "$(git config --file "$cfg" --get-all branch.bare-cr.merge | tail -1)" == "refs/heads/main" ]] \
+  || fail "(k-4) 後続節追加で実効の追跡先が変わっていない"
+both_diff "(k-4) 孤立 CR 付き見出しと同名節の追加で実効の追跡先が変わると指紋が変化" "$fp_cr" "$gd_cr"
+reset_cfg
+
 # ---- 2. lanes_git_ctl_changed の各制御ファイル名と非漏洩の確認 ----
 check_ctl_name() {   # <説明> <期待名> <変更コマンド> <戻しコマンド>
   local what="$1" want="$2" do_cmd="$3" undo_cmd="$4" after got
@@ -261,6 +345,35 @@ check_ctl_name "空の hooks フォルダ作成" "hooks/" \
 [[ "$(lanes_git_ctl_changed "$fp0" ERROR)" == "確認失敗" ]] || fail "ERROR 時の変更名が「確認失敗」でない"
 pass "指紋取得失敗時は「確認失敗」を返す"
 
+# OS の引数上限（ARG_MAX）を超える数の hooks ファイルがある場面でも、標準入力渡しで変更ファイル名が出る
+arg_max="$(getconf ARG_MAX 2>/dev/null || print 1048576)"
+[[ "$arg_max" == <-> ]] || arg_max=1048576
+# 1 項目あたり約 110 バイトなので、前後 2 つの合計が確実に ARG_MAX を超える個数を一時フォルダ内だけに作る
+many_n=$(( arg_max / 150 + 1500 ))
+python3 -I - "$gitcommon/hooks" "$many_n" <<'PY_MANY_HOOKS'
+import os, pathlib, sys
+hdir = pathlib.Path(sys.argv[1])
+n = int(sys.argv[2])
+hdir.mkdir(parents=True, exist_ok=True)
+for idx in range(n):
+    p = hdir / f"hook-file-{idx:05d}"
+    with open(p, "wb") as f:
+        f.write(b"0")
+PY_MANY_HOOKS
+fp_many_b="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_many_b="$(rvd_git_guard "$wt")"
+printf 'changed\n' > "$gitcommon/hooks/hook-file-00420"
+fp_many_a="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_many_a="$(rvd_git_guard "$wt")"
+(( ${#fp_many_b} + ${#fp_many_a} > arg_max )) \
+  || fail "hooks 指紋の合計サイズ（$(( ${#fp_many_b} + ${#fp_many_a} ))）が ARG_MAX（$arg_max）を超えていない"
+[[ "$(lanes_git_ctl_changed "$fp_many_b" "$fp_many_a")" == "hooks/hook-file-00420" ]] \
+  || fail "ARG_MAX 超えの lanes_git_ctl_fingerprint で変更名が出ない: $(lanes_git_ctl_changed "$fp_many_b" "$fp_many_a")"
+[[ "$(lanes_git_ctl_changed "$gd_many_b" "$gd_many_a")" == "hooks/hook-file-00420" ]] \
+  || fail "ARG_MAX 超えの rvd_git_guard で変更名が出ない: $(lanes_git_ctl_changed "$gd_many_b" "$gd_many_a")"
+rm -rf -- "$gitcommon/hooks"
+pass "ARG_MAX（$arg_max バイト）を超える多数の hooks ファイル（$many_n 個）でも変更ファイル名が出る"
+
 # ---- 3. ランチャの動き（Codex レビュー・Claude レビュー・Gemini レビュー・Codex 実装）----
 print -r -- '担当の変更をレビューする。' > "$T/prompt.md"
 CLEAN_GEM=$'問題なし\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN'
@@ -278,14 +391,15 @@ for kind script in \
   L="$wt/logs"
   peer_wt2="$T/peer2-$kind"
 
-  # 実行中に、同じリポの別の worktree 側から共通の config の既存 [branch] 節を消し、新しい無害な [branch] 節を足す → EXIT:0 で完走
+  # 共通 config に branch.sort（名前なし [branch] 節）がある状態で、実行中に別の worktree 側から既存 [branch] 節を消し新しい無害な [branch] 節を足す → EXIT:0 で完走
+  printf '%s\n' '[branch]' '	sort = -committerdate' >> "$cfg"
   peer_cmd="unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; git -C '$base' worktree remove '$peer' && git -C '$base' branch -D 'feat/run-$kind-peer' >/dev/null && git -C '$base' worktree add -q -b 'feat/stay-$kind' '$peer_wt2' origin/main"
   rm -f -- "$T/$kind-stub.rc"
   rc=0
   STUB_RUN="$peer_cmd" STUB_RUN_RC="$T/$kind-stub.rc" \
     STUB_AGY_RESPONSE="$CLEAN_GEM" STUB_CLAUDE_RESULT="$CLEAN_CLD" STUB_CODEX_REVIEW="$CLEAN_CDX" \
-    zsh -f "$LANES_DIR/$script" "$wt" "$T/prompt.md" "ok-$kind" > "$T/$kind-ok.out" 2>&1 || rc=$?
-  (( rc == 0 )) || { cat "$T/$kind-ok.out" >&2; fail "[$kind] 別 worktree の branch 節追加・削除で止まった（rc=$rc）"; }
+    zsh -f "$LANES_DIR/$script" "$wt" "$T/prompt.md" "ok-$kind" > "$T/$kind-ok.out" 2> "$T/$kind-ok.err" || rc=$?
+  (( rc == 0 )) || { cat "$T/$kind-ok.out" "$T/$kind-ok.err" >&2; fail "[$kind] branch.sort 併存下の別 worktree の branch 節追加・削除で止まった（rc=$rc）"; }
   [[ -f "$T/$kind-stub.rc" && "$(<"$T/$kind-stub.rc")" == 0 ]] || fail "[$kind] STUB_RUN の別 worktree 操作が成功していない"
   grep -qx 'EXIT:0' "$L/ok-$kind.done" && grep -qx 'VERDICT: CLEAN' "$L/ok-$kind.done" \
     || { cat "$L/ok-$kind.done" >&2; fail "[$kind] .done が EXIT:0 / VERDICT: CLEAN でない"; }
@@ -294,9 +408,9 @@ for kind script in \
   if grep -q '\[branch "feat/run-'"$kind"'-peer"\]' "$cfg"; then
     fail "[$kind] STUB_RUN による別 worktree の branch 節削除が共通 config に反映されていない"
   fi
-  pass "[$kind] 実行中に別 worktree が共通 config の無害な [branch] 節を追加・削除しても EXIT:0・VERDICT: CLEAN"
+  pass "[$kind] branch.sort がある状態で別 worktree が無害な [branch] 節を追加・削除しても EXIT:0・VERDICT: CLEAN"
 
-  # core.* と URL 入りの節名を書き換えたときは EXIT:4 で止まり、値・キー・節名（URL）は一切出ない
+  # core.* と URL 入りの節名を書き換えたときは EXIT:4 で止まり、全ランチャで .done の note と標準エラーの双方に名前だけが出て、値・キー・節名（URL）は一切出ない
   cp -p "$cfg" "$T/cfg-$kind.save"
   secret_val="SECRET_FSMON_VALUE_DO_NOT_PRINT"
   secret_sec="https://secret.example.com/private-token-path"
@@ -306,29 +420,61 @@ for kind script in \
   rc=0
   CTL_FSMON_MARK="$T/fsmon-$kind.mark" STUB_RUN="$bad_cmd" \
     STUB_AGY_RESPONSE="$CLEAN_GEM" STUB_CLAUDE_RESULT="$CLEAN_CLD" STUB_CODEX_REVIEW="$CLEAN_CDX" \
-    zsh -f "$LANES_DIR/$script" "$wt" "$T/prompt.md" "bad-$kind" > "$T/$kind-bad.out" 2>&1 || rc=$?
+    zsh -f "$LANES_DIR/$script" "$wt" "$T/prompt.md" "bad-$kind" > "$T/$kind-bad.out" 2> "$T/$kind-bad.err" || rc=$?
   cp -p "$T/cfg-$kind.save" "$cfg"
-  (( rc == 4 )) || { cat "$T/$kind-bad.out" >&2; fail "[$kind] core.* 書き換えで EXIT:4 にならない（rc=$rc）"; }
+  (( rc == 4 )) || { cat "$T/$kind-bad.out" "$T/$kind-bad.err" >&2; fail "[$kind] core.* 書き換えで EXIT:4 にならない（rc=$rc）"; }
   grep -qx 'EXIT:4' "$L/bad-$kind.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/bad-$kind.done" \
     || { cat "$L/bad-$kind.done" >&2; fail "[$kind] core.* 書き換えの .done が EXIT:4 / VERDICT: NEEDS_FIX でない"; }
   for leak in "$secret_val" "$secret_sec" "fsmonitor" "private-token-path"; do
-    if grep -qF -- "$leak" "$L/bad-$kind.done" "$T/$kind-bad.out" "$L/bad-$kind.log"; then
+    if grep -qF -- "$leak" "$L/bad-$kind.done" "$T/$kind-bad.out" "$T/$kind-bad.err" "$L/bad-$kind.log"; then
       fail "[$kind] 停止時の出力に値・キー・URL 入り節名が漏れた: $leak"
     fi
   done
   if [[ "$kind" != claude-review ]]; then
     [[ ! -e "$T/fsmon-$kind.mark" ]] || fail "[$kind] 制御ファイル変更後に git を呼んで fsmonitor を実行した"
-    grep -qF '共通の config' "$L/bad-$kind.done" \
-      || { cat "$L/bad-$kind.done" >&2; fail "[$kind] .done の note に「共通の config」が出ない"; }
-    grep -qF '共通の config' "$T/$kind-bad.out" \
-      || { cat "$T/$kind-bad.out" >&2; fail "[$kind] 標準エラーに「共通の config」が出ない"; }
-    pass "[$kind] core.* 変更は git 未実行で EXIT:4・note と標準エラーに「共通の config」・値や節名は非表示"
-  else
-    pass "[$kind] core.* 変更は EXIT:4・VERDICT: NEEDS_FIX・値や節名は非表示"
   fi
+  grep -E '^note=.*共通の config' "$L/bad-$kind.done" >/dev/null \
+    || { cat "$L/bad-$kind.done" >&2; fail "[$kind] .done の note に「共通の config」が出ない"; }
+  grep -qF '共通の config' "$T/$kind-bad.err" \
+    || { cat "$T/$kind-bad.err" >&2; fail "[$kind] 標準エラーに「共通の config」が出ない"; }
+  pass "[$kind] core.* 変更は EXIT:4・note と標準エラーを別々に見て両方に「共通の config」・値や節名は非表示"
 done
 
-# ---- 4. Gemini レビューが見張りで止まったとき、応答本文を字下げして .log に残し、判定は NEEDS_FIX・EXIT:4 のまま ----
+# Claude レビューで hooks・info/attributes・refs/tags が変わったときも、note と標準エラーのそれぞれに項目名だけが出て中身やタグ名は漏れない
+mkrepo "claude-guard-items"
+print -r -- "claude-guard" >> "$wt/a.txt"
+git -C "$wt" add -A; git -C "$wt" commit -qm "feat: claude guard items"
+L="$wt/logs"
+rm -rf -- "$gitcommon/hooks" "$gitcommon/info/attributes"
+
+for case_id want_name leak_str mut_cmd cleanup_cmd in \
+  "hook" "hooks/post-checkout" "SECRET_HOOK_BODY" \
+    "mkdir -p '$gitcommon/hooks' && printf '#!/bin/sh\n# SECRET_HOOK_BODY\n' > '$gitcommon/hooks/post-checkout'" \
+    "rm -rf -- '$gitcommon/hooks'" \
+  "attr" "info/attributes" "SECRET_ATTR_FILTER" \
+    "mkdir -p '$gitcommon/info' && printf '* filter=SECRET_ATTR_FILTER\n' > '$gitcommon/info/attributes'" \
+    "rm -f -- '$gitcommon/info/attributes'" \
+  "tag" "refs/tags" "secret-tag-token-name" \
+    "git -C '$wt' tag secret-tag-token-name HEAD" \
+    "git -C '$wt' tag -d secret-tag-token-name >/dev/null"; do
+  rc=0
+  STUB_RUN="$mut_cmd" STUB_CLAUDE_RESULT="$CLEAN_CLD" \
+    zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "cg-$case_id" > "$T/cg-$case_id.out" 2> "$T/cg-$case_id.err" || rc=$?
+  eval "$cleanup_cmd"
+  (( rc == 4 )) || { cat "$T/cg-$case_id.out" "$T/cg-$case_id.err" >&2; fail "[claude-$case_id] EXIT:4 でない（rc=$rc）"; }
+  grep -qx 'EXIT:4' "$L/cg-$case_id.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/cg-$case_id.done" \
+    || fail "[claude-$case_id] .done が EXIT:4 / VERDICT: NEEDS_FIX でない"
+  grep -E "^note=.*${want_name}" "$L/cg-$case_id.done" >/dev/null \
+    || { cat "$L/cg-$case_id.done" >&2; fail "[claude-$case_id] .done の note に「$want_name」が出ない"; }
+  grep -qF "$want_name" "$T/cg-$case_id.err" \
+    || { cat "$T/cg-$case_id.err" >&2; fail "[claude-$case_id] 標準エラーに「$want_name」が出ない"; }
+  if grep -qF -- "$leak_str" "$L/cg-$case_id.done" "$T/cg-$case_id.out" "$T/cg-$case_id.err" "$L/cg-$case_id.log"; then
+    fail "[claude-$case_id] 中身・タグ名が漏れた: $leak_str"
+  fi
+  pass "[claude-review] $want_name の変更で EXIT:4・note と標準エラーの両方に「$want_name」・中身やタグ名は非表示"
+done
+
+# ---- 4. Gemini レビューが見張りで止まったとき、応答本文の各行頭に「    > 」を付けて .log に残し、閉じていないコード囲みがあっても判定は NEEDS_FIX・EXIT:4 のまま ----
 mkrepo gembody
 print -r -- "gembody" >> "$wt/a.txt"; git -C "$wt" add -A; git -C "$wt" commit -qm "feat: gembody"
 L="$wt/logs"
@@ -336,32 +482,50 @@ cp -p "$cfg" "$T/cfg-gem.save"
 GEM_BODY=$'確認結果のまとめ\n- [P2] a.txt:2 軽微な指摘\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\nVERDICT: CLEAN'
 rc=0
 STUB_RUN="printf '[core]\n\tpager = cat\n' >> '$cfg'" STUB_AGY_RESPONSE="$GEM_BODY" \
-  zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" gem-stop > "$T/gem-stop.out" 2>&1 || rc=$?
+  zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" gem-stop > "$T/gem-stop.out" 2> "$T/gem-stop.err" || rc=$?
 cp -p "$T/cfg-gem.save" "$cfg"
-(( rc == 4 )) || { cat "$T/gem-stop.out" >&2; fail "Gemini 見張り停止が EXIT:4 でない（rc=$rc）"; }
+(( rc == 4 )) || { cat "$T/gem-stop.out" "$T/gem-stop.err" >&2; fail "Gemini 見張り停止が EXIT:4 でない（rc=$rc）"; }
 grep -qx 'EXIT:4' "$L/gem-stop.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/gem-stop.done" \
   || fail "gem-stop.done が EXIT:4 / VERDICT: NEEDS_FIX でない"
-grep -qF '共通の config' "$L/gem-stop.done" && grep -qF '共通の config' "$T/gem-stop.out" \
+grep -E '^note=.*共通の config' "$L/gem-stop.done" >/dev/null && grep -qF '共通の config' "$T/gem-stop.err" \
   || fail "gem-stop の note / stderr に「共通の config」が無い"
-python3 -I - "$L/gem-stop.log" <<'PY_GEM_LOG' || { cat "$L/gem-stop.log" >&2; fail "gem-stop.log の字下げ本文または末尾判定が期待と違う"; }
+python3 -I - "$L/gem-stop.log" <<'PY_GEM_LOG' || { cat "$L/gem-stop.log" >&2; fail "gem-stop.log の転記本文または末尾判定が期待と違う"; }
 import pathlib, sys
 lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
 for expected in (
-    "    確認結果のまとめ",
-    "    - [P2] a.txt:2 軽微な指摘",
-    "    CHECKS: typecheck=NA lint=NA unit=NA build=SKIP",
-    "    VERDICT: CLEAN",
+    "    > 確認結果のまとめ",
+    "    > - [P2] a.txt:2 軽微な指摘",
+    "    > CHECKS: typecheck=NA lint=NA unit=NA build=SKIP",
+    "    > VERDICT: CLEAN",
 ):
-    assert expected in lines, f"missing indented line: {expected}"
-assert "VERDICT: CLEAN" not in lines, "unindented VERDICT: CLEAN leaked into .log"
+    assert expected in lines, f"missing quoted line: {expected}"
+assert "VERDICT: CLEAN" not in lines, "unquoted VERDICT: CLEAN leaked into .log"
 assert lines[-2:] == ["EXIT:4", "VERDICT: NEEDS_FIX"], lines[-4:]
 PY_GEM_LOG
-# lanes_review_verdict / lanes_count_findings で .log を読んでも、字下げした応答の CLEAN や [P2] は採用されない
+# lanes_review_verdict / lanes_count_findings で .log を読んでも、転記した応答の CLEAN や [P2] は採用されない
 [[ "$(lanes_review_verdict "$L/gem-stop.log")" == "VERDICT: NEEDS_FIX" ]] \
   || fail "gem-stop.log の lanes_review_verdict が VERDICT: NEEDS_FIX でない: $(lanes_review_verdict "$L/gem-stop.log")"
 [[ "$(lanes_count_findings "$L/gem-stop.log" P2)" == 0 ]] \
-  || fail "字下げした本文の [P2] が指摘数として数えられた"
-pass "Gemini レビューが見張りで止まったとき、本文が 4 空白字下げで .log に残り、判定は VERDICT: NEEDS_FIX・EXIT:4 のまま"
+  || fail "転記した本文の [P2] が指摘数として数えられた"
+pass "Gemini レビューが見張りで止まったとき、本文が「    > 」付きで .log に残り、判定は VERDICT: NEEDS_FIX・EXIT:4 のまま"
+
+# 応答本文に閉じていないコード囲み（``` や ~~~）があっても、ログを読み直した判定が VERDICT: NEEDS_FIX のまま保たれる
+for fence_id fence_body in \
+  "backtick" $'途中の応答\n- [P1] a.txt:1 指摘例\n```python\ndef broken():\n    pass\nVERDICT: CLEAN' \
+  "tilde" $'途中の応答\n~~~sh\necho unclosed'; do
+  rc=0
+  STUB_RUN="printf '[core]\n\tpager = cat\n' >> '$cfg'" STUB_AGY_RESPONSE="$fence_body" \
+    zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" "gem-fence-$fence_id" > "$T/gem-fence-$fence_id.out" 2> "$T/gem-fence-$fence_id.err" || rc=$?
+  cp -p "$T/cfg-gem.save" "$cfg"
+  (( rc == 4 )) || { cat "$T/gem-fence-$fence_id.out" "$T/gem-fence-$fence_id.err" >&2; fail "未閉鎖囲み ($fence_id) の見張り停止が EXIT:4 でない（rc=$rc）"; }
+  grep -qx 'EXIT:4' "$L/gem-fence-$fence_id.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/gem-fence-$fence_id.done" \
+    || fail "gem-fence-$fence_id.done が EXIT:4 / VERDICT: NEEDS_FIX でない"
+  [[ "$(lanes_review_verdict "$L/gem-fence-$fence_id.log")" == "VERDICT: NEEDS_FIX" ]] \
+    || { cat "$L/gem-fence-$fence_id.log" >&2; fail "未閉鎖囲み ($fence_id) で .log の再判定が壊れた: $(lanes_review_verdict "$L/gem-fence-$fence_id.log")"; }
+  [[ "$(lanes_count_findings "$L/gem-fence-$fence_id.log" P1)" == 0 ]] \
+    || fail "未閉鎖囲み ($fence_id) の転記本文の [P1] が数えられた"
+  pass "Gemini レビューの見張り停止で閉じていないコード囲み（$fence_id）があっても、.log の再判定は VERDICT: NEEDS_FIX のまま"
+done
 
 # 応答本文が取れないとき（result 欠落）でも写さずに EXIT:4・VERDICT: NEEDS_FIX で止まる
 rc=0
