@@ -137,6 +137,14 @@ elif case == 'prestage_ignore_errors':
     Path('added.txt').write_text('読めない新規\n')
     os.chmod('added.txt', 0)
     message()
+elif case == 'prestage_delete_ignore_errors':
+    Path('owned.txt').unlink()
+    Path('added.txt').write_text('読めない新規\n')
+    os.chmod('added.txt', 0)
+    message()
+elif case == 'delete_tracked_ignored_dir':
+    Path('igndir/kept.txt').unlink()
+    message()
 elif case in ('recreate_tracked_ignored', 'recreate_tracked_as_dir', 'stage_force_ignore_errors'):
     Path('tracked.ign').unlink()
     if Path('igndir/kept.txt').exists():
@@ -608,6 +616,15 @@ git -C "$repo" diff --cached --quiet || fail 'prestage_ignore_errors: add.ignore
 ! grep -qF '変更は index に入れたまま（commit していない）' "$repo/logs/test.done" "$repo/logs/test.evidence.md" \
   || fail 'prestage_ignore_errors: index が空なのに保持の note が付いた'
 
+setup prestage_delete_ignore_errors
+git -C "$repo" config add.ignoreErrors true
+scope=(--allow-path owned.txt --allow-path added.txt)
+run 4
+chmod 644 "$repo/added.txt" 2>/dev/null || true
+unchanged
+[[ ! -e "$scratch/verified" ]] || fail 'prestage_delete_ignore_errors: 検証前ステージ失敗後に検証へ進んだ'
+git -C "$repo" diff --cached --quiet || fail 'prestage_delete_ignore_errors: 削除と読めない新規が混ざるときに部分的に index へ入った'
+
 setup stage_ignore_errors
 git -C "$repo" config add.ignoreErrors true
 scope=(--allow-path owned.txt --allow-path added.txt --allow-path unreadable.txt)
@@ -658,6 +675,20 @@ run 0; committed
   || fail 'recreate_tracked_ignored: 削除後に再生成された追跡ファイルが保存されていない'
 ! git -C "$repo" ls-tree -r --name-only HEAD | grep -qxE 'untracked\.ign|igndir/untracked\.txt' \
   || fail 'recreate_tracked_ignored: 起動時に追跡していなかった無視対象のファイルまで保存された'
+
+# 無視の設定に当たるフォルダの中の追跡済みファイルを消し、空のフォルダが残っていても削除が保存される
+setup delete_tracked_ignored_dir
+mkdir -p "$repo/igndir"
+print -rl -- 'igndir/' > "$repo/.gitignore"
+print -r -- '元の追跡' > "$repo/igndir/kept.txt"
+git -C "$repo" add -f .gitignore igndir/kept.txt
+git -C "$repo" commit -qm 'test: 無視フォルダ内の追跡ファイル'; before="$(git -C "$repo" rev-parse HEAD)"
+scope=(--allow-path igndir/)
+verify_cmd='true'
+run 0; committed
+[[ -d "$repo/igndir" && ! -e "$repo/igndir/kept.txt" ]] \
+  && ! git -C "$repo" ls-tree -r --name-only HEAD | grep -qx 'igndir/kept.txt' \
+  || fail 'delete_tracked_ignored_dir: 空の無視フォルダを残した削除が commit に入っていない'
 
 setup recreate_tracked_as_dir
 print -rl -- 'tracked.ign' '*.ign' > "$repo/.gitignore"

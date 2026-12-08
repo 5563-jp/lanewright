@@ -110,31 +110,32 @@ for entry in entries:
         paths.add(p)
 if mode in ('prestage', 'stage') and paths:
     indexed = {os.fsdecode(x) for x in subprocess.check_output(['git', '-C', wt, 'ls-files', '-z']).split(b'\0') if x}
-    to_add = [p for p in sorted(paths) if p in indexed or non_dir_exists(root / p)]
-    if to_add:
-        head_files = set()
-        if mode == 'stage' and head_ref and any(p not in indexed for p in to_add):
-            for rec in subprocess.check_output(['git', '-C', wt, 'ls-tree', '-r', '-z', head_ref]).split(b'\0'):
-                if not rec:
-                    continue
-                meta, raw_path = rec.split(b'\t', 1)
-                if meta.split(b' ')[1] == b'blob':
-                    head_files.add(os.fsdecode(raw_path))
-        force_set = {p for p in to_add if p in head_files and p not in indexed}
-        normal_add = [p for p in to_add if p not in force_set]
-        force_add = [p for p in to_add if p in force_set]
-        # パス指定の特殊構文と部分成功を無効にし、確認した変更だけをステージする。
-        def run_add(items, extra=()):
-            subprocess.run(
-                ['git', '-C', wt, '-c', 'add.ignoreErrors=false', '--literal-pathspecs',
-                 'add', '-A', *extra, '--pathspec-from-file=-', '--pathspec-file-nul'],
-                input=b''.join(os.fsencode(p) + b'\0' for p in items), check=True)
-        if normal_add and force_add:
-            run_add(force_add, ('--dry-run', '--force'))
-        if normal_add:
-            run_add(normal_add)
-        if force_add:
-            run_add(force_add, ('--force',))
+    ordered = sorted(paths)
+    present = {p for p in ordered if non_dir_exists(root / p)}
+    unindexed_present = [p for p in ordered if p not in indexed and p in present]
+    head_files = set()
+    if mode == 'stage' and head_ref and unindexed_present:
+        for rec in subprocess.check_output(['git', '-C', wt, 'ls-tree', '-r', '-z', head_ref]).split(b'\0'):
+            if not rec:
+                continue
+            meta, raw_path = rec.split(b'\t', 1)
+            if meta.split(b' ')[1] == b'blob':
+                head_files.add(os.fsdecode(raw_path))
+    delete_add = [p for p in ordered if p in indexed and p not in present]
+    normal_add = [p for p in ordered if p in present and (p in indexed or p not in head_files)]
+    force_add = [p for p in unindexed_present if p in head_files]
+    steps = [step for step in ((('-u',), delete_add), (('-A',), normal_add), (('-A', '--force'), force_add)) if step[1]]
+    # パス指定の特殊構文と部分成功を無効にし、確認した変更だけをステージする。
+    # 削除は add -u で入れ（無視設定の空フォルダが残っても止まらない）、複数回に分かれるときは先に --dry-run で確かめる。
+    def run_add(flags, items):
+        subprocess.run(
+            ['git', '-C', wt, '-c', 'add.ignoreErrors=false', '--literal-pathspecs',
+             'add', *flags, '--pathspec-from-file=-', '--pathspec-file-nul'],
+            input=b''.join(os.fsencode(p) + b'\0' for p in items), check=True)
+    for flags, items in steps[1:]:
+        run_add((*flags, '--dry-run'), items)
+    for flags, items in steps:
+        run_add(flags, items)
 print(len(paths))
 PY
 }
