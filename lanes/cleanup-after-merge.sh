@@ -151,14 +151,22 @@ try:
     if r.returncode:
         raise ValueError()
     # pg_ctl stop -w は postmaster.pid 消失時点で戻るため、プロセス自身の終了・回収まで少し待つ。
-    # 待ち切っても残る場合や同じ pid が直後に再利用された場合も安全側に倒して残す。
+    # 待ち切っても残る場合や同じ pid が直後に再利用された場合、postmaster.pid が再出現した場合も安全側に倒して残す。
     deadline = time.monotonic() + wait_sec
     while True:
+        alive = True
         try:
             os.kill(identity[0], 0)
         except ProcessLookupError:
-            print("[apply] 一時 PostgreSQL の停止を確認")
-            sys.exit(0)
+            alive = False
+        try:
+            os.lstat(pmf)
+        except FileNotFoundError:
+            if not alive:
+                print("[apply] 一時 PostgreSQL の停止を確認")
+                sys.exit(0)
+        else:
+            raise ValueError()
         rem = deadline - time.monotonic()
         if rem <= 0:
             raise ValueError()
