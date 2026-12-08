@@ -163,21 +163,25 @@ elif case == 'prestage_second_add_fail':
     Path('owned.txt').unlink()
     Path('added.txt').write_text('新規追加\n')
     message()
-elif case in ('nested_repo_untracked', 'nested_repo_empty'):
-    sub = Path('vendor/lib')
-    sub.mkdir(parents=True)
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(sub)], check=True)
+elif case in ('nested_repo_untracked', 'nested_repo_empty', 'nested_repo_replace_tracked'):
+    nested_env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    if case == 'nested_repo_replace_tracked':
+        sub = Path('owned.txt')
+        sub.unlink()
+        sub.mkdir()
+    else:
+        sub = Path('vendor/lib')
+        sub.mkdir(parents=True)
+    subprocess.run(['git', 'init', '--template=', '-q', '-b', 'main', str(sub)], env=nested_env, check=True)
     if case == 'nested_repo_untracked':
-        subprocess.run(['git', '-C', str(sub), 'config', 'user.name', 'Test User'], check=True)
-        subprocess.run(['git', '-C', str(sub), 'config', 'user.email', 'you@example.com'], check=True)
+        subprocess.run(['git', '-C', str(sub), 'config', 'user.name', 'Test User'], env=nested_env, check=True)
+        subprocess.run(['git', '-C', str(sub), 'config', 'user.email', 'you@example.com'], env=nested_env, check=True)
         (sub/'sub.txt').write_text('入れ子の内容\n')
-        subprocess.run(['git', '-C', str(sub), 'add', 'sub.txt'], check=True)
-        subprocess.run(['git', '-C', str(sub), 'commit', '-qm', 'test: 入れ子'], check=True)
-    message()
-elif case == 'nested_repo_replace_tracked':
-    Path('owned.txt').unlink()
-    Path('owned.txt').mkdir()
-    subprocess.run(['git', 'init', '-q', '-b', 'main', 'owned.txt'], check=True)
+        subprocess.run(['git', '-C', str(sub), 'add', 'sub.txt'], env=nested_env, check=True)
+        subprocess.run(
+            ['git', '-C', str(sub), '-c', 'commit.gpgSign=false', '-c', f'core.hooksPath={scr}/no-hooks',
+             'commit', '-qm', 'test: 入れ子'],
+            env=nested_env, check=True)
     message()
 elif case == 'prestage_ignore_errors':
     change()
@@ -724,13 +728,26 @@ setup ita_inside; scope=(--allow-path added.txt); run 4; unchanged
 for nrcase in nested_repo_untracked nested_repo_empty; do
   setup "$nrcase"
   scope=(--allow-path vendor/)
-  run 4; unchanged
+  run 4
+  [[ -d "$repo/vendor/lib/.git" ]] || fail "$nrcase: 入れ子のリポジトリ（vendor/lib/.git）ができていない"
+  lanes_test_assert_repo "$repo/vendor/lib"
+  unchanged
+  git -C "$repo" diff --cached --quiet || fail "$nrcase: 外側の index が書き換えられた"
+  if [[ "$nrcase" == nested_repo_untracked ]]; then
+    git -C "$repo/vendor/lib" rev-parse --verify -q HEAD >/dev/null || fail "$nrcase: 入れ子のリポジトリに commit が無い"
+  else
+    ! git -C "$repo/vendor/lib" rev-parse --verify -q HEAD >/dev/null 2>&1 || fail "$nrcase: 空の入れ子リポジトリに commit がある"
+  fi
   [[ ! -e "$scratch/verified" ]] || fail "$nrcase: 入れ子のリポジトリで検証へ進んだ"
   grep -q '未追跡の入れ子のリポジトリ' "$T/$nrcase.log" || fail "$nrcase: 入れ子のリポジトリで止めた理由が出ていない"
 done
 setup nested_repo_replace_tracked
 scope=(--allow-path owned.txt --allow-path owned.txt/)
-run 4; unchanged
+run 4
+[[ -d "$repo/owned.txt/.git" ]] || fail 'nested_repo_replace_tracked: 入れ子のリポジトリ（owned.txt/.git）ができていない'
+lanes_test_assert_repo "$repo/owned.txt"
+unchanged
+git -C "$repo" diff --cached --quiet || fail 'nested_repo_replace_tracked: 外側の index が書き換えられた'
 [[ ! -e "$scratch/verified" ]] && grep -q '未追跡の入れ子のリポジトリ' "$T/nested_repo_replace_tracked.log" \
   || fail 'nested_repo_replace_tracked: 追跡ファイルを置き換えた入れ子リポジトリで検証前に理由を出して止まっていない'
 
