@@ -5,7 +5,8 @@
 #  - 前回 NEEDS_FIX は指摘本文を渡し、前回レビューした HEAD からの delta で見る（rvd_fix_mode）。旧記録・同じ HEAD・未保存変更は full
 #  - round 3 以降の P2/P3 は後回し票へ保存。必須検証の成功確認がある場合だけランチャが CLEAN にする
 #  - 必須検証の使い回し: 親が同じ中身で chk-run.sh を通した記録があれば、レビューの中で回させない（rvd_checks_query）
-# 依存なし（_common.sh を読まなくても使える。tests/test-review-dedup.sh が単体で試す）
+# 依存なし（_common.sh を読まなくても使える。tests/test-review-dedup.sh が単体で試す。rvd_git_guard だけは共通 config 比較部品が無ければ _common.sh を読む）
+typeset -g +x _RVD_DIR="${${(%):-%x}:A:h}"
 
 rvd_series() { if [[ "$1" =~ '^(.+)-r([0-9]+)$' ]]; then print -- "${match[1]}"; else print -- "$1"; fi; }
 rvd_label_round() { if [[ "$1" =~ '-r([0-9]+)$' ]]; then print -- "${match[1]}"; else print -- 0; fi; }
@@ -21,7 +22,7 @@ if p.is_file():
         value = json.loads(raw).get(key, '')
     except (ValueError, AttributeError):
         value = next((line.split('=', 1)[1] for line in reversed(raw.splitlines()) if line.startswith(key + '=')), '')
-    print(value)
+    sys.stdout.buffer.write((str(value) + '\n').encode('utf-8'))
 PY_STATE
 }
 
@@ -142,41 +143,63 @@ print(snapshot(pathlib.Path(sys.argv[1]), exclude_logs=True))
 PY_SNAPSHOT
 }
 
-# Claude レビュー（③④）の前後比較に足す、git の管理フォルダ側の指紋。rvd_snapshot（省略判定の鍵にも使う）とは分ける。
-# 対象: 共通の config・この worktree の config.worktree・hooks の中身・info/attributes・タグ・stash。
+# Claude レビュー（③④）の前後比較に足す、git の管理フォルダ側の項目別指紋（1 行 1 項目・純 ASCII。lanes_git_ctl_changed で変更項目名を取り出せる）。
+# rvd_snapshot（省略判定の鍵にも使う）とは分ける。
+# 対象: gitdir と共通の管理フォルダの参照先パス（表示は固定名の gitdir・commondir だけ）・
+#       共通の config（_common.sh の LANES_GIT_COMMON_CONFIG_PY で無害な [branch "<名前>"] 節を除いた残り）・
+#       この worktree の config.worktree・hooks の中身・info/attributes・タグ・stash。
 # 枝（refs/heads）と origin の追跡枝は入れない。worktree 同士で共有され、並行する他のレーンの commit や fetch で変わるため（誤検出になる）。
 # ここで見ていない書き換え（他の枝の作成など）が前後の比較に出ないことは docs/roles.md に書いてある。
 rvd_git_guard() {
-  "$LANES_PY" -I - "$1" <<'PY_GUARD'
+  if (( ! ${+LANES_GIT_COMMON_CONFIG_PY} )); then
+    ( LANES_DIR="${LANES_DIR:-$_RVD_DIR}"; source "$LANES_DIR/_common.sh" && rvd_git_guard "$@" )
+    return $?
+  fi
+  "${LANES_PY:-python3}" -I -c "$LANES_GIT_COMMON_CONFIG_PY"'
 import hashlib, os, pathlib, subprocess, sys
 wt = sys.argv[1]
 def git(*args):
-    return subprocess.check_output(['git', '-C', wt, *args], stderr=subprocess.DEVNULL)
-common = pathlib.Path(git('rev-parse', '--path-format=absolute', '--git-common-dir').decode().strip())
-gitdir = pathlib.Path(git('rev-parse', '--path-format=absolute', '--git-dir').decode().strip())
-h = hashlib.sha256()
-def add_file(p):
-    h.update(os.fsencode(str(p)) + b'\0')
-    try:
-        if p.is_symlink(): h.update(b'link:' + os.fsencode(os.readlink(p)))
-        elif p.is_file(): h.update(str(p.stat().st_mode).encode() + b':' + p.read_bytes())
-        else: h.update(b'missing')
-    except OSError:
-        h.update(b'unreadable')
-for p in [common / 'config', gitdir / 'config.worktree', common / 'info' / 'attributes']:
-    add_file(p)
-hooks = common / 'hooks'
+    return subprocess.check_output(["git", "-C", wt, *args], stderr=subprocess.DEVNULL)
+def chomp_lf(bs):
+    return bs[:-1] if bs.endswith(b"\n") else bs
+common_b = chomp_lf(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+gitdir_b = chomp_lf(git("rev-parse", "--path-format=absolute", "--git-dir"))
+common = pathlib.Path(os.fsdecode(common_b))
+gitdir = pathlib.Path(os.fsdecode(gitdir_b))
+for raw_k, raw_p in (
+    (b"gitdir", gitdir_b),
+    (b"commondir", common_b),
+):
+    ref_d = hashlib.sha256(raw_p + b"\0" + os.path.realpath(raw_p)).hexdigest()
+    print(f"{raw_k.hex()}\tF:{ref_d}")
+for key, p, is_cfg in [
+    (b"common/config", common / "config", True),
+    (b"gitdir/config.worktree", gitdir / "config.worktree", False),
+    (b"info/attributes", common / "info" / "attributes", False),
+]:
+    print(f"{key.hex()}\t{ctl_file_digest(p, is_cfg)}")
+hooks = common / "hooks"
 if hooks.is_dir():
-    for root_dir, dirs, files in os.walk(hooks):
+    hooks_b = os.fsencode(hooks)
+    for root_dir, dirs, files in os.walk(hooks_b):
         dirs.sort()
-        for name in sorted(files): add_file(pathlib.Path(root_dir) / name)
-h.update(git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags'))
+        for name in sorted(files):
+            full = os.path.join(root_dir, name)
+            rel = os.path.relpath(full, hooks_b).replace(os.sep.encode(), b"/")
+            key = b"hooks/" + rel
+            print(f"{key.hex()}\t{ctl_file_digest(full)}")
+tags_d = hashlib.sha256(git("for-each-ref", "--format=%(refname) %(objectname)", "refs/tags")).hexdigest()
 try:
-    h.update(git('stash', 'list', '--format=%H'))
+    stash_raw = b"ok:" + git("stash", "list", "--format=%H")
 except subprocess.CalledProcessError:
-    pass
-print(h.hexdigest())
-PY_GUARD
+    stash_raw = b"err"
+stash_d = hashlib.sha256(stash_raw).hexdigest()
+for raw_k, digest_hex in (
+    (b"refs/tags", tags_d),
+    (b"stash", stash_d),
+):
+    print(f"{raw_k.hex()}\tF:{digest_hex}")
+' "$1"
 }
 
 # 混入の点検（review-history-inspect.py の read_ignore_case）と同じ読み方で、対象リポジトリで有効な core.ignoreCase を返す。
@@ -320,7 +343,7 @@ rvd_write_followups() {
   local lines; lines="$(lanes_parse_review "$log" followups)" || return 1
   [[ -n "$lines" ]] || return 1
   { [[ -s "$out" ]] || print -- "# 後回し票の下書き（round 3 以降の P2/P3。止めずに通したもの）"
-    print -- ""; print -- "## round $round（$label / head $head / $(date '+%Y-%m-%d %H:%M %Z')）"; print -r -- "$lines"; } >> "$out"
+    print -- ""; print -- "## round ${round}（$label / head $head / $(date '+%Y-%m-%d %H:%M %Z')）"; print -r -- "$lines"; } >> "$out"
 }
 
 # 前回本文の全指摘が P2/P3（または allow_blocking=1 で P0/P1 解消宣言済みかつ P2/P3 あり）なら後回し可能。
@@ -532,7 +555,7 @@ rvd_delta_note() {
     own="- （commit 一覧を取得できない。上の範囲の差分をそのまま読む）"
   fi
   cat <<EOT
-# 再レビュー（round $round・delta。2 回目以降の既定）
+# 再レビュー（round ${round}・delta。2 回目以降の既定）
 - 前回レビューした head \`${prev:0:12}\` からの差分だけを見る（CLI の --base にこの head を渡している）。差分の外は掘り返さない。
 - 比較起点（\`${base_label}\`）の取り込みで入った変更は対象外。この枝で前回から足された commit は次のとおり:
 $own
@@ -651,7 +674,7 @@ rvd_mark_blocked() {   # <logdir> → 0 = logs/ の外の印は置けた（logs/
   files=("${(@f)$(rvd_block_files "$1")}"); inner="${files[1]}"; outer="${files[2]}"
   ( umask 077; mkdir -p -- "${outer:h}" && : >> "$outer" ) 2>/dev/null && [[ -f "$outer" && ! -L "$outer" ]] && ok=0
   [[ -L "$inner" ]] || ( : >> "$inner" ) 2>/dev/null || true
-  print -u2 -- "印: $inner と $outer（logs/.*.review-state の中身を確かめてから両方消す）"
+  print -u2 -- "印: $inner と ${outer}（logs/.*.review-state の中身を確かめてから両方消す）"
   return $ok
 }
 
@@ -698,7 +721,7 @@ rvd_checks_query() {
     RVD_CHECKS_HEAD="" RVD_CHECKS_AT="" RVD_CHECKS_SRC="" RVD_CHECKS_FP=""; RVD_CHECKS_REASON="答えの形が不正"; return 0
   fi
   RVD_CHECKS_REASON="${${out##*reason=}%%$'\n'*}"
-  [[ "$out" == *reason=* ]] || RVD_CHECKS_REASON="問い合わせに失敗（exit $rc）"
+  [[ "$out" == *reason=* ]] || RVD_CHECKS_REASON="問い合わせに失敗（exit ${rc}）"
   return 0
 }
 # 再利用条件（rvd_context）に入れる鍵。使い回すときは使った記録と、照合した入力の指紋まで入れる
@@ -757,10 +780,10 @@ rvd_checks_evidence() {
   fi
   hint="$(rvd_checks_reason_hint "$reason")"; [[ -z "$hint" ]] || reason+="＝$hint"
   if [[ "${1:-}" == skip ]]; then
-    print -r -- "- 必須検証: 今回は回していない（同じ head の前回の結果を使用。親の chk-run の記録は使わない: $reason）"
+    print -r -- "- 必須検証: 今回は回していない（同じ head の前回の結果を使用。親の chk-run の記録は使わない: ${reason}）"
   else
     [[ "${RVD_CHECKS_ALLOWED:-0}" != 1 ]] || reason+="。--allow-missing-checks で起動"
-    print -r -- "- 必須検証: レビューの中で回すよう指示（親の chk-run の記録は使わない: $reason）。回せたかは「必須検証の成功確認」の行を見る"
+    print -r -- "- 必須検証: レビューの中で回すよう指示（親の chk-run の記録は使わない: ${reason}）。回せたかは「必須検証の成功確認」の行を見る"
   fi
 }
 # 指示書に足す必須検証のきまり。使い回すときは「回さない」、使わないときは成功行（CHECKS:）の書き方

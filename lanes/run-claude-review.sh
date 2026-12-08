@@ -131,7 +131,7 @@ if (( skip_same )); then
   for f in "$log" "$json" "$err" "$evidence"; do lanes_rotate_log "$f"; done
   [[ "$(rvd_snapshot "$wt")" == "$tree" && "$(review_context)" == "$context" ]] || lanes_die "省略判定中に内容・指示が変化した。再実行する"
   {
-    print -- "## Claude レビュー証跡（$label）"
+    print -- "## Claude レビュー証跡（${label}）"
     print -- "- $prev_v"
     print -- "- 対象: $(lanes_git_summary "$wt")"
     print -- "- モード: skip-same-head（前回 round と同じ head ${prev_head:0:12}。レビューしていない）/ round=$round"
@@ -191,7 +191,7 @@ if [[ -n "$CLAUDE_MODEL" ]]; then cmd+=(--model "$CLAUDE_MODEL"); fi
 if [[ -n "$CLAUDE_EFFORT" ]]; then cmd+=(--effort "$CLAUDE_EFFORT"); fi
 cmd+=(--output-format stream-json --verbose -p)
 if (( dry )); then
-  print -- "[dry-run] series=$series round=$round mode=$mode base=$base prev_head=${prev_head:0:12}（判定 $decided）/ 必須検証の使い回し: $RVD_CHECKS_REUSE"
+  print -- "[dry-run] series=$series round=$round mode=$mode base=$base prev_head=${prev_head:0:12}（判定 ${decided}）/ 必須検証の使い回し: $RVD_CHECKS_REUSE"
   print -- "[dry-run] cd ${(q)wt} && ${(q)cmd[@]} < ${(q)final} > ${(q)json} 2> ${(q)err}"
   print -- "[dry-run] 結合済みプロンプト: $final"
   exit 0
@@ -200,6 +200,12 @@ fi
 cd "$wt"
 snapshot_before="$(rvd_snapshot "$wt")" || lanes_die "レビュー前の内容確認に失敗"
 [[ "$snapshot_before" == "$tree" && "$(review_context)" == "$context" ]] || lanes_die "起動準備中に内容・指示が変化した。再実行する"
+# 子の終了後に壊れた設定（core.abbrev の非数値など）や fsmonitor、リンク経由の参照先切り替えで git が失敗・実行される前に、起動前に確定した場所と現在の参照経路を比べる
+lanes_git_abs_dir "$wt" --git-common-dir || lanes_die "git の管理フォルダを確かめられない: $wt"
+git_common="$REPLY"
+lanes_git_abs_dir "$wt" --git-dir || lanes_die "git の管理フォルダを確かめられない: $wt"
+git_dir="$REPLY"
+git_fp_before="$(lanes_git_ctl_fingerprint "$wt" "$git_dir" "$git_common")" || lanes_die "起動前の git 制御ファイルの確認に失敗"
 guard_before="$(rvd_git_guard "$wt")" || lanes_die "レビュー前の git 管理フォルダの確認に失敗"
 # 再利用の記録（logs/.<series>.review-state）は worktree の中にあり、子は Bash で書ける。偽の CLEAN を書かれたまま
 # 子が非 0 で終わると記録が上書きされず、次の --mode auto が「同じ HEAD なので省略」で偽の CLEAN を使い得る。
@@ -241,6 +247,20 @@ if (( states_rc != 0 )); then
   fi
 fi
 elapsed=$(( ($(date +%s) - t0) / 60 ))
+# git を 1 回も呼ぶ前に、制御ファイル（共通の config を含む）が変わっていないかを見る（run-codex-review.sh と同じやり方）
+git_fp_after="$(lanes_git_ctl_fingerprint "$wt" "$git_dir" "$git_common" 2>/dev/null)" || git_fp_after=ERROR
+if [[ "$git_fp_after" != "$git_fp_before" ]]; then
+  git_ctl_changed="$(lanes_git_ctl_changed "$git_fp_before" "$git_fp_after" 2>/dev/null)" || git_ctl_changed="確認失敗"
+  [[ -n "$git_ctl_changed" ]] || git_ctl_changed="確認失敗"
+  : > "$log"
+  lanes_quote_last_response claude "$json" "$log"
+  print -- "[run-claude-review] $(lanes_now) git の制御ファイル（${git_ctl_changed}）が変わった → git を実行せず停止" >> "$log"
+  ( print -u2 -- "→ Claude レビューの実行中に git の制御ファイル（${git_ctl_changed}）が変わった。git を実行せず停止（EXIT:4）" ) || true
+  print -- "EXIT:4" >> "$log"
+  print -- "VERDICT: NEEDS_FIX" >> "$log"
+  lanes_mark_done 4 "VERDICT: NEEDS_FIX" "git の制御ファイルの変更を検出（${git_ctl_changed}。git 未実行）"
+  exit 4
+fi
 
 # stream-json（1 行 1 イベント）から最後の result イベントを抜いて本文にする。旧形式（単一 JSON）にも対応。
 # result が無ければ exit 4（完走せず）: 生を本文に残すが、途中の tool_result 等から VERDICT を拾わない
@@ -356,9 +376,14 @@ snapshot_after="$(rvd_snapshot "$wt")" || snapshot_after=ERROR
 conditions_after="$(review_context)" || conditions_after=ERROR
 # 設定（core.hooksPath など）・hooks・タグ・stash の書き換えも、作業ツリーの変更と同じく不合格にする
 guard_after="$(rvd_git_guard "$wt")" || guard_after=ERROR
+guard_changed=""
+if [[ "$guard_after" == ERROR || "$guard_before" != "$guard_after" ]]; then
+  guard_changed="$(lanes_git_ctl_changed "$guard_before" "$guard_after" 2>/dev/null)" || guard_changed="確認失敗"
+  [[ -n "$guard_changed" ]] || guard_changed="確認失敗"
+fi
 dirty=0
 if [[ "$snapshot_after" == ERROR || "$snapshot_before" != "$snapshot_after" || "$conditions_after" != "$context" \
-    || "$guard_after" == ERROR || "$guard_before" != "$guard_after" ]] || (( state_tampered )); then
+    || -n "$guard_changed" ]] || (( state_tampered )); then
   dirty=1; verdict="VERDICT: NEEDS_FIX"
   [[ "$gate" == STOP_P0P1 ]] || gate=FIX
   (( rc != 0 )) || rc=4
@@ -368,21 +393,21 @@ fi
 gate="$(rvd_escalate "$round" "$verdict" "$gate")"
 
 {
-  print -- "## Claude レビュー証跡（$label）"
+  print -- "## Claude レビュー証跡（${label}）"
   print -- "- $verdict"
   print -- "- 対象: $(lanes_git_summary "$wt")"
   print -- "- モード: $mode / base=$base / round=$round"
   lanes_model_effort_evidence claude-review
   print -- "- 指摘: $sevsum / GATE: $gate"
   [[ "$gate" != ESCALATE ]] || print -- "- 周回の上限（LANES_REVIEW_MAX_ROUNDS=${LANES_REVIEW_MAX_ROUNDS:-5}）を超えた → ここで止めて人に判断を返す（続ける＝直して上限を上げる / 締める＝残りを .lanes/accepted-limitations.md か後回し票へ）"
-  print -- "- 必須検証の成功確認: $checks（仕組みがあると見た項目: ${checks_present:-なし}。その項目の「該当なし（未導入）」・NA は受け付けない）"
+  print -- "- 必須検証の成功確認: ${checks}（仕組みがあると見た項目: ${checks_present:-なし}。その項目の「該当なし（未導入）」・NA は受け付けない）"
   rvd_checks_evidence
   [[ -n "$followups" ]] && print -- "- 元の判定: $raw_verdict / P2/P3 の保存先: $followups"
   rvd_previous_evidence "$verdict" "$previous_reason" "$previous_deferred_blocking"
   print -- "- 実行: $started 開始 / 約 ${elapsed} 分 / EXIT:$rc"
-  print -- "- HEAD: $head → $head_after / 内容・履歴・条件の変更検出 $dirty（0=なし、1=あり）"
-  print -- "- ログ: $log（本文）/ $json（生）/ $final（渡した全文）"
-  if [[ -n "${LANES_SCRATCH:-}" ]]; then print -- "- 作業場所（scratch）: $LANES_SCRATCH（${LANES_BASE_BRANCH:-develop} へのマージ後の cleanup で削除）"; fi
+  print -- "- HEAD: $head → $head_after / 内容・履歴・条件の変更検出 ${dirty}（0=なし、1=あり）"
+  print -- "- ログ: ${log}（本文）/ ${json}（生）/ ${final}（渡した全文）"
+  if [[ -n "${LANES_SCRATCH:-}" ]]; then print -- "- 作業場所（scratch）: ${LANES_SCRATCH}（${LANES_BASE_BRANCH:-develop} へのマージ後の cleanup で削除）"; fi
 } > "$evidence"
 
 { print -- ""; print -- "----"; cat "$evidence"; print -- "finished: $(lanes_now)"; print -- "EXIT:$rc"; print -- "$verdict"; } >> "$log"
@@ -392,5 +417,9 @@ final_rc=$rc
 (( rc == 0 )) && [[ "$verdict" != "VERDICT: CLEAN" && "$verdict" != "VERDICT: NEEDS_FIX" ]] && final_rc=3   # 完走したのに VERDICT が無い
 done_note="claude rc=$rc gate=$gate $sevsum"
 [[ "$verdict" != 'VERDICT: NEEDS_FIX' || -z "$previous_reason" ]] || done_note+=" previous=$previous_reason"
+if [[ -n "$guard_changed" ]]; then
+  ( print -u2 -- "→ Claude レビューの実行中に git の管理フォルダ（${guard_changed}）が変わった。不合格（NEEDS_FIX・EXIT:${final_rc}）にする" ) || true
+  done_note+=" / git の管理フォルダの変更を検出（${guard_changed}）"
+fi
 lanes_mark_done "$final_rc" "$verdict" "$done_note"
 exit $final_rc
