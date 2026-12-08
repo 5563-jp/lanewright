@@ -315,9 +315,11 @@ previous_reason=""; previous_deferred_blocking=0
 if [[ -n "$unresolved_note" && "$resolved" != YES ]]; then
   # 前回の軽微な指摘も保存対象。今回の本文から省かれていても取りこぼさない。
   defer_previous=0; blocking_resolved=0
-  if (( round >= 3 && rc == 0 && sev[P0] + sev[P1] == 0 )) && [[ "$verdict" == 'VERDICT: CLEAN' && "$checks" == COMPLETE ]]; then
-    defer_previous=1
+  if (( round >= 3 )); then
     [[ "$(lanes_parse_review "$log" resolved_blocking || true)" != YES ]] || blocking_resolved=1
+    if (( rc == 0 && sev[P0] + sev[P1] == 0 )) && [[ "$verdict" == 'VERDICT: CLEAN' && "$checks" == COMPLETE ]]; then
+      defer_previous=1
+    fi
   fi
   previous_rc=0
   rvd_previous_followups "$record" "$logdir/$series.followups.md" "$round" "$head_after" "$label" "$defer_previous" "$blocking_resolved" || previous_rc=$?
@@ -333,7 +335,9 @@ if [[ -n "$unresolved_note" && "$resolved" != YES ]]; then
       extra_reasons+=(previous-record-unreadable)
     fi
   else
-    if (( previous_rc == 1 )); then
+    if [[ "$verdict" == 'VERDICT: NEEDS_FIX' ]] && (( sev[P0] + sev[P1] + sev[P2] + sev[P3] == 0 )); then
+      blocking_previous=1
+    elif (( previous_rc == 1 )); then
       [[ "${RVD_PREVIOUS_BLOCK:-}" == unmarked ]] && blocking_previous=1 || blocking_previous=p0p1
     fi
     [[ "$verdict" == 'VERDICT: NONE' ]] || verdict="VERDICT: NEEDS_FIX"

@@ -223,6 +223,44 @@ parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}RESOLVED_P
 parse_case resolved_blocking NO  "解消宣言は RESOLVED_PREVIOUS_BLOCKING: YES と書く${nl}VERDICT: CLEAN"
 parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
 parse_case resolved_blocking NO  "VERDICT: CLEAN"
+# 複数行の書式例（箇条書き記号と宣言が別行・引用の続き・複数行の行内コード・字下げ行）は両方の宣言で採用せず、例の外の独立行は採用する（Issue #116）。
+decl_tab=$'\t'; decl_u3000=$'\xe3\x80\x80'
+for decl_mode decl_tag in resolved RESOLVED_PREVIOUS_FINDINGS resolved_blocking RESOLVED_PREVIOUS_BLOCKING; do
+  # 箇条書きの記号と宣言が別の行にある例（字下げあり・字下げなし遅延継続・番号付き・空記号・複数段落の遅延継続）
+  parse_case "$decl_mode" NO  "- 書式例：${nl}  ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "- 書式例：${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "1. 書式例：${nl}   ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "1) 書式例：${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "-${nl}  ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "-${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "- 書式例：${nl}${nl}  第2段落：${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "-     code_in_item${nl}${nl}  第2段落：${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  # 引用の続き（字下げなし遅延継続・字下げあり・空引用の直後・4空白経由）
+  parse_case "$decl_mode" NO  "> 書式例：${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "> 書式例：${nl}  ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  ">${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "> 書式例：${nl}    中間行${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  # 複数行にまたがる行内コードと同一段落内の未閉鎖バッククォート
+  parse_case "$decl_mode" NO  "書式例は \`${nl}${decl_tag}: YES${nl}\` です。${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "書式例は \`\` \`foo\`${nl}${decl_tag}: YES${nl}\`\` です。${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "記号 \\\` と \`${nl}${decl_tag}: YES${nl}\`${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "\`\`未閉鎖 と \`${nl}${decl_tag}: YES${nl}\`${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "書式例 \`${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  # 字下げのある単独行と、字下げされた否定（NO）の併記
+  parse_case "$decl_mode" NO  "  ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  " ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tab}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_u3000}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}  ${decl_tag}: NO${nl}VERDICT: CLEAN"
+  # 対照: 例の外にある字下げなしの独立行（先頭・通常段落直後・閉じた行内コード直後・箇条書きや引用の空行後・例内の NO の外・見出しや表の後）は採用される
+  parse_case "$decl_mode" YES "${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "前回 \`foo\` は解消済み${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "- 前回指摘: 解消済み${nl}${nl}${decl_tag}: YES${nl}${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "> 補足の引用${nl}${nl}${decl_tag}: YES${nl}${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "- 書式例:${nl}  ${decl_tag}: NO${nl}${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "## 解消確認${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "| unit | PASS |${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+done
 # build はレビューでは回さない。build だけの未実施・省略は正直な報告として受理する。
 skip_line='CHECKS: typecheck=PASS lint=PASS unit=PASS build=SKIP'
 pass_line='CHECKS: typecheck=PASS lint=PASS unit=PASS build=PASS'

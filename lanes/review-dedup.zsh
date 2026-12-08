@@ -356,6 +356,8 @@ rvd_previous_followups() {
       if (( counts[P2] + counts[P3] == 0 )); then
         RVD_PREVIOUS_BLOCK=no-minor; return 1
       fi
+      # 実際に後回し保存を行わない回（write=0）では P0/P1 の止めの印 p0p1 を解除しない
+      (( write )) || { RVD_PREVIOUS_BLOCK=blocking; return 1; }
     fi
     if (( write )); then rvd_write_followups "$tmp" "$out" "$round" "$head" "$label" || { RVD_PREVIOUS_FAIL=write; return 2; }; fi
     return 0
@@ -513,7 +515,7 @@ rvd_unresolved_note() {
   print -- '# 前回の未解決指摘（今回のレビューで全件の解消を確認する）'
   print -- '- 各指摘について現時点のファイル・行と解消根拠を記す。未解決・確認不能なら NEEDS_FIX。'
   print -- '- 解消を確かめた行の頭には、重大度の印（[P0]〜[P3]）を書かない（`[P2-1]`・`[P2・ブロックする]` のような番号や説明の付いた括弧の形も印として数える）（例: 前回 P2「…」: 解消済み（根拠））。ランチャは行頭の印を今回の指摘として数え、P0〜P2 があれば NEEDS_FIX にする。未解決の指摘は、今回の指摘として印を付けて書く。'
-  print -- '- 全件の解消を確認できた場合だけ、行頭からそのまま RESOLVED_PREVIOUS_FINDINGS: YES とだけ独立した行に記す（箇条書き・引用・表・コードブロック・行内コード・太字にしない）。'
+  print -- '- 全件の解消を確認できた場合だけ、行頭からそのまま RESOLVED_PREVIOUS_FINDINGS: YES とだけ独立した行に記す（箇条書き・引用・表・コードブロック・行内コード・太字にしない）。宣言は字下げせず、前後を空行にして独立の行に書く。'
   if (( ${2:-0} >= 3 )); then
     print -- '- round 3 以降: 前回の指摘が P2/P3 だけなら、今回の判定が元から CLEAN、または今回の印付きの P2/P3 を保存して CLEAN にした場合だけ、必須検証の成功後にランチャが前回本文も後回し票へ保存して通す（今回の指摘に重大度の印を付けずに NEEDS_FIX にすると止まるため、未解決の指摘には必ず印を付ける）。未解決のまま全件解消を宣言しない。前回の P0/P1 をすべて解消と確かめ、前回の指摘で残るのが P2/P3 だけなら、行頭からそのまま RESOLVED_PREVIOUS_BLOCKING: YES とだけ独立した行に記す（書式の決まりは RESOLVED_PREVIOUS_FINDINGS と同じ）。前回の P0/P1 が 1 件でも未解決・確認不能なら書かない。全件を解消と確かめたなら RESOLVED_PREVIOUS_FINDINGS: YES を書く。前回の指摘の重大度を 1 件も判定できない場合は後回しにしない。'
   fi

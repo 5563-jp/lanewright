@@ -899,12 +899,22 @@ def indent_width(line):
         else:
             break
     return w
-lines, validation_lines, accepted_at, in_fence, fence, width, fence_indent = [], [], [], {}, None, 0, 0
+def advance_cols(text, col=0):
+    for ch in text:
+        if ch == " ":
+            col += 1
+        elif ch == "\t":
+            col += 4 - col % 4
+        else:
+            break
+    return col
+lines, validation_lines, accepted_at, in_fence, fenced, fence, width, fence_indent = [], [], [], {}, set(), None, 0, 0
 for i, line in enumerate(raw_lines):
     stripped = line.strip()
     marker = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
     if marker:
         token, suffix = marker.groups()
+        fenced.add(i)
         if fence is None:
             fence, width, fence_indent = token[0], len(token), indent_width(line)
         elif token[0] == fence and len(token) >= width and not suffix.strip():
@@ -913,6 +923,7 @@ for i, line in enumerate(raw_lines):
             in_fence[i] = fence_indent
         continue
     if fence is not None:
+        fenced.add(i)
         in_fence[i] = fence_indent
         continue
     if indent_width(line) >= 4 or stripped.startswith(">"):
@@ -1008,15 +1019,6 @@ if mode == "followups":
     if not blocks:
         sys.exit(1)
     bullet_re = re.compile(r"^([ \t]*)([-*+]|[0-9]+[.)])([ \t]+)(.*)$")
-    def advance_cols(text, col=0):
-        for ch in text:
-            if ch == " ":
-                col += 1
-            elif ch == "\t":
-                col += 4 - col % 4
-            else:
-                break
-        return col
     def dedent(i, drop, item_col=None, is_first=False):
         s = raw_lines[i]
         if not drop:
@@ -1096,12 +1098,132 @@ if mode == "followups":
     sys.exit(0)
 text = "\n".join(lines)
 # 前回の未解決指摘の解消宣言（全件 RESOLVED_PREVIOUS_FINDINGS / 重い指摘のみ RESOLVED_PREVIOUS_BLOCKING）。
-# コード例・引用・表・閉じていないコード領域の中は採用しない。否定（NO）が 1 行でもあれば解消扱いにしない。
+# コードの囲み・字下げ行・引用（続きを含む）・箇条書き（続きを含む）・表・行内コード（複数行を含む）・閉じていない囲みの中は採用しない。
+# 否定（NO）が 1 行でもあれば解消扱いにしない。
 if mode in ("resolved", "resolved_blocking"):
+    if fence is not None:
+        print("NO")
+        sys.exit(0)
     tag = "RESOLVED_PREVIOUS_FINDINGS" if mode == "resolved" else "RESOLVED_PREVIOUS_BLOCKING"
-    marks = [re.fullmatch(tag + r":[ \t]*(YES|NO)", line) for line in lines]
-    marks = [m[1] for m in marks if m]
-    print("YES" if fence is None and marks and all(m == "YES" for m in marks) else "NO")
+    paras, cur_para = [], []
+    list_indent, list_para, saw_blank, quote_para = None, False, False, False
+    thematic_re = re.compile(r"^(?:-[ \t]*){3,}$|^(?:\*[ \t]*){3,}$|^(?:_[ \t]*){3,}$")
+    list_re = re.compile(r"^([-*+]|[0-9]{1,9}[.)])(?:([ \t]+)(.*)|)$")
+    def flush_para():
+        if cur_para:
+            paras.append(list(cur_para))
+            cur_para.clear()
+    for i, line in enumerate(raw_lines):
+        w = indent_width(line)
+        if i in fenced:
+            flush_para()
+            quote_para = False
+            if list_indent is not None:
+                if w < list_indent:
+                    list_indent = None
+                list_para = saw_blank = False
+            continue
+        if not line.strip(" \t"):
+            flush_para()
+            quote_para = False
+            if list_indent is not None:
+                list_para = False
+                saw_blank = True
+            continue
+        if list_indent is not None and (saw_blank or not list_para) and w < list_indent:
+            list_indent = None
+            list_para = saw_blank = False
+        if w >= 4:
+            if list_indent is not None:
+                if not saw_blank or w < list_indent + 4:
+                    list_para = True
+                saw_blank = False
+            elif not quote_para and cur_para:
+                cur_para.append(line)
+            continue
+        s = line.lstrip(" \t")
+        if s.startswith(">"):
+            flush_para()
+            if list_indent is not None and w < list_indent:
+                list_indent = None
+            list_para = saw_blank = False
+            quote_para = True
+            continue
+        if re.match(r"^#{1,6}(?:[ \t]|$)", s) or thematic_re.match(s) or s.startswith("|"):
+            flush_para()
+            quote_para = False
+            if list_indent is not None:
+                if w < list_indent:
+                    list_indent = None
+                list_para = saw_blank = False
+            continue
+        m_list = list_re.match(s)
+        if m_list:
+            flush_para()
+            quote_para = False
+            mk, ws, rest = m_list.groups()
+            after_mk = w + len(mk)
+            end_col = advance_cols(ws, after_mk) if ws and rest else after_mk + 1
+            col = after_mk + 1 if end_col - after_mk >= 5 else end_col
+            if list_indent is None or w < list_indent:
+                list_indent = col
+            list_para = True
+            saw_blank = False
+            continue
+        if quote_para:
+            continue
+        if list_indent is not None:
+            list_para = True
+            saw_blank = False
+            continue
+        cur_para.append(line)
+    flush_para()
+    marks = []
+    ascii_punct = set('!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~')
+    for para in paras:
+        p_text = "\n".join(para)
+        tainted = set()
+        p, n = 0, len(p_text)
+        while p < n:
+            ch = p_text[p]
+            if ch == "\\" and p + 1 < n and p_text[p + 1] in ascii_punct:
+                p += 2
+                continue
+            if ch == "`":
+                q = p
+                while q < n and p_text[q] == "`":
+                    q += 1
+                tlen = q - p
+                r1 = p_text.count("\n", 0, p)
+                c, closed = q, None
+                while c < n:
+                    idx = p_text.find("`", c)
+                    if idx < 0:
+                        break
+                    end = idx
+                    while end < n and p_text[end] == "`":
+                        end += 1
+                    if end - idx == tlen:
+                        closed = end
+                        break
+                    c = end
+                if closed is not None:
+                    tainted.update(range(r1, p_text.count("\n", 0, closed) + 1))
+                    p = closed
+                else:
+                    tainted.update(range(r1, len(para)))
+                    p = q
+                continue
+            p += 1
+        for row, raw_line in enumerate(para):
+            if row in tainted:
+                continue
+            m0 = re.fullmatch(tag + r":[ \t]*(YES|NO)[ \t]*", raw_line)
+            if m0:
+                marks.append(m0[1])
+            elif re.fullmatch(tag + r":[ \t]*NO", raw_line.strip()):
+                marks.append("NO")
+    print("YES" if marks and all(m == "YES" for m in marks) else "NO")
     sys.exit(0)
 # 指摘の重大度とは別に、必須検証が完了したかを判定する。
 # build はレビュー段階では回さない（統合先（LANES_BASE_BRANCH）に入れる直前の最終 head の chk-run と CI で 1 回だけ担保）。
