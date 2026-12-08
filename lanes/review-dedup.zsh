@@ -606,7 +606,7 @@ rvd_mark_blocked() {   # <logdir> → 0 = logs/ の外の印は置けた（logs/
 # ランチャの記録（logs/ の直下の .pid・ログ・証跡・起動ログなどのうち、ランチャが台帳 logs/.lanes-records に載せた持ち主のもの）は
 # 指紋に入らない（chk-run.sh の is_lane_record）ので、detach-run.sh が先に logs/launch.log を書いていても、前のレーンの記録が
 # 残っていても、記録と合う。台帳に無い名前のファイル（確認コマンドが読む logs/input.json など）は入力のまま。
-# _common.sh が外した API キーなどは、親が chk-run.sh を回したときの環境に戻して渡す（chk-run.sh は何も実行しない）。
+# chk-run.sh も _strip-env.zsh で同じ名前を外すため、外した後の環境のまま問い合わせても親の記録と指紋が合う。
 # ランチャが固定した python3 も LANES_PY_FIXED で渡す（chk-run.sh は補助処理の Python を選び直さず、環境の指紋からは外す）
 rvd_checks_query() {
   local lanes_dir="$1" wt="$2" out="" rc=0 line
@@ -614,18 +614,7 @@ rvd_checks_query() {
   if [[ "${LANES_REVIEW_REUSE_CHECKS:-1}" != 1 ]]; then RVD_CHECKS_REUSE=off; RVD_CHECKS_REASON="LANES_REVIEW_REUSE_CHECKS=0"; return 0; fi
   [[ -f "$lanes_dir/chk-run.sh" ]] || { RVD_CHECKS_REASON="chk-run.sh が無い"; return 0; }
   [[ -f /bin/bash && -x /bin/bash ]] || { RVD_CHECKS_REASON="/bin/bash が無い"; return 0; }
-  # 起動時に読む設定（BASH_ENV・ENV）が今の環境か控え（LANES_SAVED_AUTH_ENV。値を戻すと export される）にあれば、
-  # 値を戻す前に照合をやめる（戻した秘密を持った bash がその設定を読まないように。照合の後で断るのでは遅い）。
-  # chk-run.sh が設定（lanes.env）を読み直して足した分は、chk-run.sh が bash を起動し直す前に同じ理由で断る
-  if [[ "${parameters[BASH_ENV]-}" == *export* || "${parameters[ENV]-}" == *export* ]] \
-     || { [[ "${parameters[LANES_SAVED_AUTH_ENV]-}" == association* ]] && (( ${+LANES_SAVED_AUTH_ENV[BASH_ENV]} || ${+LANES_SAVED_AUTH_ENV[ENV]} )); }; then
-    RVD_CHECKS_REASON="startup-env"; return 0
-  fi
-  if (( ${+functions[lanes_with_caller_auth_env]} )); then
-    out="$(export LANES_PY_FIXED="${LANES_PY:-}"; lanes_with_caller_auth_env /bin/bash "$lanes_dir/chk-run.sh" "$wt" --query 2>/dev/null)" || rc=$?
-  else
-    out="$(export LANES_PY_FIXED="${LANES_PY:-}"; /bin/bash "$lanes_dir/chk-run.sh" "$wt" --query 2>/dev/null)" || rc=$?
-  fi
+  out="$(export LANES_PY_FIXED="${LANES_PY:-}"; /bin/bash "$lanes_dir/chk-run.sh" "$wt" --query 2>/dev/null)" || rc=$?
   if (( rc == 0 )) && [[ "${${(f)out}[1]:-}" == reuse=yes ]]; then
     for line in "${(@f)out}"; do
       case "$line" in
@@ -659,7 +648,6 @@ rvd_checks_reason_hint() {
     uncommitted) print -r -- "未 commit の変更か未追跡のファイルがある（logs/ が git に無視されていなければ .gitignore に足す）" ;;
     unresolvable) print -r -- "確認コマンドか依存を確実に照合できない（外を指すリンク・解決できない書き方など）" ;;
     input-changed) print -r -- "記録の後で入力が変わった（依存・環境変数・確認コマンド・ランチャの記録でない無視対象のファイル）。chk-run.sh と同じ環境から呼ぶ（起動のときだけ環境変数を足す・外すと合わない）" ;;
-    startup-env) print -r -- "起動時に読む設定（BASH_ENV・ENV）があるので照合しない" ;;
     state-error) print -r -- "作業ツリーの状態を読めない" ;;
   esac
   return 0
@@ -667,8 +655,8 @@ rvd_checks_reason_hint() {
 # 親の記録を使えないときに、レビューの子を起動せずに止めるか（LANES_REVIEW_REQUIRE_CHECKS=1 のとき）。rvd_checks_query の後に呼ぶ。
 # <allow>: 1 = この起動は --allow-missing-checks 付き（記録なしで回す）。
 # 0 を返したら止める（理由と直し方が RVD_CHECKS_BLOCK に入る）。1 を返したら今までどおり起動する。
-# 止めるのは chk-run.sh --query の理由が no-record / uncommitted / input-changed / startup-env のとき（利用者が直してから chk-run.sh を
-# 通せば記録が残る・合う理由。startup-env は BASH_ENV・ENV を外さない限り何度通しても直らないので、外してやり直すよう案内する）。
+# 止めるのは chk-run.sh --query の理由が no-record / uncommitted / input-changed のとき（利用者が直してから chk-run.sh を
+# 通せば記録が残る・合う理由）。
 # 確認コマンドが未設定（no-check）・記録の後で照合できなくなった（unresolvable など）・問い合わせの失敗は止めない（止めない側に倒す）。
 # chk-run.sh が「通ったが記録しない」（record=no。確認コマンドを照合できない書き方・確認の途中で入力が変わる、など）構成は、
 # 記録が 1 件も無いので no-record として止まる。chk-run.sh を通し直すだけでは直らないので、文言で record=no の理由を先に直すよう案内する。
@@ -683,7 +671,6 @@ rvd_checks_block() {
     no-record) fix="先に chk-run.sh <worktree> を通し、出力に recorded= が出たことを確かめてからやり直す（record=no と出るなら、そこに出る理由を先に直す。通し直すだけでは記録されない）" ;;
     uncommitted) fix="変更を commit してから（ログなどの置き場は .gitignore に足してから）chk-run.sh <worktree> を通し、やり直す" ;;
     input-changed) fix="chk-run.sh <worktree> を、レビューを起動するのと同じ環境から通し直してからやり直す" ;;
-    startup-env) fix="BASH_ENV・ENV を両方外して（環境変数からも設定ファイルからも）、親の chk-run.sh <worktree> からやり直す" ;;
     *) return 1 ;;
   esac
   if [[ "$allow" == 1 ]]; then RVD_CHECKS_ALLOWED=1; return 1; fi

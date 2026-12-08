@@ -1395,7 +1395,7 @@ lanes_state_value() {   # <中身> <キー>
   return 0
 }
 
-# API キー・引き継ぎ名・LANES_STRIP_ENV_FILE の無害化と復元関数（lanes_restore_caller_auth_env / lanes_with_caller_auth_env）は先頭の _strip-env.zsh にある
+# API キー・引き継ぎ名・LANES_STRIP_ENV_FILE の無害化は先頭の _strip-env.zsh にある
 
 # ---- ランチャの記録の台帳（logs/.lanes-records）----
 # chk-run.sh は、ランチャの記録（logs/ の直下の .pid・ログ・証跡・起動ログなど）を入力の指紋から外す。レーンを起動するたびに増えるので、

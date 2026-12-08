@@ -6,7 +6,9 @@
 #     1) 対象リポの .lanes/check.sh（あれば優先。bash で worktree を作業場所にして実行）
 #     2) 設定キー LANES_CHECK_CMD（例: pnpm lint && pnpm typecheck && pnpm build。bash -c で実行）
 #   確認コマンドには LANES_CHECK_PORT（<port>。画面確認用のサーバーを立てるならこの番号を使う）と
-#   LANES_CHECK_OUTDIR（<outdir>）を渡す。出力の行は head= / check= / recorded= の形。通ったのに記録しないときは
+#   LANES_CHECK_OUTDIR（<outdir>）を渡す。レーンと同じ名前の環境変数（固定の 15 個と LANES_STRIP_ENV_FILE の一覧の名前）は
+#   設定を読む時点で外すため確認コマンドには渡らない（それらを使う確認は chk-run.sh の外で回す）。
+#   出力の行は head= / check= / recorded= の形。通ったのに記録しないときは
 #   record=no reason=<uncommitted|unresolvable>（理由の説明）を出す（黙って記録しないままにしない）
 #   確認コマンドは共通監督役（_common.sh の LANES_PROCESS_GUARD）の下で起動し、裏で立てたサーバー等の孫まで回収する
 # 省くもの:
@@ -31,35 +33,26 @@
 #   （tree・入力の指紋・確認コマンドの指紋）をそのまま使い、記録に残した port と outdir で指紋を計算し直して照合する。
 #   使い回せる: 1 行目 reuse=yes、続けて head= / recorded= / check=（.lanes/check.sh か LANES_CHECK_CMD）を出して exit 0
 #   使えない  : reuse=no reason=<理由> を出して exit 1（no-check / no-record / cache-link / uncommitted / unresolvable / input-changed /
-#               startup-env / state-error）。startup-env は設定（lanes.env）を読んだ後に bash の起動時に読む設定（BASH_ENV・ENV）が
-#               環境にあるとき。bash も git も、子のプロセスを 1 つも起動せずに答える（呼び出し元が戻した秘密を持った bash がその設定を
-#               読まないように）。確認コマンドや記録を見る前に決まるので、ほかの理由（no-check も）より先に出る
-#   使い方の誤り（worktree が無い・git の作業ツリーでない・他の引数と組み合わせた）は exit 2。startup-env で答えるときは
-#   フォルダを移らずに worktree のフォルダがあって入れるかだけを確かめ（無ければ exit 2）、git の作業ツリーかは確かめずに startup-env で答える
-#   指紋には環境変数も入るので、親が chk-run.sh を回したのと同じ環境から呼ぶ（レビューランチャは起動直後に呼ぶ）
+#               state-error）
+#   使い方の誤り（worktree が無い・git の作業ツリーでない・他の引数と組み合わせた）は exit 2。
+#   一覧（LANES_STRIP_ENV_FILE）の設定誤り・読取失敗・外す対象が readonly で外せないときは、回すときは理由を出して（値は出さず）exit 2、
+#   問い合わせのときは reuse=no reason=state-error（exit 1）で答える。
+#   指紋には環境変数（外した名前を除く）も入るので、親が chk-run.sh を回したのと同じ環境から呼ぶ（レビューランチャも同じ名前を外した環境から呼ぶ）
 set -u
-# 設定ファイル（LANES_CONF）の LANES_CHECK_CMD / LANES_RUNS_ROOT などを受け取るため、最初の 1 回だけ zsh で
-# lanes.env を読み（設定キーが export される）、そのまま bash で自分を起動し直す。環境変数で渡した値は設定ファイルに勝つ
-# 問い合わせ（--query。下の引数の確かめと同じ形のときだけ）は、レビューランチャが値を戻した直後に呼ぶので、起動し直すシェルを
-# 固定の /bin/zsh -f・/bin/bash にし、設定を読んだ後に BASH_ENV・ENV が環境にあれば startup-env で答える。この分かれ道では
-# 子のプロセス（bash・git など）もコマンド置換も使わず、フォルダも移らずに（cd すると zsh が chpwd などを自動で呼ぶので）、
-# シェルの判定（[[ -d … && -x … ]]）だけで worktree のフォルダがあって入れるかを確かめ、
-# 無ければ下の bash 側と同じ文言で exit 2 にする（パスの指定ミスを照合の不一致 exit 1 と取り違えないように）。
-# git の作業ツリーかは確かめない（確かめるには git を起動するので。startup-env は使い回さない答えなので、記録を誤って使う道は無い）。
-# 設定ファイル（LANES_CONF）は利用者自身のコードとして読む。設定ファイルが定義した関数・フック（chpwd・zshexit など）や
-# 動かすコマンドは守る対象の外（.lanes/accepted-limitations.md）。
-# 普通に回すとき（と使い方の誤り）は今までどおり（確認コマンドの環境は変えない）
-if [ -z "${LANES_CHK_ENV_LOADED:-}" ] && [ -f "$(dirname "$0")/lanes.env" ]; then
+# 設定ファイル（LANES_CONF）の LANES_CHECK_CMD / LANES_RUNS_ROOT などを受け取り、あわせてレーンと同じ名前（固定の 15 個と
+# LANES_STRIP_ENV_FILE の一覧の名前）を外すため、最初の 1 回だけ zsh で _strip-env.zsh（lanes.env も読む）を通し、
+# 外した後の環境のまま bash で自分を起動し直す。環境変数で渡した設定キーは設定ファイルに勝つ。
+# 問い合わせ（--query。下の引数の確かめと同じ形のときだけ）は、起動し直すシェルを固定の /bin/zsh -f・/bin/bash にし、
+# 一覧の設定誤り・読取失敗・readonly 対象変数のときは reuse=no reason=state-error（exit 1）にする（lanes.env 自体の失敗は exit 2）
+if [ -z "${LANES_CHK_ENV_LOADED:-}" ] && [ -f "$(dirname "$0")/_strip-env.zsh" ]; then
   export LANES_CHK_ENV_LOADED=1
   if [ $# -eq 2 ] && [ -n "$1" ] && [ "$2" = "--query" ]; then
-    exec /bin/zsh -fc 'source "$1" || exit 2
-      if [[ "${parameters[BASH_ENV]-}" == *export* || "${parameters[ENV]-}" == *export* ]]; then
-        [[ -d "$3" && -x "$3" ]] || { print -ru2 -- "worktree が無い: $3"; exit 2; }
-        print -r -- "reuse=no reason=startup-env"; exit 1
-      fi
-      shift; exec /bin/bash "$@"' chk-run "$(dirname "$0")/lanes.env" "$0" "$@"
+    exec /bin/zsh -fc 'unset LANES_DIR; typeset +x LANES_STRIP_ENV_SKIP=1
+      source "$1" || exit 2
+      lanes_strip_env_load 0 2>/dev/null || { print -r -- "reuse=no reason=state-error"; exit 1; }
+      shift; exec /bin/bash "$@"' chk-run "$(dirname "$0")/_strip-env.zsh" "$0" "$@"
   fi
-  exec zsh -fc 'source "$1" || exit 2; shift; exec bash "$@"' chk-run "$(dirname "$0")/lanes.env" "$0" "$@"
+  exec zsh -fc 'unset LANES_DIR; source "$1" || exit 2; shift; exec bash "$@"' chk-run "$(dirname "$0")/_strip-env.zsh" "$0" "$@"
 fi
 usage="使い方: chk-run.sh <worktree> <port> <outdir> [--merge <ref>] [--force] / chk-run.sh <worktree> --query"
 query=0
@@ -113,8 +106,8 @@ if [ -e "$wt/.git" ]; then
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 fi
 # git の成功と答えが true の両方を見る（<リポ>/.git や GIT_DIR で作業ツリーの外を指したときは false を出して正常終了する。
-# 答えを出した後に失敗したときも先へ進まない）
-inside=$(git rev-parse --is-inside-work-tree 2>/dev/null) && [ "$inside" = true ] || { echo "git 作業ツリーではない: $wt" >&2; exit 2; }
+# 答えを出した後に失敗したときも先へ進まない。サブシェルに閉じて呼び出し元の inside を上書きしない）
+(inside=$(git rev-parse --is-inside-work-tree 2>/dev/null) && [ "$inside" = true ]) || { echo "git 作業ツリーではない: $wt" >&2; exit 2; }
 # 生成物の定義は _common.sh に 1 か所だけある（cleanup-after-merge.sh と同じものを使う）。渡し方も _common.sh の lanes_generated_def:
 # 1 行目 = 作業ツリー直下から見たフォルダ（* は 1 段の名前）、2 行目 = ファイルの語尾、3 行目 = 作業ツリー直下のファイル名そのもの。
 # 設定ファイルの LANES_GENERATED_EXTRA_DIRS の誤り（lanes_generated_def が 2）は、理由を出したまま exit 2（問い合わせも同じ）。

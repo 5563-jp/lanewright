@@ -13,8 +13,7 @@
 #   6. 前回 CLEAN の後で記録が合わなくなったら、同じ head でも前回の結果を使わずに止める（抜け道を付ければ回る）
 #   7. 入口（run-review.sh）経由でも、Claude のレビュー（run-claude-review.sh）でも同じ。入口は --allow-missing-checks を渡す
 #   8. --dry-run でも止まる。値は 0 か 1 だけ（ほかの値は設定の誤りとして止まる）
-#   9. 起動時に読む設定（BASH_ENV・ENV）があれば照合せずに startup-env で止め、値は出さずに「両方外して親の chk-run.sh からやり直す
-#      か --allow-missing-checks」と案内する（「同じ環境から通し直す」とは言わない。何度通しても直らないため）
+#   9. 外す対象の名前（固定名・LANES_STRIP_ENV_FILE）や BASH_ENV がある環境でも、親が chk-run.sh を通した記録があれば止まらず使い回す
 # 偽の CLI（tests/stubs）と一時リポだけを使う。本物の CLI・ネットワークには触らない。全データを一時領域に置く。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
@@ -183,27 +182,15 @@ t() {   # <REQUIRE> <REUSE> <理由> <allow> → block / pass と、抜け道を
   local -a msg_lines
   if rvd_checks_block "$4"; then msg_lines=("${(@f)RVD_CHECKS_BLOCK}"); print -r -- "block allowed=$RVD_CHECKS_ALLOWED lines=${#msg_lines}"; else print -r -- "pass allowed=$RVD_CHECKS_ALLOWED msg=[$RVD_CHECKS_BLOCK]"; fi
 }
-for r in no-record uncommitted input-changed startup-env; do t 1 no "$r" 0; t 1 no "$r" 1; t 0 no "$r" 0; done
+for r in no-record uncommitted input-changed; do t 1 no "$r" 0; t 1 no "$r" 1; t 0 no "$r" 0; done
 for r in no-check cache-link unresolvable state-error '問い合わせに失敗（exit 3）' 'chk-run.sh が無い' '答えの形が不正' ''; do t 1 no "$r" 0; done
 t 1 yes '' 0; t 1 off 'LANES_REVIEW_REUSE_CHECKS=0' 0
-# startup-env（起動時に読む設定がある）の文言: 一言の案内と、何度通しても直らないので外してやり直す直し方（「同じ環境から」とは言わない）
-LANES_REVIEW_REQUIRE_CHECKS=1 RVD_CHECKS_REUSE=no RVD_CHECKS_REASON=startup-env
-if rvd_checks_block 0; then print -r -- "startup-env-msg=$RVD_CHECKS_BLOCK"; else print -r -- "startup-env-msg=(止めない)"; fi
 UNIT
 out="$(zsh -f "$T/unit.zsh" "$LANES_DIR" 2>&1)" || { print -u2 -r -- "$out"; fail "関数単体の確認が失敗"; }
-typeset -a unit_lines=("${(@f)out}")
-typeset -a se_lines=("${(@M)unit_lines:#startup-env-msg=*}")
-se_msg="${${se_lines[1]:-}#startup-env-msg=}"
-unit_lines=("${(@)unit_lines:#startup-env-msg=*}")
-out="${(F)unit_lines}"
-want_unit="$(for i in 1 2 3 4; do print -r -- 'block allowed=0 lines=1'; print -r -- 'pass allowed=1 msg=[]'; print -r -- 'pass allowed=0 msg=[]'; done
+want_unit="$(for i in 1 2 3; do print -r -- 'block allowed=0 lines=1'; print -r -- 'pass allowed=1 msg=[]'; print -r -- 'pass allowed=0 msg=[]'; done
   for i in 1 2 3 4 5 6 7 8 9 10; do print -r -- 'pass allowed=0 msg=[]'; done)"
 [[ "$out" == "$want_unit" ]] || { print -u2 -r -- "$out"; fail "止める・止めないの振り分けが違う"; }
-[[ "$se_msg" == *'（startup-env＝起動時に読む設定（BASH_ENV・ENV）があるので照合しない）'* ]] || fail "startup-env: 一言の案内が無い: $se_msg"
-[[ "$se_msg" == *'BASH_ENV・ENV を両方外して'*'親の chk-run.sh <worktree> からやり直す'* && "$se_msg" == *'--allow-missing-checks'* ]] \
-  || fail "startup-env: 外してやり直す・--allow-missing-checks の直し方が無い: $se_msg"
-[[ "$se_msg" != *'同じ環境から'* ]] || fail "startup-env: 何度通しても直らないのに「同じ環境から通し直す」と案内した: $se_msg"
-pass "振り分け: 4 つの理由だけを止め（文言は 1 行。startup-env は外してやり直す案内）、確認コマンドなし・照合できない・問い合わせの失敗・記録あり・問い合わせなしは止めない"
+pass "振り分け: 3 つの理由（no-record / uncommitted / input-changed）だけを止め（文言は 1 行）、確認コマンドなし・照合できない・問い合わせの失敗・記録あり・問い合わせなしは止めない"
 
 # ---- 9. 入口（run-review.sh）経由でも、Claude のレビューでも同じ。入口は --allow-missing-checks を渡す ----
 rrun run-review.sh "$b" r9 --base origin/develop
@@ -229,13 +216,15 @@ pass "--dry-run でも止まる理由が出る（.pid / .done は作らない）
   grep -q 'LANES_REVIEW_REQUIRE_CHECKS は 0 か 1' "$T/err" || { cat "$T/err" >&2; fail "不正な値: 設定の誤りの案内が無い"; } ) || exit 1
 pass "LANES_REVIEW_REQUIRE_CHECKS は 0 か 1 だけ（ほかの値は設定の誤りとして止まる）"
 
-# ---- 12. 起動時に読む設定（BASH_ENV）が環境にあれば、照合せずに startup-env で止め、外してやり直す案内を出す ----
+# ---- 12. 外す対象の名前（固定名・LANES_STRIP_ENV_FILE）と BASH_ENV がある環境でも、親の確認記録があれば止まらず使い回す（Issue #114） ----
+mkrepo c; c="$REPLY"
 print -r -- ': # 何もしない起動時の設定' > "$T/harmless-bashenv.sh"
-( export BASH_ENV="$T/harmless-bashenv.sh"
-  rrun run-codex-review.sh "$b" se1 --base origin/develop
-  blocked "起動時の設定（BASH_ENV）" "$b" se1 startup-env 'BASH_ENV・ENV を両方外して'
-  if grep -q '同じ環境から' "$b/logs/se1.done"; then cat "$b/logs/se1.done" >&2; fail "startup-env: 何度通しても直らないのに「同じ環境から」と案内した"; fi
-  if grep -qF -- "$T/harmless-bashenv.sh" "$b/logs/se1.done" "$T/err"; then fail "startup-env: BASH_ENV の値を出した"; fi ) || exit 1
-pass "起動時に読む設定（BASH_ENV）があれば、照合せずに startup-env で止め（値は出さない）、外してやり直すか --allow-missing-checks を案内する"
+print -r -- 'DUMMY_REQ_STRIP' > "$T/req-strip.list"
+( export BASH_ENV="$T/harmless-bashenv.sh" LANES_STRIP_ENV_FILE="$T/req-strip.list" OPENAI_API_KEY="dummy-fixed" DUMMY_REQ_STRIP="dummy-listed"
+  chk "$c"
+  rrun run-review.sh "$c" se1 --base origin/develop
+  launched "外す名前＋BASH_ENV で親の記録あり" "$c" se1 '親の chk-run の記録を使用'
+  (( RC == 0 )) || { cat "$T/out" "$T/err" >&2; fail "外す名前＋BASH_ENV: 終了コードが 0 ではない（$RC）"; } ) || exit 1
+pass "外す対象の名前と BASH_ENV がある環境でも、親の chk-run 記録があれば LANES_REVIEW_REQUIRE_CHECKS=1 で止まらず使い回す"
 
 print -r -- "合格 $count 件"
