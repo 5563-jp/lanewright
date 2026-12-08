@@ -870,7 +870,7 @@ PYCHECKS
 
 # review は extract と同じ判定に「整形前の元の本文の最後の空でない行が VERDICT 行そのものでなければ NONE」を足したもの（Claude・Gemini のレビューランチャが使う。
 # Codex のレビューは完了証明が最終判断の代わりなので codex を使う。実装・QA の自己申告は extract のまま）
-lanes_parse_review() {   # <log> <extract|review|infer|codex|checks|resolved|followups|P0|P1|P2|P3> [完了証明]
+lanes_parse_review() {   # <log> <extract|review|infer|codex|checks|resolved|resolved_blocking|followups|P0|P1|P2|P3> [完了証明]
   "$LANES_PY" -I - "$1" "$2" "${3:-}" "${LANES_REVIEW_CHECKS_REUSED:-0}" <<'PYREVIEW'
 import hashlib, json, os, pathlib, re, sys
 mode = sys.argv[2]
@@ -1095,10 +1095,11 @@ if mode == "followups":
     print("\n\n".join(saved))
     sys.exit(0)
 text = "\n".join(lines)
-# 前回の未解決指摘の解消宣言。コード例・引用・表・閉じていないコード領域の中は採用しない。
-# 否定（NO）が 1 行でもあれば解消扱いにしない。
-if mode == "resolved":
-    marks = [re.fullmatch(r"RESOLVED_PREVIOUS_FINDINGS:[ \t]*(YES|NO)", line) for line in lines]
+# 前回の未解決指摘の解消宣言（全件 RESOLVED_PREVIOUS_FINDINGS / 重い指摘のみ RESOLVED_PREVIOUS_BLOCKING）。
+# コード例・引用・表・閉じていないコード領域の中は採用しない。否定（NO）が 1 行でもあれば解消扱いにしない。
+if mode in ("resolved", "resolved_blocking"):
+    tag = "RESOLVED_PREVIOUS_FINDINGS" if mode == "resolved" else "RESOLVED_PREVIOUS_BLOCKING"
+    marks = [re.fullmatch(tag + r":[ \t]*(YES|NO)", line) for line in lines]
     marks = [m[1] for m in marks if m]
     print("YES" if fence is None and marks and all(m == "YES" for m in marks) else "NO")
     sys.exit(0)

@@ -321,24 +321,30 @@ fi
 # 解消宣言は判定と同じ解析器で読む。コード例・引用・表の中の書式例では未解決指摘を解除しない
 resolved="$(lanes_parse_review "$log" resolved)" || resolved=NO
 pending_note="$unresolved_note"; blocking_previous=0
+previous_reason=""; previous_deferred_blocking=0
 [[ "$resolved" != YES ]] || pending_note=""
 if [[ -n "$unresolved_note" && "$resolved" != YES ]]; then
   # 前回の軽微な指摘も保存対象。今回の本文から省かれていても取りこぼさない
-  defer_previous=0
+  defer_previous=0; blocking_resolved=0
   if (( round >= 3 && rc == 0 && sev[P0] + sev[P1] == 0 )) && [[ "$verdict" == 'VERDICT: CLEAN' && "$checks" == COMPLETE ]]; then
     defer_previous=1
+    [[ "$(lanes_parse_review "$log" resolved_blocking || true)" != YES ]] || blocking_resolved=1
   fi
   previous_rc=0
-  rvd_previous_followups "$record" "$logdir/$series.followups.md" "$round" "$head_after" "$label" "$defer_previous" || previous_rc=$?
+  rvd_previous_followups "$record" "$logdir/$series.followups.md" "$round" "$head_after" "$label" "$defer_previous" "$blocking_resolved" || previous_rc=$?
   if (( previous_rc == 0 && defer_previous )); then
     pending_note=""; verdict="VERDICT: CLEAN"; gate=MERGE_WITH_FOLLOWUP
     followups="$logdir/$series.followups.md"
+    (( ! blocking_resolved )) || previous_deferred_blocking=1
   elif (( previous_rc == 2 )); then
     rc=3; verdict="VERDICT: NONE"; gate=FIX
   else
-    (( previous_rc != 1 )) || blocking_previous=1
+    if (( previous_rc == 1 )); then
+      [[ "${RVD_PREVIOUS_BLOCK:-}" == unmarked ]] && blocking_previous=1 || blocking_previous=p0p1
+    fi
     [[ "$verdict" == 'VERDICT: NONE' ]] || verdict="VERDICT: NEEDS_FIX"
     [[ "$gate" == STOP_P0P1 ]] || gate=FIX
+    [[ "$verdict" == 'VERDICT: NONE' ]] || previous_reason="$(rvd_previous_reason "$round" "$defer_previous" "${RVD_PREVIOUS_BLOCK:-}")"
   fi
 fi
 # 状態表示が同じでも、既に変更済みのファイルの上書きや commit を検出する。
@@ -368,6 +374,7 @@ gate="$(rvd_escalate "$round" "$verdict" "$gate")"
   print -- "- 必須検証の成功確認: $checks（仕組みがあると見た項目: ${checks_present:-なし}。その項目の「該当なし（未導入）」・NA は受け付けない）"
   rvd_checks_evidence
   [[ -n "$followups" ]] && print -- "- 元の判定: $raw_verdict / P2/P3 の保存先: $followups"
+  rvd_previous_evidence "$verdict" "$previous_reason" "$previous_deferred_blocking"
   print -- "- 実行: $started 開始 / 約 ${elapsed} 分 / EXIT:$rc"
   print -- "- HEAD: $head → $head_after / 内容・履歴・条件の変更検出 $dirty（0=なし、1=あり）"
   print -- "- ログ: $log（本文）/ $json（生）/ $final（渡した全文）"
@@ -379,5 +386,7 @@ cat "$evidence"
 final_rc=$rc
 (( rc == 0 )) && rvd_save_state "$logdir" "$series" "$round" "$(git -C "$wt" rev-parse HEAD)" "$verdict" "$gate" "$label" "$context" "$snapshot_after" "$review_base" "$log" "$pending_note" "$blocking_previous" claude "$(rvd_stable_ignore_case "$wt" "$ignore_case")"
 (( rc == 0 )) && [[ "$verdict" != "VERDICT: CLEAN" && "$verdict" != "VERDICT: NEEDS_FIX" ]] && final_rc=3   # 完走したのに VERDICT が無い
-lanes_mark_done "$final_rc" "$verdict" "claude rc=$rc gate=$gate $sevsum"
+done_note="claude rc=$rc gate=$gate $sevsum"
+[[ "$verdict" != 'VERDICT: NEEDS_FIX' || -z "$previous_reason" ]] || done_note+=" previous=$previous_reason"
+lanes_mark_done "$final_rc" "$verdict" "$done_note"
 exit $final_rc

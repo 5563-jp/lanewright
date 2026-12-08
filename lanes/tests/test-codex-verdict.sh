@@ -208,6 +208,21 @@ parse_case resolved NO  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}${fence}${nl}途切
 parse_case resolved NO  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}RESOLVED_PREVIOUS_FINDINGS: NO${nl}VERDICT: CLEAN"
 parse_case resolved NO  "解消宣言は RESOLVED_PREVIOUS_FINDINGS: YES と書く${nl}VERDICT: CLEAN"
 parse_case resolved NO  "VERDICT: CLEAN"
+# 前回の重い指摘（P0/P1）のみの解消宣言（resolved_blocking）も resolved と同じ規則で読む（Issue #116）。
+parse_case resolved_blocking YES "前回の P1 の解消根拠を確認${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "書式の例:${nl}${fence}${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}${fence}${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "~~~${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}~~~${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "> RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "    RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "| RESOLVED_PREVIOUS_BLOCKING: YES | 例 |${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "- RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "\`RESOLVED_PREVIOUS_BLOCKING: YES\`${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "**RESOLVED_PREVIOUS_BLOCKING: YES**${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}${fence}${nl}途切れた出力"
+parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}RESOLVED_PREVIOUS_BLOCKING: NO${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "解消宣言は RESOLVED_PREVIOUS_BLOCKING: YES と書く${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "VERDICT: CLEAN"
 # build はレビューでは回さない。build だけの未実施・省略は正直な報告として受理する。
 skip_line='CHECKS: typecheck=PASS lint=PASS unit=PASS build=SKIP'
 pass_line='CHECKS: typecheck=PASS lint=PASS unit=PASS build=PASS'

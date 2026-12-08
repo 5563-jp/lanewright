@@ -379,6 +379,33 @@ eq prev-fail-read-utf8 "$pf_rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_
 rm -f logs/.pf-badutf8.review-state
 pf_mktemp="$(LANES_SCRATCH="$root/no-such-scratch"; rc=0; rvd_previous_followups "$(rvd_state_file logs pf-ok)" logs/pf-unused.md 3 "${h1:0:12}" pf-mk-r3 0 2>/dev/null || rc=$?; print -r -- "$rc:${RVD_PREVIOUS_FAIL:-}:${parameters[RVD_PREVIOUS_FAIL]-}")"
 eq prev-fail-read-mktemp "$pf_mktemp" "2:read:scalar"
+# Issue #116: RVD_PREVIOUS_BLOCK（blocking / unmarked / no-minor・非 export・毎回リセット）、p0p1 と 1 の区別、理由語と引き継ぎ指示
+print -r -- $'- [P1] 前回の重い指摘\n  重い詳細\n- [P2] 前回の軽い指摘\n  軽い詳細\nVERDICT: NEEDS_FIX' > logs/pf-p1p2.log
+rvd_save_state logs pf-p1p2 2 "$h1" 'VERDICT: NEEDS_FIX' FIX pf-p1p2-r2 ctx clean:a "$h1" logs/pf-p1p2.log "" p0p1
+pf_rc=0; export RVD_PREVIOUS_BLOCK=stale; rvd_previous_followups "$(rvd_state_file logs pf-p1p2)" logs/pf-p1p2.followups.md 3 "${h1:0:12}" pf-p1p2-r3 1 0 || pf_rc=$?
+eq prev-block-nodcl "$pf_rc:${RVD_PREVIOUS_BLOCK:-}:${parameters[RVD_PREVIOUS_BLOCK]-}" "1:blocking:scalar"
+pf_rc=0; export RVD_PREVIOUS_BLOCK=stale; rvd_previous_followups "$(rvd_state_file logs pf-p1p2)" logs/pf-p1p2.followups.md 3 "${h1:0:12}" pf-p1p2-r3 1 1 || pf_rc=$?
+eq prev-block-dcl-ok "$pf_rc:${RVD_PREVIOUS_BLOCK:-}:${parameters[RVD_PREVIOUS_BLOCK]-}" "0::scalar"
+eq prev-block-dcl-p2 "$(grep -c '前回の軽い指摘' logs/pf-p1p2.followups.md)" 1
+eq prev-block-dcl-nop1 "$(grep -c '前回の重い指摘' logs/pf-p1p2.followups.md)" 0
+rvd_save_state logs pf-legacy1 2 "$h1" 'VERDICT: NEEDS_FIX' FIX pf-legacy1-r2 ctx clean:a "$h1" logs/pf-p1p2.log "" 1
+pf_rc=0; rvd_previous_followups "$(rvd_state_file logs pf-legacy1)" logs/pf-legacy1.followups.md 3 "${h1:0:12}" pf-legacy1-r3 1 1 || pf_rc=$?
+eq prev-block-legacy1 "$pf_rc:${RVD_PREVIOUS_BLOCK:-}:${parameters[RVD_PREVIOUS_BLOCK]-}" "1:unmarked:scalar"
+print -r -- $'重大度タグのない指摘のみ\nVERDICT: NEEDS_FIX' > logs/pf-unmarked.log
+rvd_save_state logs pf-unmarked 2 "$h1" 'VERDICT: NEEDS_FIX' FIX pf-unmarked-r2 ctx clean:a "$h1" logs/pf-unmarked.log "" 0
+pf_rc=0; rvd_previous_followups "$(rvd_state_file logs pf-unmarked)" logs/pf-unmarked.followups.md 3 "${h1:0:12}" pf-unmarked-r3 1 1 || pf_rc=$?
+eq prev-block-unmarked "$pf_rc:${RVD_PREVIOUS_BLOCK:-}:${parameters[RVD_PREVIOUS_BLOCK]-}" "1:unmarked:scalar"
+print -r -- $'- [P1] 重い指摘のみ\nVERDICT: NEEDS_FIX' > logs/pf-p1only.log
+rvd_save_state logs pf-p1only 2 "$h1" 'VERDICT: NEEDS_FIX' FIX pf-p1only-r2 ctx clean:a "$h1" logs/pf-p1only.log "" p0p1
+pf_rc=0; rvd_previous_followups "$(rvd_state_file logs pf-p1only)" logs/pf-p1only.followups.md 3 "${h1:0:12}" pf-p1only-r3 1 1 || pf_rc=$?
+eq prev-block-nominor "$pf_rc:${RVD_PREVIOUS_BLOCK:-}:${parameters[RVD_PREVIOUS_BLOCK]-}" "1:no-minor:scalar"
+eq prev-reason-r2     "$(rvd_previous_reason 2 0 blocking)" not-resolved
+eq prev-reason-nomin  "$(rvd_previous_reason 3 1 no-minor)" not-resolved
+eq prev-reason-dirty  "$(rvd_previous_reason 3 0 blocking)" current-not-clean
+eq prev-reason-blk    "$(rvd_previous_reason 3 1 blocking)" previous-blocking
+eq prev-reason-unmk   "$(rvd_previous_reason 3 1 unmarked)" previous-unmarked
+eq unresolved-r2-noblocking "$(rvd_unresolved_note "$(rvd_state_file logs pf-p1p2)" 2 | grep -c 'RESOLVED_PREVIOUS_BLOCKING: YES')" 0
+eq unresolved-r3-blocking   "$(rvd_unresolved_note "$(rvd_state_file logs pf-p1p2)" 3 | grep -c 'RESOLVED_PREVIOUS_BLOCKING: YES')" 1
 # 41 件以上の commit（パイプの緩衝を超える量・merge 混在）でも SIGPIPE（141）で止まらず、非 merge の最新 40 件だけを出す
 "$LANES_PY" -I - "$h1" <<'PY_MANY' | git fast-import --quiet
 import sys
@@ -1313,6 +1340,155 @@ for claude in (False, True):
     launch(wt, 'review-r2', claude=claude, args=('--force',), extra_env={'LANES_REVIEW_REUSE_CHECKS': '1', 'RVD_CHK_MARK': str(mark)})
     check(f'LANES_REVIEW_REUSE_CHECKS=1は問い合わせる-{kind}', mark.exists())
 (lanes / 'chk-run.sh').write_text(real_chk)
+
+# ---- Issue #116: 持ち越しの理由（4 語）と RESOLVED_PREVIOUS_BLOCKING: YES（Codex・Claude の両方）----
+carry_line = '- 前回の指摘を次の回へ持ち越す: '
+defer_decl_line = '- 前回の指摘: P0/P1 の解消の宣言（RESOLVED_PREVIOUS_BLOCKING: YES）あり → 残りの P2/P3 を後回し票へ保存'
+for claude in (False, True):
+    kind = 'claude' if claude else 'codex'
+    # 1 & 2 & 3: r1 で P1 と P2 → r2 は P1 を直したが全件の宣言なし（not-resolved・p0p1 保存）
+    # → r3 で宣言なし（previous-blocking）→ 宣言がコード囲み等の中（previous-blocking）
+    # → r3 で今回 CLEAN・COMPLETE・RESOLVED_PREVIOUS_BLOCKING: YES（CLEAN・MERGE_WITH_FOLLOWUP・P2 のみ保存・証跡に宣言の行）
+    wt116, _ = repo(f'i116-main-{kind}')
+    (wt116 / 'a.txt').write_text('r1'); git(wt116, 'commit', '-qam', 'test: r1')
+    launch(wt116, 'rev-r1', claude=claude,
+           body='- [P1] a.txt:1 認証の欠落\n  P1の補足行\n- [P2] a.txt:2 文言の表記揺れ\n  P2の補足行\n' + skip_line + '\nVERDICT: NEEDS_FIX')
+    (wt116 / 'a.txt').write_text('r2'); git(wt116, 'commit', '-qam', 'test: r2')
+    r, argv, done = launch(wt116, 'rev-r2', claude=claude,
+                           body='前回 P1「認証の欠落」: 解消済み\n' + skip_line + '\nVERDICT: CLEAN')
+    ev2 = (wt116 / 'logs' / 'rev-r2.evidence.md').read_text()
+    st2 = json.loads((wt116 / 'logs' / '.rev.review-state').read_text())
+    check(f'i116-r2未解消はnot-resolvedかつp0p1保存-{kind}',
+          r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=not-resolved' in done
+          and f'{carry_line}not-resolved（' in ev2 and st2.get('last_blocking_previous') == 'p0p1')
+    (wt116 / 'a.txt').write_text('r3a'); git(wt116, 'commit', '-qam', 'test: r3a')
+    r, argv, done = launch(wt116, 'rev-r3', claude=claude,
+                           body='前回 P1「認証の欠落」: 解消済み\n' + skip_line + '\nVERDICT: CLEAN')
+    ev3a = (wt116 / 'logs' / 'rev-r3.evidence.md').read_text()
+    prompt3a = sent(wt116, 'rev-r3', claude, argv)
+    check(f'i116-r3宣言なしはprevious-blocking-{kind}',
+          r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'gate=FIX' in done
+          and 'previous=previous-blocking' in done and f'{carry_line}previous-blocking（' in ev3a
+          and 'RESOLVED_PREVIOUS_BLOCKING: YES' in prompt3a
+          and not (wt116 / 'logs' / 'rev.followups.md').exists())
+    for bad_idx, bad_decl in enumerate((
+        '```\nRESOLVED_PREVIOUS_BLOCKING: YES\n```',
+        '> RESOLVED_PREVIOUS_BLOCKING: YES',
+        '- RESOLVED_PREVIOUS_BLOCKING: YES',
+        'RESOLVED_PREVIOUS_BLOCKING: YES\nRESOLVED_PREVIOUS_BLOCKING: NO',
+    )):
+        (wt116 / 'a.txt').write_text(f'r3bad{bad_idx}'); git(wt116, 'commit', '-qam', f'test: r3bad{bad_idx}')
+        r, argv, done = launch(wt116, 'rev-r3', claude=claude,
+                               body=bad_decl + '\n' + skip_line + '\nVERDICT: CLEAN')
+        ev_bad = (wt116 / 'logs' / 'rev-r3.evidence.md').read_text()
+        check(f'i116-囲みや無効書式の宣言は解除せずprevious-blocking-{bad_idx}-{kind}',
+              r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=previous-blocking' in done
+              and f'{carry_line}previous-blocking（' in ev_bad
+              and not (wt116 / 'logs' / 'rev.followups.md').exists())
+    (wt116 / 'a.txt').write_text('r3ok'); git(wt116, 'commit', '-qam', 'test: r3ok')
+    r, argv, done = launch(wt116, 'rev-r3', claude=claude,
+                           body='前回 P1「認証の欠落」: 解消済み\nRESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN')
+    ev3ok = (wt116 / 'logs' / 'rev-r3.evidence.md').read_text()
+    fu3ok = (wt116 / 'logs' / 'rev.followups.md').read_text()
+    check(f'i116-r3宣言ありでP2のみ後回し票へ保存しCLEAN-{kind}',
+          r.returncode == 0 and 'VERDICT: CLEAN' in done and 'gate=MERGE_WITH_FOLLOWUP' in done
+          and 'previous=' not in done and defer_decl_line in ev3ok and carry_line not in ev3ok
+          and '文言の表記揺れ' in fu3ok and 'P2の補足行' in fu3ok
+          and '認証の欠落' not in fu3ok and 'P1の補足行' not in fu3ok)
+
+    # 4: round 2 で宣言 → 後回しにせず NEEDS_FIX・not-resolved（かつ p0p1 を維持して r3 で無宣言通過させない）
+    wt_r2d, _ = repo(f'i116-r2decl-{kind}')
+    (wt_r2d / 'a.txt').write_text('r1'); git(wt_r2d, 'commit', '-qam', 'test: r1')
+    launch(wt_r2d, 'rev-r1', claude=claude,
+           body='- [P1] 重い指摘\n- [P2] 軽い指摘\n' + skip_line + '\nVERDICT: NEEDS_FIX')
+    (wt_r2d / 'a.txt').write_text('r2'); git(wt_r2d, 'commit', '-qam', 'test: r2')
+    r, argv, done = launch(wt_r2d, 'rev-r2', claude=claude,
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN')
+    ev_r2d = (wt_r2d / 'logs' / 'rev-r2.evidence.md').read_text()
+    st_r2d = json.loads((wt_r2d / 'logs' / '.rev.review-state').read_text())
+    check(f'i116-round2での宣言は後回しにせずnot-resolved-{kind}',
+          r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=not-resolved' in done
+          and f'{carry_line}not-resolved（' in ev_r2d and defer_decl_line not in ev_r2d
+          and st_r2d.get('last_blocking_previous') == 'p0p1'
+          and not (wt_r2d / 'logs' / 'rev.followups.md').exists())
+
+    # 5: round 3 で宣言ありだが必須検証が COMPLETE でない → NEEDS_FIX・current-not-clean（p0p1 も消さない）
+    wt_inc, _ = repo(f'i116-inc-{kind}')
+    (wt_inc / 'a.txt').write_text('r2'); git(wt_inc, 'commit', '-qam', 'test: r2')
+    launch(wt_inc, 'rev-r2', claude=claude,
+           body='- [P1] 重い指摘\n- [P2] 軽い指摘\n' + skip_line + '\nVERDICT: NEEDS_FIX')
+    (wt_inc / 'a.txt').write_text('r3'); git(wt_inc, 'commit', '-qam', 'test: r3')
+    r, argv, done = launch(wt_inc, 'rev-r3', claude=claude,
+                           body='lint: 未実施\nRESOLVED_PREVIOUS_BLOCKING: YES\nVERDICT: CLEAN')
+    ev_inc = (wt_inc / 'logs' / 'rev-r3.evidence.md').read_text()
+    st_inc = json.loads((wt_inc / 'logs' / '.rev.review-state').read_text())
+    check(f'i116-r3宣言ありでも必須検証未完了はcurrent-not-clean-{kind}',
+          r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=current-not-clean' in done
+          and f'{carry_line}current-not-clean（' in ev_inc and defer_decl_line not in ev_inc
+          and st_inc.get('last_blocking_previous') == 'p0p1'
+          and not (wt_inc / 'logs' / 'rev.followups.md').exists())
+
+    # 6: 前の版の記録（last_blocking_previous が 1）に宣言 → 外さず NEEDS_FIX・previous-unmarked
+    wt_old1, _ = repo(f'i116-old1-{kind}')
+    (wt_old1 / 'a.txt').write_text('r2'); git(wt_old1, 'commit', '-qam', 'test: r2')
+    launch(wt_old1, 'rev-r2', claude=claude,
+           body='- [P1] 重い指摘\n- [P2] 軽い指摘\n' + skip_line + '\nVERDICT: NEEDS_FIX')
+    st_old1_path = wt_old1 / 'logs' / '.rev.review-state'
+    st_old1_data = json.loads(st_old1_path.read_text())
+    st_old1_data['last_blocking_previous'] = '1'
+    st_old1_path.write_text(json.dumps(st_old1_data, ensure_ascii=False) + '\n')
+    (wt_old1 / 'a.txt').write_text('r3'); git(wt_old1, 'commit', '-qam', 'test: r3')
+    r, argv, done = launch(wt_old1, 'rev-r3', claude=claude,
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN')
+    ev_old1 = (wt_old1 / 'logs' / 'rev-r3.evidence.md').read_text()
+    check(f'i116-旧記録last_blocking_previous=1は宣言でも外さずprevious-unmarked-{kind}',
+          r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=previous-unmarked' in done
+          and f'{carry_line}previous-unmarked（' in ev_old1
+          and json.loads(st_old1_path.read_text()).get('last_blocking_previous') == '1'
+          and not (wt_old1 / 'logs' / 'rev.followups.md').exists())
+
+    # 7: 前回が印の無い本文 → 宣言があっても NEEDS_FIX・previous-unmarked
+    wt_unm, _ = repo(f'i116-unmarked-{kind}')
+    (wt_unm / 'a.txt').write_text('r2'); git(wt_unm, 'commit', '-qam', 'test: r2')
+    launch(wt_unm, 'rev-r2', claude=claude, body='重大度の印が無い要修正の指摘\nVERDICT: NEEDS_FIX')
+    (wt_unm / 'a.txt').write_text('r3'); git(wt_unm, 'commit', '-qam', 'test: r3')
+    r, argv, done = launch(wt_unm, 'rev-r3', claude=claude,
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN')
+    ev_unm = (wt_unm / 'logs' / 'rev-r3.evidence.md').read_text()
+    st_unm = json.loads((wt_unm / 'logs' / '.rev.review-state').read_text())
+    check(f'i116-前回が印無し本文なら宣言でも外さずprevious-unmarked-{kind}',
+          r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=previous-unmarked' in done
+          and f'{carry_line}previous-unmarked（' in ev_unm and st_unm.get('last_blocking_previous') == '1'
+          and not (wt_unm / 'logs' / 'rev.followups.md').exists())
+
+    # 8: 前回が P1 だけで宣言 → NEEDS_FIX・not-resolved
+    wt_p1o, _ = repo(f'i116-p1only-{kind}')
+    (wt_p1o / 'a.txt').write_text('r2'); git(wt_p1o, 'commit', '-qam', 'test: r2')
+    launch(wt_p1o, 'rev-r2', claude=claude, body='- [P1] 重い指摘だけ\n' + skip_line + '\nVERDICT: NEEDS_FIX')
+    (wt_p1o / 'a.txt').write_text('r3'); git(wt_p1o, 'commit', '-qam', 'test: r3')
+    r, argv, done = launch(wt_p1o, 'rev-r3', claude=claude,
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN')
+    ev_p1o = (wt_p1o / 'logs' / 'rev-r3.evidence.md').read_text()
+    check(f'i116-前回がP1だけで宣言してもnot-resolved-{kind}',
+          r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=not-resolved' in done
+          and f'{carry_line}not-resolved（' in ev_p1o and defer_decl_line not in ev_p1o
+          and not (wt_p1o / 'logs' / 'rev.followups.md').exists())
+
+    # 9: 全件の宣言のとき（両方併記も含む）→ 全件の宣言が勝ち、持ち越し行も宣言後回し行も previous= も出ない
+    for both_tag, decl_lines in (('all-only', 'RESOLVED_PREVIOUS_FINDINGS: YES'),
+                                 ('both', 'RESOLVED_PREVIOUS_FINDINGS: YES\nRESOLVED_PREVIOUS_BLOCKING: YES')):
+        wt_all, _ = repo(f'i116-{both_tag}-{kind}')
+        (wt_all / 'a.txt').write_text('r2'); git(wt_all, 'commit', '-qam', 'test: r2')
+        launch(wt_all, 'rev-r2', claude=claude,
+               body='- [P1] 重い指摘\n- [P2] 軽い指摘\n' + skip_line + '\nVERDICT: NEEDS_FIX')
+        (wt_all / 'a.txt').write_text('r3'); git(wt_all, 'commit', '-qam', 'test: r3')
+        r, argv, done = launch(wt_all, 'rev-r3', claude=claude,
+                               body=decl_lines + '\n' + skip_line + '\nVERDICT: CLEAN')
+        ev_all = (wt_all / 'logs' / 'rev-r3.evidence.md').read_text()
+        check(f'i116-全件宣言({both_tag})は持ち越し行もprevious=も後回し票も出ない-{kind}',
+              r.returncode == 0 and 'VERDICT: CLEAN' in done and 'previous=' not in done
+              and carry_line not in ev_all and defer_decl_line not in ev_all
+              and not (wt_all / 'logs' / 'rev.followups.md').exists())
 
 # MCP 無効化の共通関数が無ければ、安全を確認できないので起動しない。
 common = lanes / '_common.sh'

@@ -468,6 +468,40 @@ STUB_AGY_RESPONSE=$'- [P3] 今回の軽微な指摘\\nCHECKS: typecheck=NA lint=
 has "$L/utp3-r3.done" 'VERDICT: CLEAN'; has "$L/utp3-r3.done" 'gate=MERGE_WITH_FOLLOWUP'
 has "$L/utp3.followups.md" '今回の軽微な指摘'; has "$L/utp3.followups.md" '前回の軽微な指摘'
 pass "round 3 以降で前回が P2/P3 のみでも、今回の NEEDS_FIX に重大度付きの指摘が無ければ GATE: FIX で止め、印付きの [P3] があれば後回し票へ保存して通す"
+# Issue #116: 持ち越し理由の行と previous=<語>、および RESOLVED_PREVIOUS_BLOCKING: YES による P2/P3 後回し（Gemini レビュー）
+newrepo pb; L="$wt/logs"
+STUB_AGY_RESPONSE=$'- [P1] a.txt:1 認証の欠落\\n  P1詳細\\n- [P2] a.txt:2 文言の表記揺れ\\n  P2詳細\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: NEEDS_FIX' grv 0 pb-r1
+change 'P1 だけ修正'
+STUB_AGY_RESPONSE="$CLEAN" grv 0 pb-r2
+has "$L/pb-r2.done" 'VERDICT: NEEDS_FIX'; has "$L/pb-r2.done" 'previous=not-resolved'
+has "$L/pb-r2.evidence.md" '- 前回の指摘を次の回へ持ち越す: not-resolved（'
+[[ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["last_blocking_previous"])' "$L/.pb.review-state")" == p0p1 ]] \
+  || fail "r2 の記録に last_blocking_previous=p0p1 が残っていない"
+change 'r3 確認 1（宣言なし）'
+STUB_AGY_RESPONSE="$CLEAN" grv 0 pb-r3
+has "$L/pb-r3.done" 'VERDICT: NEEDS_FIX'; has "$L/pb-r3.done" 'previous=previous-blocking'
+has "$L/pb-r3.evidence.md" '- 前回の指摘を次の回へ持ち越す: previous-blocking（'
+[[ ! -e "$L/pb.followups.md" ]] || fail "宣言なしなのに前回の指摘を後回し票へ保存した"
+change 'r3 確認 2（宣言ありだが必須検証未完了）'
+STUB_AGY_RESPONSE=$'RESOLVED_PREVIOUS_BLOCKING: YES\\nVERDICT: CLEAN' grv 0 pb-r3
+has "$L/pb-r3.done" 'VERDICT: NEEDS_FIX'; has "$L/pb-r3.done" 'previous=current-not-clean'
+has "$L/pb-r3.evidence.md" '- 前回の指摘を次の回へ持ち越す: current-not-clean（'
+[[ ! -e "$L/pb.followups.md" ]] || fail "必須検証未完了なのに前回の指摘を後回し票へ保存した"
+change 'r3 確認 3（宣言あり・必須検証完了）'
+STUB_AGY_RESPONSE=$'前回 P1「認証の欠落」: 解消済み\\nRESOLVED_PREVIOUS_BLOCKING: YES\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN' grv 0 pb-r3
+has "$L/pb-r3.done" 'VERDICT: CLEAN'; has "$L/pb-r3.done" 'gate=MERGE_WITH_FOLLOWUP'
+hasnt "$L/pb-r3.done" 'previous='
+has "$L/pb-r3.evidence.md" '- 前回の指摘: P0/P1 の解消の宣言（RESOLVED_PREVIOUS_BLOCKING: YES）あり → 残りの P2/P3 を後回し票へ保存'
+hasnt "$L/pb-r3.evidence.md" '- 前回の指摘を次の回へ持ち越す:'
+has "$L/pb.followups.md" '文言の表記揺れ'; has "$L/pb.followups.md" 'P2詳細'
+hasnt "$L/pb.followups.md" '認証の欠落'; hasnt "$L/pb.followups.md" 'P1詳細'
+newrepo pbunm; L="$wt/logs"
+STUB_AGY_RESPONSE=$'印の無い指摘本文\\nVERDICT: NEEDS_FIX' grv 0 pbunm-r2
+change 'r3 修正'
+STUB_AGY_RESPONSE=$'RESOLVED_PREVIOUS_BLOCKING: YES\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN' grv 0 pbunm-r3
+has "$L/pbunm-r3.done" 'VERDICT: NEEDS_FIX'; has "$L/pbunm-r3.done" 'previous=previous-unmarked'
+has "$L/pbunm-r3.evidence.md" '- 前回の指摘を次の回へ持ち越す: previous-unmarked（'
+pass "前回の指摘を持ち越すときは証跡と .done（previous=<語>）に理由を出し、round 3 以降に RESOLVED_PREVIOUS_BLOCKING: YES があれば残りの P2/P3 だけを後回し票へ保存して通す（印無し本文は解除しない）"
 newrepo chk; L="$wt/logs"
 mkdir -p "$L"   # logs/ が無い初回の起動では .done を作らない決まりなので、先に作っておく（logs/ は git に無視されている）
 export LANES_CHECK_CMD=/usr/bin/true STUB_AGY_RESPONSE="$CLEAN"
