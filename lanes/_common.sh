@@ -1094,6 +1094,13 @@ if mode == "followups":
         saved.append("\n".join(body))
     print("\n\n".join(saved))
     sys.exit(0)
+# 前回の未解決指摘の解消宣言は、コードの囲み・引用・表の外の独立行だけを採用する。
+# 同じ宣言の NO が 1 行でもある場合や、コードの囲みが閉じていない場合は解消扱いにしない。
+if mode in ("resolved", "resolved_blocking"):
+    tag = "RESOLVED_PREVIOUS_FINDINGS" if mode == "resolved" else "RESOLVED_PREVIOUS_BLOCKING"
+    decls = [m[1] for line in lines if (m := re.fullmatch(rf"{tag}:\s*(YES|NO)", line))]
+    print("YES" if decls and all(v == "YES" for v in decls) and fence is None else "NO")
+    sys.exit(0)
 text = "\n".join(lines)
 # 「確認できなかった点はない」のように、直後で否定された言い回しはレビュー不能の報告として扱わない。
 # 「…ないとは言えない」「…ないわけではない」「…ないか」のような打ち消し・疑問は否定として扱わない（安全側）。
@@ -1105,23 +1112,6 @@ unavailable = re.search(
     r"|review (?:was not|not) (?:performed|completed)"
     r"|review (?:was )?(?:interrupted|aborted|incomplete)"
     r"|(?:レビュー|review).{0,40}(?:中断|途中終了)" + ja_negated, text, re.I)
-# 元の本文の最後の空でない行（空白とタブだけの行を除く）と、採用する VERDICT 行の位置を 1 か所で決める。
-# 前回の未解決指摘の解消宣言（全件 RESOLVED_PREVIOUS_FINDINGS / 重い指摘のみ RESOLVED_PREVIOUS_BLOCKING）は、
-# 採用した VERDICT: の行のすぐ次の行（空行を挟まず、後ろに空でない行も続かない）が行全体でちょうど <宣言の名前>: YES（飾り・字下げなし）のときだけ許し、
-# 生の本文にその宣言の名前が 2 回以上出てきたら（説明・例・引用・表・NO と区別せず）解消扱いにしない。
-last_raw_i = next((i for i in range(len(raw_lines) - 1, -1, -1) if raw_lines[i].strip(" \t")), None)
-decl_re = re.compile(r"RESOLVED_PREVIOUS_(?:FINDINGS|BLOCKING): YES")
-verdict_at = verdicts[-1][0] if verdicts and verdicts[-1][1] is not None else None
-has_trailing_decl = (verdict_at is not None and last_raw_i == verdict_at + 1
-                     and decl_re.fullmatch(raw_lines[verdict_at + 1]) is not None)
-tail_at = verdict_at + 1 if has_trailing_decl else verdict_at
-explicit = verdict_at is not None and bool(accepted_at) and accepted_at[-1] == tail_at
-if mode in ("resolved", "resolved_blocking"):
-    tag = "RESOLVED_PREVIOUS_FINDINGS" if mode == "resolved" else "RESOLVED_PREVIOUS_BLOCKING"
-    ok = (not unavailable and fence is None and explicit and has_trailing_decl
-          and raw_lines[verdict_at + 1] == f"{tag}: YES" and raw.count(tag) == 1)
-    print("YES" if ok else "NO")
-    sys.exit(0)
 # 指摘の重大度とは別に、必須検証が完了したかを判定する。
 # build はレビュー段階では回さない（統合先（LANES_BASE_BRANCH）に入れる直前の最終 head の chk-run と CI で 1 回だけ担保）。
 # build だけの「未実施・省略」は正当な報告として受理し、build の「失敗」と、他の項目の未実施は従来どおり不足とする。
@@ -1190,15 +1180,17 @@ success = re.search(
     r"|\bdid not find any (?:discrete, actionable )?(?:bugs|issues)\b"
     r"|(?:修正が必要な(?:具体的な)?(?:不具合|問題)|新たな不具合|変更に問題|不具合|問題)は?"
     r"(?:確認できなかった|見つかりませんでした|見つからなかった)", text, re.I)
-# レビュー役（Claude・Gemini）の最終判断は、整形前の元の本文の最後の空でない行（そのすぐ次の最終行に飾りなしの解消宣言が 1 行だけ続く形を含む）が
+explicit = bool(verdicts) and verdicts[-1][1] is not None and verdicts[-1][0] == accepted_at[-1]
+# レビュー役（Claude・Gemini）の最終判断は、整形前の元の本文の最後の空でない行が
 # `VERDICT: CLEAN` か `VERDICT: NEEDS_FIX` そのもの（前後に付けてよいのは空白とタブだけ）であるときだけ（判定はここ 1 か所）。
 # その行は、本文解析で採用した行そのもの（行番号で照合する）でなければならない。コード例（字下げ幅 4 以上）・引用・表・
 # コードの囲みの中の行が最後なら、空白を除いた中身が判定行に見えても採用しない。
-# 加えて、本文解析で採用できる判定行（またはその直後の正規の解消宣言 1 行）が末尾にあること（explicit）も求める（v0.1.8 と同じ強さ。弱めない）。
+# 加えて、本文解析で採用できる判定行が末尾にあること（explicit）も求める（v0.1.8 と同じ強さ。弱めない）。
 # 空行として飛ばすのは、空白とタブだけの行に限る（全角空白・ノーブレークスペース・改ページなどだけの行が後ろにあれば、
-# それが最後の行になり、判定行ではないので NONE。判定行と直後の解消宣言 1 行の後ろには何も書かない約束）。
-same_line = last_raw_i is not None and explicit and last_raw_i == tail_at
-final_line = re.fullmatch(r"[ \t]*VERDICT: (CLEAN|NEEDS_FIX)[ \t]*", raw_lines[verdict_at]) if same_line else None
+# それが最後の行になり、判定行ではないので NONE。判定行の後ろには何も書かない約束）。
+last_raw_i = next((i for i in range(len(raw_lines) - 1, -1, -1) if raw_lines[i].strip(" \t")), None)
+same_line = last_raw_i is not None and explicit and last_raw_i == verdicts[-1][0]
+final_line = re.fullmatch(r"[ \t]*VERDICT: (CLEAN|NEEDS_FIX)[ \t]*", raw_lines[last_raw_i]) if same_line else None
 if unavailable or fence is not None:
     verdict = "NONE"
 elif mode == "codex" and sys.argv[3] and not completed:

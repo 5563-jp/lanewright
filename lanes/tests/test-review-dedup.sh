@@ -241,7 +241,7 @@ PY_R95_CHK
 )"
 eq followups-issue95 "$r95_state" "code_same=True child_kept=True fenced=False r4_outside=True trimmed=True"
 eq delta-note    "$(rvd_delta_note . "${h1:0:12}" 3 | grep -c 'round 3 以降')" 1
-eq unresolved-format "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" | grep -Fc 'VERDICT: の行のすぐ次の行（空行を挟まない）に、字下げや飾り（箇条書き・引用・表・コードブロック・行内コード・太字）を付けずに RESOLVED_PREVIOUS_FINDINGS: YES とだけ書く')" 1
+eq unresolved-format "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" | grep -Fc '行頭からそのまま、独立した 1 行に RESOLVED_PREVIOUS_FINDINGS: YES とだけ書く（箇条書き・引用・表・コードブロック・行内コード・太字にしない）。例や説明の中で宣言の名前を書かない。')" 1
 # 解消を確かめた行に重大度の印を付けると今回の指摘として数えられ、本文が CLEAN でも NEEDS_FIX になる。書き方を指示に入れる
 eq unresolved-tags "$(rvd_unresolved_note "$(rvd_prev_record logs rev-foo 3)" | grep -c '解消を確かめた行の頭には、重大度の印（\[P0\]〜\[P3\]）を書かない')" 1
 # round 3 以降の後回し案内には、今回が元から CLEAN または今回の印付きの P2/P3 を保存して CLEAN にした場合だけ通る条件と、印無し NEEDS_FIX は止まる旨を入れる（Issue #66）
@@ -411,9 +411,9 @@ eq prev-reason-dirty  "$(rvd_previous_reason 3 0 blocking)" current-not-clean
 eq prev-reason-blk    "$(rvd_previous_reason 3 1 blocking)" previous-blocking
 eq prev-reason-unmk   "$(rvd_previous_reason 3 1 unmarked)" previous-unmarked
 eq unresolved-r2-noblocking "$(rvd_unresolved_note "$(rvd_state_file logs pf-p1p2)" 2 | grep -c 'RESOLVED_PREVIOUS_BLOCKING: YES')" 0
-eq unresolved-r3-blocking   "$(rvd_unresolved_note "$(rvd_state_file logs pf-p1p2)" 3 | grep -c 'RESOLVED_PREVIOUS_BLOCKING: YES')" 1
-eq unresolved-after-verdict-no-example-r2 "$(rvd_unresolved_note "$(rvd_state_file logs pf-p1p2)" 2 | grep -Fc '説明や例で宣言の名前を書かない')" 1
-eq unresolved-after-verdict-no-example-r3 "$(rvd_unresolved_note "$(rvd_state_file logs pf-p1p2)" 3 | grep -Fc '説明や例で宣言の名前を書かない')" 2
+eq unresolved-r3-blocking   "$(rvd_unresolved_note "$(rvd_state_file logs pf-p1p2)" 3 | grep -Fc '行頭からそのまま、独立した 1 行に RESOLVED_PREVIOUS_BLOCKING: YES とだけ書く')" 1
+eq unresolved-standalone-no-example-r2 "$(rvd_unresolved_note "$(rvd_state_file logs pf-p1p2)" 2 | grep -Fc '例や説明の中で宣言の名前を書かない')" 1
+eq unresolved-standalone-no-example-r3 "$(rvd_unresolved_note "$(rvd_state_file logs pf-p1p2)" 3 | grep -Fc '例や説明の中で宣言の名前を書かない')" 2
 # 41 件以上の commit（パイプの緩衝を超える量・merge 混在）でも SIGPIPE（141）で止まらず、非 merge の最新 40 件だけを出す
 "$LANES_PY" -I - "$h1" <<'PY_MANY' | git fast-import --quiet
 import sys
@@ -629,7 +629,7 @@ check('初回レビュー位置が統合先と別', reviewed != base)
 r, argv, done = launch(wt, 'review-r2', args=('--mode', 'delta'))
 dev = json.loads(next(a.split('=', 1)[1] for a in argv if a.startswith('developer_instructions=')))
 # 2 回目からは差分だけ: 前回 NEEDS_FIX の後も、前回レビューした HEAD からの delta で未解決指摘を引き継ぐ
-check('未解決本文引継ぎ-delta', '未解決の認証不具合' in dev and 'VERDICT: の行のすぐ次の行（空行を挟まない）に、字下げや飾り' in dev and '説明や例で宣言の名前を書かない' in dev and argv[argv.index('--base') + 1] == reviewed and 'test: 別の変更' in dev and '差分の外の既存のコードは掘り返さない' in dev and 'モード: delta' in (wt / 'logs' / 'review-r2.evidence.md').read_text())
+check('未解決本文引継ぎ-delta', '未解決の認証不具合' in dev and '行頭からそのまま、独立した 1 行に RESOLVED_PREVIOUS_FINDINGS: YES とだけ書く' in dev and '例や説明の中で宣言の名前を書かない' in dev and argv[argv.index('--base') + 1] == reviewed and 'test: 別の変更' in dev and '差分の外の既存のコードは掘り返さない' in dev and 'モード: delta' in (wt / 'logs' / 'review-r2.evidence.md').read_text())
 check('解消確認なし-CLEAN禁止', 'VERDICT: NEEDS_FIX' in done)
 # 比較起点がより古いコミットへ変わったら、HEAD が進んでいても未確認の範囲を落とさないよう full に戻す
 wt2, older_base = repo('unresolved-base-change')
@@ -644,23 +644,28 @@ check('起点変更時はNEEDS_FIX後もfull', argv2[argv2.index('--base') + 1] 
 r, argv, done = launch(wt, 'review-r3', args=('--mode', 'full'))
 dev = json.loads(next(a.split('=', 1)[1] for a in argv if a.startswith('developer_instructions=')))
 check('未解決本文引継ぎ-明示fullは全体', '未解決の認証不具合' in dev and argv[argv.index('--base') + 1] == base and '差分の外の既存のコードは掘り返さない' not in dev and 'VERDICT: NEEDS_FIX' in done)
-# コード例・引用・表・箇条書き・行内コード・太字の中の書式例、VERDICT から離れた宣言、説明や NO との 2 回出現では未解決指摘を解除しない。
+# コード例・引用行・表行・同じ行の箇条書き・行内コード・太字の中の書式例、および独立した NO との併記では未解決指摘を解除しない。
 for index, body in enumerate((
     '解消宣言の書式:\n```\nRESOLVED_PREVIOUS_FINDINGS: YES\n```\nVERDICT: CLEAN',
     '> RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN',
     '| RESOLVED_PREVIOUS_FINDINGS: YES |\nVERDICT: CLEAN',
     '- RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN',
     '`RESOLVED_PREVIOUS_FINDINGS: YES`\nVERDICT: CLEAN',
+    '**RESOLVED_PREVIOUS_FINDINGS: YES**\nVERDICT: CLEAN',
     'RESOLVED_PREVIOUS_FINDINGS: YES\nRESOLVED_PREVIOUS_FINDINGS: NO\nVERDICT: CLEAN',
-    'a.txt:1 解消確認\nRESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN',
-    '**書式例：\nRESOLVED_PREVIOUS_FINDINGS: YES\n以上**\nVERDICT: CLEAN',
-    '> 引用例\nRESOLVED_PREVIOUS_FINDINGS: NO\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_FINDINGS: YES',
-    '説明で RESOLVED_PREVIOUS_FINDINGS に触れる\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_FINDINGS: YES',
+    'RESOLVED_PREVIOUS_FINDINGS: YES\n> 引用例\nRESOLVED_PREVIOUS_FINDINGS: NO\nVERDICT: CLEAN',
 )):
     r, argv, done = launch(wt, 'review-r3', body=body)
     dev = json.loads(next(a.split('=', 1)[1] for a in argv if a.startswith('developer_instructions=')))
     check(f'書式例の解消宣言で解除しない-{index}', r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and '未解決の認証不具合' in dev)
-r, argv, done = launch(wt, 'review-r3', body='a.txt:1 の全指摘について解消根拠を確認\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_FINDINGS: YES')
+# 明示の VERDICT 行を出さない Codex 応答（No issues found.）でも、独立行の宣言があれば解消扱いになり、説明文中で名前に触れただけでは拒否しない。
+wt_cdx_nov, _ = repo('codex-no-explicit-verdict')
+launch(wt_cdx_nov, 'review-r1', body='- [P1] a.txt:1 未解決の認証不具合\nVERDICT: NEEDS_FIX')
+(wt_cdx_nov / 'a.txt').write_text('修正済み'); git(wt_cdx_nov, 'commit', '-qam', 'test: 修正済み')
+r_nov, _, done_nov = launch(wt_cdx_nov, 'review-r2',
+                            body='a.txt:1 の指摘は解消し RESOLVED_PREVIOUS_FINDINGS の条件を満たす\nRESOLVED_PREVIOUS_FINDINGS: YES\nNo issues found.')
+check('Codex明示VERDICT無し応答-独立行宣言で合格', r_nov.returncode == 0 and 'VERDICT: CLEAN' in done_nov and 'previous=' not in done_nov)
+r, argv, done = launch(wt, 'review-r3', body='a.txt:1 の全指摘について解消根拠を確認（RESOLVED_PREVIOUS_FINDINGS の条件充足）\nRESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN')
 dev = json.loads(next(a.split('=', 1)[1] for a in argv if a.startswith('developer_instructions=')))
 check('未解決本文-次回も保持', '未解決の認証不具合' in dev)
 check('全件解消確認-合格', 'VERDICT: CLEAN' in done)
@@ -1018,7 +1023,7 @@ r, argv, done = launch(wt, 'crev-r4', claude=True, args=('--mode', 'delta'))
 text = sent(wt, 'crev-r4', True, argv)
 check('Claude-NEEDS_FIX後は前回のHEADからのdeltaで引継ぎ', 'delta 再レビュー' in text and '認証の不具合' in text and f'git diff {second}...HEAD' in text and '差分の外の既存のコードは掘り返さない' in text)
 check('Claude-解消宣言なしはCLEAN禁止', 'VERDICT: NEEDS_FIX' in done)
-r, argv, done = launch(wt, 'crev-r5', claude=True, body='a.txt:1 の指摘は解消済み\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_FINDINGS: YES')
+r, argv, done = launch(wt, 'crev-r5', claude=True, body='a.txt:1 の指摘は解消済み（RESOLVED_PREVIOUS_FINDINGS の条件を確認）\nRESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN')
 check('Claude-全件解消の確認で合格', 'VERDICT: CLEAN' in done)
 r = dry('run-claude-review.sh', wt, 'crev-r5')
 check('Claude-dry-runでも同じHEADは省略を案内', r.returncode == 0 and '同じ head をもう一度レビューしない' in r.stdout)
@@ -1109,7 +1114,7 @@ with mock.patch.dict(os.environ, ic_iso_env):
         launch(wt_fix, 'icf-r2', claude=claude, body='- [P2] a.txt:1 まだ要修正\nVERDICT: NEEDS_FIX')
         (wt_fix / 'a.txt').write_text('修正2'); git(wt_fix, 'commit', '-qam', 'test: 修正2')
         git(wt_fix, 'config', 'core.ignoreCase', 'true')
-        r, argv, done = launch(wt_fix, 'icf-r2', claude=claude, body='VERDICT: CLEAN\nRESOLVED_PREVIOUS_FINDINGS: YES')
+        r, argv, done = launch(wt_fix, 'icf-r2', claude=claude, body='RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN')
         text_fix = sent(wt_fix, 'icf-r2', claude, argv)
         check(f'NEEDS_FIX後-ignoreCase変更時はfullで全体再点検-{kind}', 'モード: full' in (wt_fix / 'logs' / 'icf-r2.evidence.md').read_text()
               and f'git diff {base_fix}...HEAD' in text_fix and 'まだ要修正' in text_fix and 'VERDICT: CLEAN' in done)
@@ -1146,7 +1151,7 @@ with mock.patch.dict(os.environ, ic_iso_env):
         check(f'特殊文字パスでも展開せず競合変更が発火-{kind}', not pwn_mark.exists() and git(wt_race, 'config', '--get', 'core.ignoreCase') == 'true')
         check(f'終了確認後にignoreCaseが変わったら記録に残さない-{kind}', 'last_ignore_case' not in race_state)
         (wt_race / 'a.txt').write_text('競合後修正'); git(wt_race, 'commit', '-qam', 'test: 競合後修正')
-        r, argv, done = launch(wt_race, 'icr-r2', claude=claude, body='VERDICT: CLEAN\nRESOLVED_PREVIOUS_FINDINGS: YES')
+        r, argv, done = launch(wt_race, 'icr-r2', claude=claude, body='RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN')
         check(f'終了確認後に変わった次の修正回はfullで再点検-{kind}', 'モード: full' in (wt_race / 'logs' / 'icr-r2.evidence.md').read_text()
               and 'VERDICT: CLEAN' in done)
 
@@ -1162,7 +1167,7 @@ with mock.patch.dict(os.environ, ic_iso_env):
         check(f'last_ignore_caseの無い旧記録は1回full-{kind}', 'モード: full' in (wt_old / 'logs' / 'icl-r2.evidence.md').read_text()
               and json.loads(st_path.read_text()).get('last_ignore_case') in ('true', 'false'))
         (wt_old / 'a.txt').write_text('3'); git(wt_old, 'commit', '-qam', 'test: 3')
-        r, argv, done = launch(wt_old, 'icl-r2', claude=claude, body='VERDICT: CLEAN\nRESOLVED_PREVIOUS_FINDINGS: YES')
+        r, argv, done = launch(wt_old, 'icl-r2', claude=claude, body='RESOLVED_PREVIOUS_FINDINGS: YES\nVERDICT: CLEAN')
         check(f'旧記録が保存し直された次の修正回はdeltaに戻る-{kind}', 'モード: delta' in (wt_old / 'logs' / 'icl-r2.evidence.md').read_text()
               and f'git diff {r2_head}...HEAD' in sent(wt_old, 'icl-r2', claude, argv) and 'VERDICT: CLEAN' in done)
 # round 3 以降の P2/P3 の後回し（Codex と同じ）
@@ -1311,7 +1316,7 @@ for claude in (False, True):
     check(f'使い回し無し-証跡は実施と言い切らない-{kind}', 'レビューの中で回すよう指示' in evidence and 'レビューの中で実施' not in evidence and '必須検証の成功確認: INCOMPLETE' in evidence)
     # 親が回し直して記録が合えば、また使い回す（前回 NEEDS_FIX なので full で見直す）
     # （本文は模擬 CLI へ環境変数で渡すので、chk-run も同じ本文の環境で回す）
-    resolved_body = unrun + '\nRESOLVED_PREVIOUS_FINDINGS: YES'
+    resolved_body = 'RESOLVED_PREVIOUS_FINDINGS: YES\n' + unrun
     chk(wt, body=resolved_body, extra_env=check_env)
     r, argv, done = launch(wt, 'review-r2', claude=claude, body=resolved_body, extra_env=check_env)
     check(f'回し直した記録でまた使い回す-{kind}', argv is not None and 'VERDICT: CLEAN' in done and '親が同じ中身で実施済み' in sent(wt, 'review-r2', claude, argv))
@@ -1386,37 +1391,35 @@ for claude in (False, True):
     for bad_idx, bad_body in enumerate((
         '```\nRESOLVED_PREVIOUS_BLOCKING: YES\n```\n' + skip_line + '\nVERDICT: CLEAN',
         '> RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN',
+        '| RESOLVED_PREVIOUS_BLOCKING: YES |\n' + skip_line + '\nVERDICT: CLEAN',
         '- RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN',
-        'RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN',
+        '`RESOLVED_PREVIOUS_BLOCKING: YES`\n' + skip_line + '\nVERDICT: CLEAN',
+        '**RESOLVED_PREVIOUS_BLOCKING: YES**\n' + skip_line + '\nVERDICT: CLEAN',
+        '    RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN',
+        'RESOLVED_PREVIOUS_BLOCKING: YES\nRESOLVED_PREVIOUS_BLOCKING: NO\n' + skip_line + '\nVERDICT: CLEAN',
         'RESOLVED_PREVIOUS_BLOCKING: YES\n> 引用例\nRESOLVED_PREVIOUS_BLOCKING: NO\n' + skip_line + '\nVERDICT: CLEAN',
-        '> 引用例\nRESOLVED_PREVIOUS_BLOCKING: NO\n' + skip_line + '\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES',
-        'RESOLVED_PREVIOUS_BLOCKING: YES\n- 項目\n  ### 見出し\n  RESOLVED_PREVIOUS_BLOCKING: NO\n' + skip_line + '\nVERDICT: CLEAN',
-        'RESOLVED_PREVIOUS_BLOCKING: YES\n未閉鎖の `コード\nRESOLVED_PREVIOUS_BLOCKING: NO\n' + skip_line + '\nVERDICT: CLEAN',
-        '**書式例：\nRESOLVED_PREVIOUS_BLOCKING: YES\n以上**\n' + skip_line + '\nVERDICT: CLEAN',
-        '書式例 `\n| 補足 |\nRESOLVED_PREVIOUS_BLOCKING: YES\n`\n' + skip_line + '\nVERDICT: CLEAN',
-        '> 書式例\n| 補足 |\nRESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN',
-        '| 項目 | 値 |\n|---|---|\nRESOLVED_PREVIOUS_BLOCKING: YES\n| 続き | 値 |\n' + skip_line + '\nVERDICT: CLEAN',
-        '説明で RESOLVED_PREVIOUS_BLOCKING に触れる\n' + skip_line + '\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES',
+        '> 引用例\nRESOLVED_PREVIOUS_BLOCKING: NO\nRESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN',
     )):
         (wt116 / 'a.txt').write_text(f'r3bad{bad_idx}'); git(wt116, 'commit', '-qam', f'test: r3bad{bad_idx}')
         r, argv, done = launch(wt116, 'rev-r3', claude=claude, body=bad_body)
         ev_bad = (wt116 / 'logs' / 'rev-r3.evidence.md').read_text()
-        check(f'i116-囲みや無効書式の宣言は解除せずprevious-blocking-{bad_idx}-{kind}',
+        check(f'i116-囲みや無効書式・独立NO併記の宣言は解除せずprevious-blocking-{bad_idx}-{kind}',
               r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=previous-blocking' in done
               and f'{carry_line}previous-blocking（' in ev_bad
               and not (wt116 / 'logs' / 'rev.followups.md').exists())
-    (wt116 / 'a.txt').write_text('r3gap'); git(wt116, 'commit', '-qam', 'test: r3gap')
-    r_gap, _, done_gap = launch(wt116, 'rev-r3', claude=claude,
-                                body=skip_line + '\nVERDICT: CLEAN\n\nRESOLVED_PREVIOUS_BLOCKING: YES')
-    check(f'i116-VERDICTの後に空行を挟んだ宣言は合格にしない-{kind}',
-          r_gap.returncode != 0 and 'VERDICT: CLEAN' not in done_gap
+    (wt116 / 'a.txt').write_text('r3after'); git(wt116, 'commit', '-qam', 'test: r3after')
+    r_after, _, done_after = launch(wt116, 'rev-r3', claude=claude,
+                                    body=skip_line + '\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES')
+    check(f'i116-VERDICTの後ろに解消宣言を付けた応答は合格にしない-{kind}',
+          r_after.returncode != 0 and 'VERDICT: CLEAN' not in done_after
           and not (wt116 / 'logs' / 'rev.followups.md').exists())
     (wt116 / 'a.txt').write_text('r3ok'); git(wt116, 'commit', '-qam', 'test: r3ok')
+    ok_tail = '\nNo issues found.' if not claude else '\nVERDICT: CLEAN'
     r, argv, done = launch(wt116, 'rev-r3', claude=claude,
-                           body='前回 P1「認証の欠落」: 解消済み\n' + skip_line + '\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES')
+                           body='前回 P1「認証の欠落」: 解消済み（RESOLVED_PREVIOUS_BLOCKING の条件を確認）\nRESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + ok_tail)
     ev3ok = (wt116 / 'logs' / 'rev-r3.evidence.md').read_text()
     fu3ok = (wt116 / 'logs' / 'rev.followups.md').read_text()
-    check(f'i116-r3宣言ありでP2のみ後回し票へ保存しCLEAN-{kind}',
+    check(f'i116-r3独立行宣言ありでP2のみ後回し票へ保存しCLEAN-{kind}',
           r.returncode == 0 and 'VERDICT: CLEAN' in done and 'gate=MERGE_WITH_FOLLOWUP' in done
           and 'previous=' not in done and defer_decl_line in ev3ok and carry_line not in ev3ok
           and '文言の表記揺れ' in fu3ok and 'P2の補足行' in fu3ok
@@ -1429,7 +1432,7 @@ for claude in (False, True):
            body='- [P1] 重い指摘\n- [P2] 軽い指摘\n' + skip_line + '\nVERDICT: NEEDS_FIX')
     (wt_r2d / 'a.txt').write_text('r2'); git(wt_r2d, 'commit', '-qam', 'test: r2')
     r, argv, done = launch(wt_r2d, 'rev-r2', claude=claude,
-                           body=skip_line + '\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES')
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN')
     ev_r2d = (wt_r2d / 'logs' / 'rev-r2.evidence.md').read_text()
     st_r2d = json.loads((wt_r2d / 'logs' / '.rev.review-state').read_text())
     check(f'i116-round2での宣言は後回しにせずnot-resolved-{kind}',
@@ -1447,7 +1450,7 @@ for claude in (False, True):
            body='- [P1] 重い指摘\n- [P2] 軽い指摘\n' + skip_line + '\nVERDICT: NEEDS_FIX')
     (wt_inc_clean / 'a.txt').write_text('r3'); git(wt_inc_clean, 'commit', '-qam', 'test: r3')
     r, argv, done = launch(wt_inc_clean, 'rev-r3', claude=claude,
-                           body='VERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES')
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\nVERDICT: CLEAN')
     ev_inc_clean = (wt_inc_clean / 'logs' / 'rev-r3.evidence.md').read_text()
     st_inc_clean = json.loads((wt_inc_clean / 'logs' / '.rev.review-state').read_text())
     check(f'i116-r3今回CLEANだがCHECKS欠落はcurrent-not-cleanかつp0p1維持-{kind}',
@@ -1462,7 +1465,7 @@ for claude in (False, True):
            body='- [P1] 重い指摘\n- [P2] 軽い指摘\n' + skip_line + '\nVERDICT: NEEDS_FIX')
     (wt_inc / 'a.txt').write_text('r3'); git(wt_inc, 'commit', '-qam', 'test: r3')
     r, argv, done = launch(wt_inc, 'rev-r3', claude=claude,
-                           body='lint: 未実施\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES')
+                           body='lint: 未実施\nRESOLVED_PREVIOUS_BLOCKING: YES\nVERDICT: CLEAN')
     ev_inc = (wt_inc / 'logs' / 'rev-r3.evidence.md').read_text()
     st_inc = json.loads((wt_inc / 'logs' / '.rev.review-state').read_text())
     check(f'i116-r3宣言ありでもlint未実施の印無しNEEDS_FIXは1を保存-{kind}',
@@ -1484,7 +1487,7 @@ for claude in (False, True):
           r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and st_cat1.get('last_blocking_previous') == '1')
     (wt_cat1 / 'a.txt').write_text('r3'); git(wt_cat1, 'commit', '-qam', 'test: r3')
     r, argv, done = launch(wt_cat1, 'rev-r3', claude=claude,
-                           body=skip_line + '\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES')
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN')
     ev_cat1 = (wt_cat1 / 'logs' / 'rev-r3.evidence.md').read_text()
     check(f'i116-r2の印無しNEEDS_FIX連結後はr3で重い指摘解消宣言しても通らない-{kind}',
           r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=previous-unmarked' in done
@@ -1520,7 +1523,7 @@ for claude in (False, True):
     st_old1_path.write_text(json.dumps(st_old1_data, ensure_ascii=False) + '\n')
     (wt_old1 / 'a.txt').write_text('r3'); git(wt_old1, 'commit', '-qam', 'test: r3')
     r, argv, done = launch(wt_old1, 'rev-r3', claude=claude,
-                           body=skip_line + '\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES')
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN')
     ev_old1 = (wt_old1 / 'logs' / 'rev-r3.evidence.md').read_text()
     check(f'i116-旧記録last_blocking_previous=1は宣言でも外さずprevious-unmarked-{kind}',
           r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=previous-unmarked' in done
@@ -1534,7 +1537,7 @@ for claude in (False, True):
     launch(wt_unm, 'rev-r2', claude=claude, body='重大度の印が無い要修正の指摘\nVERDICT: NEEDS_FIX')
     (wt_unm / 'a.txt').write_text('r3'); git(wt_unm, 'commit', '-qam', 'test: r3')
     r, argv, done = launch(wt_unm, 'rev-r3', claude=claude,
-                           body=skip_line + '\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES')
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN')
     ev_unm = (wt_unm / 'logs' / 'rev-r3.evidence.md').read_text()
     st_unm = json.loads((wt_unm / 'logs' / '.rev.review-state').read_text())
     check(f'i116-前回が印無し本文なら宣言でも外さずprevious-unmarked-{kind}',
@@ -1548,7 +1551,7 @@ for claude in (False, True):
     launch(wt_p1o, 'rev-r2', claude=claude, body='- [P1] 重い指摘だけ\n' + skip_line + '\nVERDICT: NEEDS_FIX')
     (wt_p1o / 'a.txt').write_text('r3inc'); git(wt_p1o, 'commit', '-qam', 'test: r3inc')
     r, argv, done = launch(wt_p1o, 'rev-r3', claude=claude,
-                           body='VERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES')
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\nVERDICT: CLEAN')
     ev_p1o_inc = (wt_p1o / 'logs' / 'rev-r3.evidence.md').read_text()
     st_p1o_inc = json.loads((wt_p1o / 'logs' / '.rev.review-state').read_text())
     check(f'i116-前回がP1だけで宣言かつ必須検証未完了でも優先順どおりnot-resolved-{kind}',
@@ -1558,25 +1561,28 @@ for claude in (False, True):
           and not (wt_p1o / 'logs' / 'rev.followups.md').exists())
     (wt_p1o / 'a.txt').write_text('r3'); git(wt_p1o, 'commit', '-qam', 'test: r3')
     r, argv, done = launch(wt_p1o, 'rev-r3', claude=claude,
-                           body=skip_line + '\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_BLOCKING: YES')
+                           body='RESOLVED_PREVIOUS_BLOCKING: YES\n' + skip_line + '\nVERDICT: CLEAN')
     ev_p1o = (wt_p1o / 'logs' / 'rev-r3.evidence.md').read_text()
     check(f'i116-前回がP1だけで宣言してもnot-resolved-{kind}',
           r.returncode == 0 and 'VERDICT: NEEDS_FIX' in done and 'previous=not-resolved' in done
           and f'{carry_line}not-resolved（' in ev_p1o and defer_decl_line not in ev_p1o
           and not (wt_p1o / 'logs' / 'rev.followups.md').exists())
 
-    # 9: 全件の宣言が VERDICT: のすぐ次の行にあるとき（本文に別名の宣言があっても）→ 全件の宣言が成立し、持ち越し行も宣言後回し行も previous= も出ない
-    for both_tag, pre_body in (('all-only', ''),
-                               ('other-name-in-body', 'RESOLVED_PREVIOUS_BLOCKING: YES\n')):
+    # 9: 両方の宣言が同じ本文にあるとき、順序にかかわらず全件の解消が優先され、後回し票も持ち越し行も宣言後回し行も previous= も出ない
+    for both_tag, decl_block in (
+        ('all-only', 'RESOLVED_PREVIOUS_FINDINGS: YES\n'),
+        ('findings-then-blocking', 'RESOLVED_PREVIOUS_FINDINGS: YES\nRESOLVED_PREVIOUS_BLOCKING: YES\n'),
+        ('blocking-then-findings', 'RESOLVED_PREVIOUS_BLOCKING: YES\nRESOLVED_PREVIOUS_FINDINGS: YES\n'),
+    ):
         wt_all, _ = repo(f'i116-{both_tag}-{kind}')
         (wt_all / 'a.txt').write_text('r2'); git(wt_all, 'commit', '-qam', 'test: r2')
         launch(wt_all, 'rev-r2', claude=claude,
                body='- [P1] 重い指摘\n- [P2] 軽い指摘\n' + skip_line + '\nVERDICT: NEEDS_FIX')
         (wt_all / 'a.txt').write_text('r3'); git(wt_all, 'commit', '-qam', 'test: r3')
         r, argv, done = launch(wt_all, 'rev-r3', claude=claude,
-                               body=pre_body + skip_line + '\nVERDICT: CLEAN\nRESOLVED_PREVIOUS_FINDINGS: YES')
+                               body=decl_block + skip_line + ('\nNo issues found.' if (not claude and both_tag == 'findings-then-blocking') else '\nVERDICT: CLEAN'))
         ev_all = (wt_all / 'logs' / 'rev-r3.evidence.md').read_text()
-        check(f'i116-全件宣言({both_tag})は持ち越し行もprevious=も後回し票も出ない-{kind}',
+        check(f'i116-全件宣言優先({both_tag})は持ち越し行もprevious=も後回し票も出ない-{kind}',
               r.returncode == 0 and 'VERDICT: CLEAN' in done and 'previous=' not in done
               and carry_line not in ev_all and defer_decl_line not in ev_all
               and not (wt_all / 'logs' / 'rev.followups.md').exists())

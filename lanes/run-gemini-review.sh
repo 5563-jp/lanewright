@@ -433,7 +433,7 @@ build = ("build はレビューでは回さない（統合先（LANES_BASE_BRANC
 body = (t.rstrip() + "\n\n" + rule.rstrip() + "\n\n" + readonly
         + "\n\n---\n\n# 案件固有の指示（司令塔が記入）\n\n" + case_text.rstrip()
         + "\n\n---\n\n" + focus_text.rstrip() + "\n\n" + "\n\n".join(extra) + "\n\n" + build
-        + "\n\n最終行は次のいずれか 1 行だけ（飾りを付けず、前回の未解決指摘の解消宣言をすぐ次の行に 1 行だけ書く場合を除き、その後ろに何も書かない）:\nVERDICT: CLEAN\nVERDICT: NEEDS_FIX\n")
+        + "\n\n最終行は次のいずれか 1 行だけ（飾りを付けず、その後ろに何も書かない）:\nVERDICT: CLEAN\nVERDICT: NEEDS_FIX\n")
 d, name = os.path.split(out)
 dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 tmp = f".{name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"

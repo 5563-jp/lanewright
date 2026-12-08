@@ -197,10 +197,9 @@ parse_case() {   # <mode> <期待> <本文>
   else fail=$(( fail + 1 )); print -- "FAIL $1 → $got（期待 $2）: ${3//$'\n'/ / }"; fi
 }
 nl=$'\n'; fence='```'
-# 解消宣言: 採用した VERDICT: のすぐ次の行（空行なし・後ろに空でない行なし）が行全体でちょうど <宣言の名前>: YES で、
-# かつ生の本文にその宣言の名前が 1 回だけ出るときのみ YES（Issue #116）。
-parse_case resolved YES "全件の解消根拠を確認${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
-parse_case resolved NO  "全件の解消根拠を確認${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
+# 解消宣言: コード例・引用・表の外にある、行全体が <宣言の名前>: YES / NO の独立行だけを数え、
+# 1 件以上あってすべて YES かつ閉じていないコードの囲みが無いときだけ YES（ba77a6b と同じ読み方・Issue #116）。
+parse_case resolved YES "全件の解消根拠を確認${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
 parse_case resolved NO  "書式の例:${nl}${fence}${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}${fence}${nl}VERDICT: CLEAN"
 parse_case resolved NO  "~~~${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}~~~${nl}VERDICT: CLEAN"
 parse_case resolved NO  "> RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
@@ -211,8 +210,7 @@ parse_case resolved NO  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}RESOLVED_PREVIOUS_F
 parse_case resolved NO  "解消宣言は RESOLVED_PREVIOUS_FINDINGS: YES と書く${nl}VERDICT: CLEAN"
 parse_case resolved NO  "VERDICT: CLEAN"
 # 前回の重い指摘（P0/P1）のみの解消宣言（resolved_blocking）も resolved と同じ規則で読む（Issue #116）。
-parse_case resolved_blocking YES "前回の P1 の解消根拠を確認${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
-parse_case resolved_blocking NO  "前回の P1 の解消根拠を確認${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking YES "前回の P1 の解消根拠を確認${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
 parse_case resolved_blocking NO  "書式の例:${nl}${fence}${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}${fence}${nl}VERDICT: CLEAN"
 parse_case resolved_blocking NO  "~~~${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}~~~${nl}VERDICT: CLEAN"
 parse_case resolved_blocking NO  "> RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
@@ -224,78 +222,44 @@ parse_case resolved_blocking NO  "**RESOLVED_PREVIOUS_BLOCKING: YES**${nl}VERDIC
 parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}${fence}${nl}途切れた出力"
 parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}RESOLVED_PREVIOUS_BLOCKING: NO${nl}VERDICT: CLEAN"
 parse_case resolved_blocking NO  "解消宣言は RESOLVED_PREVIOUS_BLOCKING: YES と書く${nl}VERDICT: CLEAN"
-parse_case resolved_blocking NO  "VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
+parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
 parse_case resolved_blocking NO  "VERDICT: CLEAN"
-# 両方の宣言で、複数行の書式例・引用や未閉鎖コード後の NO・空行挟み・VERDICT から離れた位置・飾り付き・2 回以上出現はすべて NO、
-# 採用した VERDICT: のすぐ次の正しい 1 行（名前が本文に 1 回だけ）のときだけ YES（Issue #116）。
-decl_tab=$'\t'; decl_u3000=$'\xe3\x80\x80'
+# 両方の宣言で、VERDICT の位置や説明中の名前への言及に左右されず独立行を読み、同一行の飾り・囲み・独立した NO は解消扱いにしない（Issue #116）。
+decl_tab=$'\t'
 for decl_mode decl_tag in resolved RESOLVED_PREVIOUS_FINDINGS resolved_blocking RESOLVED_PREVIOUS_BLOCKING; do
-  # 2 回目レビュー指摘 1: 引用の後の独立した NO・箇条書き内の見出しの直後の NO・閉じていない行内コードの後の NO（旧位置および末尾 YES 併記の両方）
+  # 明示 VERDICT 行を出さない Codex の応答（No issues found.）や、VERDICT の前の任意位置にある独立行の宣言は YES
+  parse_case "$decl_mode" YES "全件の解消を確認${nl}${decl_tag}: YES${nl}No issues found."
+  parse_case "$decl_mode" YES "${decl_tag}: YES${nl}${nl}検証完了${nl}| unit | PASS |${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES $'確認済み\r\n'"${decl_tag}: YES"$'\r\nVERDICT: CLEAN\r\n'
+  # 説明文の中で宣言名に触れただけでは拒否しない（引用行・表行・コード囲み内の例があっても外の独立行 YES を読む）
+  parse_case "$decl_mode" YES "前回指摘は解消済みで ${decl_tag} の条件を満たす${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "${fence}${nl}${decl_tag}: NO${nl}${fence}${nl}> ${decl_tag}: NO${nl}| ${decl_tag}: NO | 例 |${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  # 独立した NO の行が 1 行でもあれば（引用の後ろや説明の後ろでも）解消扱いにしない
+  parse_case "$decl_mode" NO  "${decl_tag}: NO${nl}VERDICT: CLEAN"
   parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}> 引用例${nl}${decl_tag}: NO${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "> 引用例${nl}${decl_tag}: NO${nl}VERDICT: CLEAN${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}- 項目${nl}  ### 小見出し${nl}  ${decl_tag}: NO${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "- 項目${nl}  ### 小見出し${nl}  ${decl_tag}: NO${nl}VERDICT: CLEAN${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}未閉鎖の \`コード${nl}${decl_tag}: NO${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "未閉鎖の \`コード${nl}${decl_tag}: NO${nl}${nl}VERDICT: CLEAN${nl}${decl_tag}: YES"
-  # 2 回目レビュー指摘 2: 太字で囲んだ複数行の書式例・途中に | 補足 | がある複数行の例・行頭の | を省いた表の行
-  parse_case "$decl_mode" NO  "**書式例：${nl}${decl_tag}: YES${nl}以上**${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "**書式例：${nl}VERDICT: CLEAN${nl}${decl_tag}: YES${nl}以上**${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "**書式例：${nl}VERDICT: CLEAN${nl}${decl_tag}: YES${nl}以上**"
-  parse_case "$decl_mode" NO  "書式例 \`${nl}| 補足 |${nl}${decl_tag}: YES${nl}\`${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "> 書式例${nl}| 補足 |${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "| 項目 | 値 |${nl}|---|---|${nl}${decl_tag}: YES${nl}| 続き | 値 |${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "| 項目 | 値 |${nl}|---|---|${nl}VERDICT: CLEAN${nl}${decl_tag}: YES${nl}| 続き | 値 |"
-  # 1 回目レビュー指摘の複数行の書式例（箇条書き・引用・複数行の行内コード・字下げ）
-  parse_case "$decl_mode" NO  "- 書式例：${nl}  ${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "- 書式例：${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "1. 書式例：${nl}   ${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "1) 書式例：${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "-${nl}  ${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "-${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "- 書式例：${nl}${nl}  第2段落：${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "> 書式例：${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "> 書式例：${nl}  ${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "書式例は \`${nl}${decl_tag}: YES${nl}\` です。${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "書式例 \`${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
-  # 空行を挟んだ YES・VERDICT から離れた所の YES
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}   ${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}${nl}VERDICT: CLEAN"
-  parse_case "$decl_mode" NO  "前回解消済み${nl}${decl_tag}: YES${nl}| unit | PASS |${nl}VERDICT: CLEAN"
-  # VERDICT のすぐ次の行でも、飾り・字下げ・余分な空白・後ろの追記行・全角空白があれば NO
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}- ${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}**${decl_tag}: YES**"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}\`${decl_tag}: YES\`"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}> ${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}| ${decl_tag}: YES |"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl} ${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}  ${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}${decl_tab}${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}${decl_u3000}${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}${decl_tag}: YES "
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}${decl_tag}: YES${decl_u3000}"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}${decl_tag}:  YES"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}${decl_tag}: NO"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}${decl_tag}: YES${nl}補足行"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}${decl_tag}: YES${nl}> 補足の引用"
-  parse_case "$decl_mode" NO  "VERDICT: CLEAN${nl}${decl_tag}: YES${nl}${decl_u3000}"
-  # 生の本文（説明・コード囲み・引用・表の中を含む）に宣言の名前が 2 回以上出てきたら、VERDICT 直後に正しい行があっても NO
-  parse_case "$decl_mode" NO  "説明で ${decl_tag} に触れる${nl}VERDICT: CLEAN${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "${fence}${nl}${decl_tag}: YES${nl}${fence}${nl}VERDICT: CLEAN${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "> ${decl_tag}: YES${nl}VERDICT: CLEAN${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "| ${decl_tag} | YES |${nl}VERDICT: CLEAN${nl}${decl_tag}: YES"
-  # 途中の不採用 VERDICT の直後・レビュー不能文言・却下された空白類つき VERDICT の直後も NO
-  parse_case "$decl_mode" NO  "書式例:${nl}VERDICT: CLEAN${nl}${decl_tag}: YES${nl}${nl}本判定:${nl}VERDICT: NEEDS_FIX"
-  parse_case "$decl_mode" NO  "レビューを完了できませんでした${nl}VERDICT: CLEAN${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" NO  "${decl_u3000}VERDICT: CLEAN${decl_u3000}${nl}${decl_tag}: YES"
-  # 対照: 採用した VERDICT: のすぐ次の正しい 1 行だけ（名前が本文に 1 回だけ）のときは YES
-  parse_case "$decl_mode" YES "VERDICT: CLEAN${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" YES "VERDICT: NEEDS_FIX${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" YES "前回 \`foo\` は解消済み${nl}- 確認完了${nl}> 補足${nl}| unit | PASS |${nl}VERDICT: CLEAN${nl}${decl_tag}: YES"
-  parse_case "$decl_mode" YES "VERDICT: CLEAN${nl}${decl_tag}: YES${nl}  ${decl_tab}${nl}"
-  parse_case "$decl_mode" YES $'確認済み\r\nVERDICT: CLEAN\r\n'"${decl_tag}: YES"$'\r\n'
+  parse_case "$decl_mode" NO  "> 引用例${nl}${decl_tag}: NO${nl}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  # 同じ行の飾り・字下げ幅 4 以上・引用行・表行・未閉鎖フェンスは NO
+  parse_case "$decl_mode" NO  "- ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "* ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "1. ${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "**${decl_tag}: YES**${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "\`${decl_tag}: YES\`${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tab}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "  ${decl_tab}${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}: YES（全件確認済み）${nl}VERDICT: CLEAN"
 done
+# 両方の宣言が同じ本文にあるときは、順序にかかわらずそれぞれの宣言を別々に確かめる（Issue #116）。
+for both_body in \
+  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN" \
+  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN" \
+  "RESOLVED_PREVIOUS_BLOCKING: YES${nl}確認完了${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}No issues found."; do
+  parse_case resolved          YES "$both_body"
+  parse_case resolved_blocking YES "$both_body"
+done
+parse_case resolved          NO  "RESOLVED_PREVIOUS_FINDINGS: NO${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking YES "RESOLVED_PREVIOUS_FINDINGS: NO${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}VERDICT: CLEAN"
+parse_case resolved          YES "RESOLVED_PREVIOUS_BLOCKING: NO${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
+parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_BLOCKING: NO${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: CLEAN"
 # build はレビューでは回さない。build だけの未実施・省略は正直な報告として受理する。
 skip_line='CHECKS: typecheck=PASS lint=PASS unit=PASS build=SKIP'
 pass_line='CHECKS: typecheck=PASS lint=PASS unit=PASS build=PASS'
@@ -383,15 +347,13 @@ parse_case review  'VERDICT: NONE'      "書式例:${nl}${nl}    VERDICT: CLEAN"
 LANES_REVIEW_CHECKS_REUSED=1 parse_case review  'VERDICT: NONE'  "判定行の記入例:${nl}    VERDICT: CLEAN"
 LANES_REVIEW_CHECKS_REUSED=1 parse_case review  'VERDICT: NONE'  "書式例:${nl}${nl}    VERDICT: CLEAN"
 LANES_REVIEW_CHECKS_REUSED=1 parse_case review  'VERDICT: CLEAN' "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN"
-# VERDICT: のすぐ次の行に正規の解消宣言 1 行だけが続く場合も review / extract / codex で VERDICT を採用し、空行挟み・飾り付き・2 行続き・後ろの表は不採用（Issue #116）
-parse_case review  'VERDICT: CLEAN'     "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
-parse_case review  'VERDICT: CLEAN'     "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
-parse_case review  'VERDICT: NEEDS_FIX' "- [P2] 残件${nl}${skip_line}${nl}VERDICT: NEEDS_FIX${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
-parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}**VERDICT: CLEAN**${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
-parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
-parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}- RESOLVED_PREVIOUS_FINDINGS: YES"
-parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
-parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}| 検証 | 結果 |"
+# VERDICT: CLEAN の後ろにレビュー用の解消宣言が付いた本文は、review でも実装・QA 用の extract でも ba77a6b と同じく VERDICT: NONE になる（Issue #116）
+parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
+parse_case review  'VERDICT: NONE'      "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
+parse_case review  'VERDICT: NONE'      "- [P2] 残件${nl}${skip_line}${nl}VERDICT: NEEDS_FIX${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
+LANES_REVIEW_CHECKS_REUSED=1 parse_case review 'VERDICT: NONE' "問題なし${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
+parse_case extract 'VERDICT: NONE'      "問題なし${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
+parse_case extract 'VERDICT: NONE'      "問題なし${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
 # 字下げの幅は、空白を 1 桁・タブを次の 4 の倍数の桁までとして数える（本文の入口の 1 か所）。空白とタブを混ぜても幅 4 以上ならコード例で NONE。
 # 必須検証の使い回しの有無・「書式例:」の後ろでも同じ。前後 1〜3 個の空白（とタブの後ろ側）だけの判定行は今までどおり採用する
 tab=$'\t'
@@ -563,8 +525,8 @@ followup_case '見出しP2直後の見出しP1を混ぜない' 0 \
 # 対照: 指摘なし・行頭に印の無い解消確認のみ・従来の半角空白／全角空白／行末・非対応の混在括弧・コード例や引用や表の中は変わらない
 severity_case '対照-指摘なし'           CLEAN     '0 0 0 0' "問題なし${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-解消確認行のみ'     CLEAN     '0 0 0 0' "前回 P1「入力値の検証」: 解消済み（src/form.ts:20 で確認）${nl}- 前回 [P2]（ブロックする）並び順: 解消済み${nl}RESOLVED_PREVIOUS_FINDINGS: YES${nl}${skip_line}${nl}VERDICT: CLEAN"
-severity_case '対照-VERDICT直後の全件解消宣言' CLEAN '0 0 0 0' "前回 P1「入力値の検証」: 解消済み${nl}${skip_line}${nl}VERDICT: CLEAN${nl}RESOLVED_PREVIOUS_FINDINGS: YES"
-severity_case '対照-VERDICT直後の重い指摘解消宣言とP2' NEEDS_FIX '0 0 1 0' "- [P2] 今回の軽微な指摘${nl}${skip_line}${nl}VERDICT: NEEDS_FIX${nl}RESOLVED_PREVIOUS_BLOCKING: YES"
+severity_case '対照-独立行の重い指摘解消宣言' CLEAN '0 0 0 0' "前回 P1「入力値の検証」: 解消済み${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}${skip_line}${nl}VERDICT: CLEAN"
+severity_case '対照-独立行の重い指摘解消宣言とP2' NEEDS_FIX '0 0 1 0' "- [P2] 今回の軽微な指摘${nl}RESOLVED_PREVIOUS_BLOCKING: YES${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
 severity_case '対照-従来の半角空白'     NEEDS_FIX '0 1 0 0' "- [P1] 従来の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-従来の全角空白'     NEEDS_FIX '0 0 1 0' "- [P2]${u3000}従来の全角空白の指摘${nl}${skip_line}${nl}VERDICT: CLEAN"
 severity_case '対照-従来の行末'         NEEDS_FIX '0 1 0 0' "- [P1]${nl}  次行に本文${nl}${skip_line}${nl}VERDICT: CLEAN"
