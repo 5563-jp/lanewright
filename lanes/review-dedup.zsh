@@ -143,9 +143,10 @@ print(snapshot(pathlib.Path(sys.argv[1]), exclude_logs=True))
 PY_SNAPSHOT
 }
 
-# Claude レビュー（③④）の前後比較に足す、git の管理フォルダ側の項目別指紋（1 行 1 項目。lanes_git_ctl_changed で変更項目名を取り出せる）。
+# Claude レビュー（③④）の前後比較に足す、git の管理フォルダ側の項目別指紋（1 行 1 項目・純 ASCII。lanes_git_ctl_changed で変更項目名を取り出せる）。
 # rvd_snapshot（省略判定の鍵にも使う）とは分ける。
-# 対象: 共通の config（_common.sh の LANES_GIT_COMMON_CONFIG_PY で無害な [branch "<名前>"] 節を除いた残り）・
+# 対象: gitdir と共通の管理フォルダの参照先パス（表示は固定名の gitdir・commondir だけ）・
+#       共通の config（_common.sh の LANES_GIT_COMMON_CONFIG_PY で無害な [branch "<名前>"] 節を除いた残り）・
 #       この worktree の config.worktree・hooks の中身・info/attributes・タグ・stash。
 # 枝（refs/heads）と origin の追跡枝は入れない。worktree 同士で共有され、並行する他のレーンの commit や fetch で変わるため（誤検出になる）。
 # ここで見ていない書き換え（他の枝の作成など）が前後の比較に出ないことは docs/roles.md に書いてある。
@@ -159,14 +160,22 @@ import hashlib, os, pathlib, subprocess, sys
 wt = sys.argv[1]
 def git(*args):
     return subprocess.check_output(["git", "-C", wt, *args], stderr=subprocess.DEVNULL)
-common = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip())
-gitdir = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-dir").decode().strip())
-for key, label, p, is_cfg in [
-    (b"common/config", "共通の config", common / "config", True),
-    (b"gitdir/config.worktree", "config.worktree", gitdir / "config.worktree", False),
-    (b"info/attributes", "info/attributes", common / "info" / "attributes", False),
+common_b = git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip(b"\r\n")
+gitdir_b = git("rev-parse", "--path-format=absolute", "--git-dir").rstrip(b"\r\n")
+common = pathlib.Path(os.fsdecode(common_b))
+gitdir = pathlib.Path(os.fsdecode(gitdir_b))
+for raw_k, raw_p in (
+    (b"gitdir", gitdir_b),
+    (b"commondir", common_b),
+):
+    ref_d = hashlib.sha256(raw_p + b"\0" + os.path.realpath(raw_p)).hexdigest()
+    print(f"{raw_k.hex()}\tF:{ref_d}")
+for key, p, is_cfg in [
+    (b"common/config", common / "config", True),
+    (b"gitdir/config.worktree", gitdir / "config.worktree", False),
+    (b"info/attributes", common / "info" / "attributes", False),
 ]:
-    print(f"{key.hex()}\t{ctl_file_digest(p, is_cfg)}\t{label}")
+    print(f"{key.hex()}\t{ctl_file_digest(p, is_cfg)}")
 hooks = common / "hooks"
 if hooks.is_dir():
     hooks_b = os.fsencode(hooks)
@@ -176,18 +185,18 @@ if hooks.is_dir():
             full = os.path.join(root_dir, name)
             rel = os.path.relpath(full, hooks_b).replace(os.sep.encode(), b"/")
             key = b"hooks/" + rel
-            print(f"{key.hex()}\t{ctl_file_digest(full)}\thooks/{safe_hook_rel(rel)}")
+            print(f"{key.hex()}\t{ctl_file_digest(full)}")
 tags_d = hashlib.sha256(git("for-each-ref", "--format=%(refname) %(objectname)", "refs/tags")).hexdigest()
 try:
     stash_raw = b"ok:" + git("stash", "list", "--format=%H")
 except subprocess.CalledProcessError:
     stash_raw = b"err"
 stash_d = hashlib.sha256(stash_raw).hexdigest()
-for raw_k, digest_hex, label in (
-    (b"refs/tags", tags_d, "refs/tags"),
-    (b"stash", stash_d, "stash"),
+for raw_k, digest_hex in (
+    (b"refs/tags", tags_d),
+    (b"stash", stash_d),
 ):
-    print(f"{raw_k.hex()}\tF:{digest_hex}\t{label}")
+    print(f"{raw_k.hex()}\tF:{digest_hex}")
 ' "$1"
 }
 
@@ -332,7 +341,7 @@ rvd_write_followups() {
   local lines; lines="$(lanes_parse_review "$log" followups)" || return 1
   [[ -n "$lines" ]] || return 1
   { [[ -s "$out" ]] || print -- "# 後回し票の下書き（round 3 以降の P2/P3。止めずに通したもの）"
-    print -- ""; print -- "## round $round（$label / head $head / $(date '+%Y-%m-%d %H:%M %Z')）"; print -r -- "$lines"; } >> "$out"
+    print -- ""; print -- "## round ${round}（$label / head $head / $(date '+%Y-%m-%d %H:%M %Z')）"; print -r -- "$lines"; } >> "$out"
 }
 
 # 前回本文の全指摘が P2/P3 なら後回し可能。1 は対象外、2 は読み取り／保存失敗（RVD_PREVIOUS_FAIL に read / write を残す）。
@@ -607,7 +616,7 @@ rvd_mark_blocked() {   # <logdir> → 0 = logs/ の外の印は置けた（logs/
   files=("${(@f)$(rvd_block_files "$1")}"); inner="${files[1]}"; outer="${files[2]}"
   ( umask 077; mkdir -p -- "${outer:h}" && : >> "$outer" ) 2>/dev/null && [[ -f "$outer" && ! -L "$outer" ]] && ok=0
   [[ -L "$inner" ]] || ( : >> "$inner" ) 2>/dev/null || true
-  print -u2 -- "印: $inner と $outer（logs/.*.review-state の中身を確かめてから両方消す）"
+  print -u2 -- "印: $inner と ${outer}（logs/.*.review-state の中身を確かめてから両方消す）"
   return $ok
 }
 
@@ -654,7 +663,7 @@ rvd_checks_query() {
     RVD_CHECKS_HEAD="" RVD_CHECKS_AT="" RVD_CHECKS_SRC="" RVD_CHECKS_FP=""; RVD_CHECKS_REASON="答えの形が不正"; return 0
   fi
   RVD_CHECKS_REASON="${${out##*reason=}%%$'\n'*}"
-  [[ "$out" == *reason=* ]] || RVD_CHECKS_REASON="問い合わせに失敗（exit $rc）"
+  [[ "$out" == *reason=* ]] || RVD_CHECKS_REASON="問い合わせに失敗（exit ${rc}）"
   return 0
 }
 # 再利用条件（rvd_context）に入れる鍵。使い回すときは使った記録と、照合した入力の指紋まで入れる
@@ -713,10 +722,10 @@ rvd_checks_evidence() {
   fi
   hint="$(rvd_checks_reason_hint "$reason")"; [[ -z "$hint" ]] || reason+="＝$hint"
   if [[ "${1:-}" == skip ]]; then
-    print -r -- "- 必須検証: 今回は回していない（同じ head の前回の結果を使用。親の chk-run の記録は使わない: $reason）"
+    print -r -- "- 必須検証: 今回は回していない（同じ head の前回の結果を使用。親の chk-run の記録は使わない: ${reason}）"
   else
     [[ "${RVD_CHECKS_ALLOWED:-0}" != 1 ]] || reason+="。--allow-missing-checks で起動"
-    print -r -- "- 必須検証: レビューの中で回すよう指示（親の chk-run の記録は使わない: $reason）。回せたかは「必須検証の成功確認」の行を見る"
+    print -r -- "- 必須検証: レビューの中で回すよう指示（親の chk-run の記録は使わない: ${reason}）。回せたかは「必須検証の成功確認」の行を見る"
   fi
 }
 # 指示書に足す必須検証のきまり。使い回すときは「回さない」、使わないときは成功行（CHECKS:）の書き方

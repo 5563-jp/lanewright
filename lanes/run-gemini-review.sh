@@ -992,7 +992,7 @@ final_rc=$rc
 (( rc == 0 )) && [[ "$verdict" != "VERDICT: CLEAN" && "$verdict" != "VERDICT: NEEDS_FIX" ]] && final_rc=3   # 完走したのに VERDICT が無い
 done_note="gemini rc=$rc gate=$gate $sevsum"
 if [[ -n "$guard_changed" ]]; then
-  ( print -u2 -- "→ Gemini レビューの実行中に git の管理フォルダ（${guard_changed}）が変わった。不合格（NEEDS_FIX・EXIT:$final_rc）にする" ) || true
+  ( print -u2 -- "→ Gemini レビューの実行中に git の管理フォルダ（${guard_changed}）が変わった。不合格（NEEDS_FIX・EXIT:${final_rc}）にする" ) || true
   done_note+=" / git の管理フォルダの変更を検出（${guard_changed}）"
 fi
 lanes_mark_done "$final_rc" "$verdict" "$done_note"

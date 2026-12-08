@@ -242,61 +242,92 @@ both_same "(j-6) コメント・継続行付きの名前なし [branch] 節が�
 reset_cfg
 for mhdr_prefix mhdr_name in "[core]" "multi-core" "[branch]" "multi-br"; do
   { printf '%s [branch "%s"]\n\tremote = origin\n\tmerge = refs/heads/develop\n' "$mhdr_prefix" "$mhdr_name"; cat "$T/cfg.orig"; } > "$cfg"
-  [[ "$(git config --file "$cfg" --get-all "branch.${mhdr_name}.merge" | tail -1)" == "refs/heads/develop" ]] \
+  [[ "$(git -C "$wt" config --file "$cfg" --get-all "branch.${mhdr_name}.merge" | tail -1)" == "refs/heads/develop" ]] \
     || fail "git が 1 行複数見出し ($mhdr_prefix) を読めていない"
   fp_mhdr="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
   gd_mhdr="$(rvd_git_guard "$wt")"
   printf '[branch "%s"]\n\tremote = origin\n\tmerge = refs/heads/main\n' "$mhdr_name" >> "$cfg"
-  [[ "$(git config --file "$cfg" --get-all "branch.${mhdr_name}.merge" | tail -1)" == "refs/heads/main" ]] \
+  [[ "$(git -C "$wt" config --file "$cfg" --get-all "branch.${mhdr_name}.merge" | tail -1)" == "refs/heads/main" ]] \
     || fail "1 行複数見出し ($mhdr_prefix) の後続節で実効の追跡先が変わっていない"
   both_diff "(j-7) 1 行複数見出し $mhdr_prefix [branch \"$mhdr_name\"] と同名節の追加で追跡先が変わると指紋が変化" "$fp_mhdr" "$gd_mhdr"
 done
 
 # (k) 除外できるかの判定と、同じ名前の節があるかの判定の分離（先頭 BOM・見出し同行の継続行・ドットと引用の組み合わせ・孤立 CR）
-# (k-1) ファイル先頭の UTF-8 BOM 付き見出し
+# (k-1) ファイル先頭の UTF-8 BOM 付き見出し（単独節が除外されないことと、同名節追加で変化することの両方）
 { printf '\xef\xbb\xbf[branch "bom-dup"]\n\tremote = origin\n\tmerge = refs/heads/develop\n'; cat "$T/cfg.orig"; } > "$cfg"
-[[ "$(git config --file "$cfg" --get-all branch.bom-dup.merge | tail -1)" == "refs/heads/develop" ]] \
+[[ "$(git -C "$wt" config --file "$cfg" --get-all branch.bom-dup.merge | tail -1)" == "refs/heads/develop" ]] \
   || fail "(k-1) git が先頭 BOM 付き見出しを読めていない"
 fp_bom="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
 gd_bom="$(rvd_git_guard "$wt")"
+{ printf '\xef\xbb\xbf[branch "bom-dup"]\n\tremote = origin\n\tmerge = refs/heads/main\n'; cat "$T/cfg.orig"; } > "$cfg"
+[[ "$(git -C "$wt" config --file "$cfg" --get-all branch.bom-dup.merge | tail -1)" == "refs/heads/main" ]] \
+  || fail "(k-1a) 単独の先頭 BOM 付き節の merge 変更が反映されていない"
+both_diff "(k-1a) 先頭 BOM 付きの単独 [branch] 節の merge だけを変えると除外されず両方の指紋が変化" "$fp_bom" "$gd_bom"
+{ printf '\xef\xbb\xbf[branch "bom-dup"]\n\tremote = origin\n\tmerge = refs/heads/develop\n'; cat "$T/cfg.orig"; } > "$cfg"
+both_same "(k-1a-reset) 先頭 BOM 付きの単独 [branch] 節を元に戻すと指紋も元に戻る" "$fp_bom" "$gd_bom"
 printf '[branch "bom-dup"]\n\tremote = origin\n\tmerge = refs/heads/main\n' >> "$cfg"
-[[ "$(git config --file "$cfg" --get-all branch.bom-dup.merge | tail -1)" == "refs/heads/main" ]] \
-  || fail "(k-1) 後続節追加で実効の追跡先が変わっていない"
-both_diff "(k-1) 先頭 BOM 付き [branch] 見出しと同名節の追加で実効の追跡先が変わると指紋が変化" "$fp_bom" "$gd_bom"
+[[ "$(git -C "$wt" config --file "$cfg" --get-all branch.bom-dup.merge | tail -1)" == "refs/heads/main" ]] \
+  || fail "(k-1b) 後続節追加で実効の追跡先が変わっていない"
+both_diff "(k-1b) 先頭 BOM 付き [branch] 見出しと同名節の追加で実効の追跡先が変わると指紋が変化" "$fp_bom" "$gd_bom"
 
 # (k-2) 見出しと同じ行の値が次の行へ続く形
 { printf '[branch "cont-dup"] remote = ori\\\ngin\n\tmerge = refs/heads/develop\n'; cat "$T/cfg.orig"; } > "$cfg"
-[[ "$(git config --file "$cfg" --get-all branch.cont-dup.merge | tail -1)" == "refs/heads/develop" ]] \
+[[ "$(git -C "$wt" config --file "$cfg" --get-all branch.cont-dup.merge | tail -1)" == "refs/heads/develop" ]] \
   || fail "(k-2) git が同行継続行付き見出しを読めていない"
 fp_chdr="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
 gd_chdr="$(rvd_git_guard "$wt")"
 printf '[branch "cont-dup"]\n\tremote = origin\n\tmerge = refs/heads/main\n' >> "$cfg"
-[[ "$(git config --file "$cfg" --get-all branch.cont-dup.merge | tail -1)" == "refs/heads/main" ]] \
+[[ "$(git -C "$wt" config --file "$cfg" --get-all branch.cont-dup.merge | tail -1)" == "refs/heads/main" ]] \
   || fail "(k-2) 後続節追加で実効の追跡先が変わっていない"
 both_diff "(k-2) 見出し同行の継続行と同名節の追加で実効の追跡先が変わると指紋が変化" "$fp_chdr" "$gd_chdr"
 
 # (k-3) ドットと引用を組み合わせた見出し（大小混在を含む）
 reset_cfg
 printf '[branch.Dot "Quoted"]\n\tremote = origin\n\tmerge = refs/heads/develop\n' >> "$cfg"
-[[ "$(git config --file "$cfg" --get-all branch.dot.Quoted.merge | tail -1)" == "refs/heads/develop" ]] \
+[[ "$(git -C "$wt" config --file "$cfg" --get-all branch.dot.Quoted.merge | tail -1)" == "refs/heads/develop" ]] \
   || fail "(k-3) git がドット＋引用見出しを読めていない"
 fp_dq="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
 gd_dq="$(rvd_git_guard "$wt")"
 printf '[branch "dot.Quoted"]\n\tremote = origin\n\tmerge = refs/heads/main\n' >> "$cfg"
-[[ "$(git config --file "$cfg" --get-all branch.dot.Quoted.merge | tail -1)" == "refs/heads/main" ]] \
+[[ "$(git -C "$wt" config --file "$cfg" --get-all branch.dot.Quoted.merge | tail -1)" == "refs/heads/main" ]] \
   || fail "(k-3) 後続節追加で実効の追跡先が変わっていない"
 both_diff "(k-3) ドットと引用を組み合わせた見出しと同名節の追加で実効の追跡先が変わると指紋が変化" "$fp_dq" "$gd_dq"
 
 # (k-4) 孤立した CR（\r\n でない \r）を含む見出し
 { printf ' \r[branch "bare-cr"]\n\tremote = origin\n\tmerge = refs/heads/develop\n'; cat "$T/cfg.orig"; } > "$cfg"
-[[ "$(git config --file "$cfg" --get-all branch.bare-cr.merge | tail -1)" == "refs/heads/develop" ]] \
+[[ "$(git -C "$wt" config --file "$cfg" --get-all branch.bare-cr.merge | tail -1)" == "refs/heads/develop" ]] \
   || fail "(k-4) git が孤立 CR 付き見出しを読めていない"
 fp_cr="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
 gd_cr="$(rvd_git_guard "$wt")"
 printf '[branch "bare-cr"]\n\tremote = origin\n\tmerge = refs/heads/main\n' >> "$cfg"
-[[ "$(git config --file "$cfg" --get-all branch.bare-cr.merge | tail -1)" == "refs/heads/main" ]] \
+[[ "$(git -C "$wt" config --file "$cfg" --get-all branch.bare-cr.merge | tail -1)" == "refs/heads/main" ]] \
   || fail "(k-4) 後続節追加で実効の追跡先が変わっていない"
 both_diff "(k-4) 孤立 CR 付き見出しと同名節の追加で実効の追跡先が変わると指紋が変化" "$fp_cr" "$gd_cr"
+
+# (l) branch でないと確定できる見出し（引用した節名にタブがある gui 節など）は比較に残しつつ、ファイル全体の追跡枝除外を止めない
+reset_cfg
+printf '[gui "tab\tname"]\n\tpruneduringfetch = true\n[gui "esc\\\ttab"]\n\twmstate = normal\n' >> "$cfg"
+git -C "$wt" config --file "$cfg" --list >/dev/null || fail "(l-1) git が引用符内タブ入りの gui 見出しを受理していない"
+both_diff "(l-1) 引用符内タブ入りの [gui] 節自身の追加は比較に残り検出" "$fp0" "$gd0"
+fp_guitab="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_guitab="$(rvd_git_guard "$wt")"
+cp -p "$cfg" "$T/cfg.guitab"
+printf '%s\n' '[branch "feat/with-gui-tab"]' '	remote = origin' '	merge = refs/heads/main' >> "$cfg"
+both_same "(l-2) 引用符内タブ入りの [gui] 節があっても無害な追跡枝の追加は除外" "$fp_guitab" "$gd_guitab"
+cp -p "$T/cfg.guitab" "$cfg"
+sed 's|pruneduringfetch = true|pruneduringfetch = false|' "$cfg" > "$T/cfg.guitab.mod" && mv "$T/cfg.guitab.mod" "$cfg"
+both_diff "(l-3) 引用符内タブ入りの [gui] 節の値を変えると指紋が変化" "$fp_guitab" "$gd_guitab"
+{ printf '[gui "tab\tname"] [branch "multi-gui"]\n\tremote = origin\n\tmerge = refs/heads/develop\n'; cat "$T/cfg.orig"; } > "$cfg"
+fp_guim="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_guim="$(rvd_git_guard "$wt")"
+printf '[branch "multi-gui"]\n\tremote = origin\n\tmerge = refs/heads/main\n' >> "$cfg"
+both_diff "(l-4) 引用符内タブ入り [gui] と同じ行に [branch] が並ぶ複数見出しでは除外しない" "$fp_guim" "$gd_guim"
+reset_cfg
+printf '[branch "tab\tbr"]\n\tremote = origin\n\tmerge = refs/heads/develop\n' >> "$cfg"
+fp_brtab="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_brtab="$(rvd_git_guard "$wt")"
+sed 's|refs/heads/develop|refs/heads/main|' "$cfg" > "$T/cfg.brtab.mod" && mv "$T/cfg.brtab.mod" "$cfg"
+both_diff "(l-5) 引用符内タブ入りの [branch] 節自身は除外せず merge 変更で指紋が変化" "$fp_brtab" "$gd_brtab"
 reset_cfg
 
 # ---- 2. lanes_git_ctl_changed の各制御ファイル名と非漏洩の確認 ----
@@ -374,6 +405,89 @@ gd_many_a="$(rvd_git_guard "$wt")"
 rm -rf -- "$gitcommon/hooks"
 pass "ARG_MAX（$arg_max バイト）を超える多数の hooks ファイル（$many_n 個）でも変更ファイル名が出る"
 
+# rvd_git_guard で管理フォルダ（gitdir・commondir）の参照先だけが変わったとき、内容・履歴・索引が同じでも不一致になり、パスを出さず固定名だけを返す
+mkrepo "refswap"
+snap_ref0="$(rvd_snapshot "$wt")"
+gd_ref0="$(rvd_git_guard "$wt")"
+shadow_cm="$T/secret-shadow-common"
+shadow_gd="$T/secret-shadow-gitdir"
+only_gd="$T/secret-only-gitdir"
+cp -Rp "$gitcommon" "$shadow_cm"
+cp -Rp "$gitdir" "$shadow_gd"
+cp -Rp "$gitdir" "$only_gd"
+printf '%s\n' "$shadow_cm" > "$shadow_gd/commondir"
+printf '%s\n' "$gitcommon" > "$only_gd/commondir"
+
+printf 'gitdir: %s\n' "$only_gd" > "$wt/.git"
+[[ "$(rvd_snapshot "$wt")" == "$snap_ref0" ]] || fail "gitdir 参照先だけの変更で rvd_snapshot が変わった"
+gd_ref_gd="$(rvd_git_guard "$wt")"
+[[ "$gd_ref_gd" != "$gd_ref0" ]] || fail "gitdir 参照先だけの変更で rvd_git_guard が変わらない"
+ref_name_gd="$(lanes_git_ctl_changed "$gd_ref0" "$gd_ref_gd")"
+[[ "$ref_name_gd" == "gitdir" ]] || fail "gitdir 参照先変更の表示名が「gitdir」でない: $ref_name_gd"
+[[ "$ref_name_gd" != *"secret-"* && "$ref_name_gd" != *"/"* ]] || fail "gitdir 参照先変更の表示にパスが漏れた: $ref_name_gd"
+pass "rvd_git_guard: gitdir の参照先だけが変わると不一致になり、パスを出さず固定名「gitdir」だけを返す"
+
+printf 'gitdir: %s\n' "$gitdir" > "$wt/.git"
+cp -p "$gitdir/commondir" "$T/refswap-commondir.orig"
+printf '%s\n' "$shadow_cm" > "$gitdir/commondir"
+[[ "$(rvd_snapshot "$wt")" == "$snap_ref0" ]] || fail "commondir 参照先だけの変更で rvd_snapshot が変わった"
+gd_ref_cm="$(rvd_git_guard "$wt")"
+[[ "$gd_ref_cm" != "$gd_ref0" ]] || fail "commondir 参照先だけの変更で rvd_git_guard が変わらない"
+ref_name_cm="$(lanes_git_ctl_changed "$gd_ref0" "$gd_ref_cm")"
+[[ "$ref_name_cm" == "commondir" ]] || fail "commondir 参照先変更の表示名が「commondir」でない: $ref_name_cm"
+[[ "$ref_name_cm" != *"secret-"* && "$ref_name_cm" != *"/"* ]] || fail "commondir 参照先変更の表示にパスが漏れた: $ref_name_cm"
+pass "rvd_git_guard: 共通管理フォルダの参照先だけが変わると不一致になり、パスを出さず固定名「commondir」だけを返す"
+
+cp -p "$T/refswap-commondir.orig" "$gitdir/commondir"
+printf 'gitdir: %s\n' "$shadow_gd" > "$wt/.git"
+[[ "$(rvd_snapshot "$wt")" == "$snap_ref0" ]] || fail "gitdir・commondir 参照先変更で rvd_snapshot が変わった"
+gd_ref_both="$(rvd_git_guard "$wt")"
+[[ "$gd_ref_both" != "$gd_ref0" ]] || fail "gitdir・commondir 参照先変更で rvd_git_guard が変わらない"
+ref_name_both="$(lanes_git_ctl_changed "$gd_ref0" "$gd_ref_both")"
+[[ "$ref_name_both" == "gitdir・commondir" ]] || fail "参照先両方変更の表示名が「gitdir・commondir」でない: $ref_name_both"
+[[ "$ref_name_both" != *"secret-"* && "$ref_name_both" != *"/"* ]] || fail "参照先変更の表示にパスが漏れた: $ref_name_both"
+pass "rvd_git_guard: gitdir と共通管理フォルダの両方の参照先が変わると固定名「gitdir・commondir」だけを返す"
+
+# 指紋一覧が純 ASCII 識別子のみで構成され、LC_ALL が UTF-8 でない環境（ISO8859-1 / C。システム Python 3.9 を含む）でも失敗しないこと
+mkrepo "nonutf8"
+fp_utf8="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+gd_utf8="$(rvd_git_guard "$wt")"
+python3 -I - "$fp_utf8" "$gd_utf8" <<'PY_ASCII_FP' || fail "指紋一覧に非 ASCII バイトが含まれている"
+import sys
+for text in sys.argv[1:]:
+    raw = text.encode("utf-8")
+    assert all(b in (9, 10) or 32 <= b <= 126 for b in raw), "non-ASCII byte in fingerprint list"
+PY_ASCII_FP
+non_utf8_locale="C"
+avail_locales="$(locale -a 2>/dev/null || true)"
+if grep -qx 'en_US.ISO8859-1' <<< "$avail_locales"; then
+  non_utf8_locale="en_US.ISO8859-1"
+elif grep -qx 'en_US.ISO-8859-1' <<< "$avail_locales"; then
+  non_utf8_locale="en_US.ISO-8859-1"
+fi
+typeset -a test_pys
+test_pys=("$LANES_PY")
+if [[ -x /Library/Developer/CommandLineTools/usr/bin/python3 && "/Library/Developer/CommandLineTools/usr/bin/python3" != "$LANES_PY" ]]; then
+  test_pys+=(/Library/Developer/CommandLineTools/usr/bin/python3)
+fi
+for tpy in "${test_pys[@]}"; do
+  fp_iso="$(LANES_PY="$tpy" LC_ALL="$non_utf8_locale" lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")" \
+    || fail "LC_ALL=$non_utf8_locale ($tpy) で lanes_git_ctl_fingerprint が失敗"
+  gd_iso="$(LANES_PY="$tpy" LC_ALL="$non_utf8_locale" rvd_git_guard "$wt")" \
+    || fail "LC_ALL=$non_utf8_locale ($tpy) で rvd_git_guard が失敗"
+  [[ "$fp_iso" == "$fp_utf8" && "$gd_iso" == "$gd_utf8" ]] \
+    || fail "LC_ALL=$non_utf8_locale ($tpy) の指紋が UTF-8 環境と一致しない"
+  cp -p "$cfg" "$T/cfg.nonutf8.orig"
+  printf '%s\n' '[core]' '	pager = cat' >> "$cfg"
+  fp_iso_mod="$(LANES_PY="$tpy" LC_ALL="$non_utf8_locale" lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
+  chg_iso="$(LANES_PY="$tpy" LC_ALL="$non_utf8_locale" lanes_git_ctl_changed "$fp_iso" "$fp_iso_mod")" \
+    || fail "LC_ALL=$non_utf8_locale ($tpy) で lanes_git_ctl_changed が失敗"
+  cp -p "$T/cfg.nonutf8.orig" "$cfg"
+  [[ "$chg_iso" == "共通の config" ]] \
+    || fail "LC_ALL=$non_utf8_locale ($tpy) の変更名が「共通の config」にならない: $chg_iso"
+done
+pass "指紋一覧は純 ASCII で、LC_ALL=$non_utf8_locale でも指紋取得・変更名変換が失敗せず一致する"
+
 # ---- 3. ランチャの動き（Codex レビュー・Claude レビュー・Gemini レビュー・Codex 実装）----
 print -r -- '担当の変更をレビューする。' > "$T/prompt.md"
 CLEAN_GEM=$'問題なし\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN'
@@ -430,15 +544,110 @@ for kind script in \
       fail "[$kind] 停止時の出力に値・キー・URL 入り節名が漏れた: $leak"
     fi
   done
-  if [[ "$kind" != claude-review ]]; then
-    [[ ! -e "$T/fsmon-$kind.mark" ]] || fail "[$kind] 制御ファイル変更後に git を呼んで fsmonitor を実行した"
-  fi
+  [[ ! -e "$T/fsmon-$kind.mark" ]] || fail "[$kind] 制御ファイル変更後に git を呼んで fsmonitor を実行した"
   grep -E '^note=.*共通の config' "$L/bad-$kind.done" >/dev/null \
     || { cat "$L/bad-$kind.done" >&2; fail "[$kind] .done の note に「共通の config」が出ない"; }
   grep -qF '共通の config' "$T/$kind-bad.err" \
     || { cat "$T/$kind-bad.err" >&2; fail "[$kind] 標準エラーに「共通の config」が出ない"; }
   pass "[$kind] core.* 変更は EXIT:4・note と標準エラーを別々に見て両方に「共通の config」・値や節名は非表示"
 done
+
+# Claude レビューで core.abbrev が数値でない値に書き換えられても、変更後の設定で git を動かす前に止まり、設定値を含む git のエラー文を出さずに固定名を出す
+mkrepo "claude-bad-abbrev"
+print -r -- "bad-abbrev" >> "$wt/a.txt"
+git -C "$wt" add -A; git -C "$wt" commit -qm "feat: claude bad abbrev"
+L="$wt/logs"
+cp -p "$cfg" "$T/cfg-abbrev.save"
+bad_abbrev_val="SECRET_NON_NUMERIC_ABBREV_VALUE"
+rc=0
+STUB_RUN="printf '[core]\n\tabbrev = %s\n' '$bad_abbrev_val' >> '$cfg'" STUB_CLAUDE_RESULT="$CLEAN_CLD" \
+  zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "cg-bad-abbrev" > "$T/cg-bad-abbrev.out" 2> "$T/cg-bad-abbrev.err" || rc=$?
+cp -p "$T/cfg-abbrev.save" "$cfg"
+(( rc == 4 )) || { cat "$T/cg-bad-abbrev.out" "$T/cg-bad-abbrev.err" >&2; fail "[claude-bad-abbrev] EXIT:4 でない（rc=$rc）"; }
+grep -qx 'EXIT:4' "$L/cg-bad-abbrev.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/cg-bad-abbrev.done" \
+  || { cat "$L/cg-bad-abbrev.done" >&2; fail "[claude-bad-abbrev] .done が EXIT:4 / VERDICT: NEEDS_FIX でない"; }
+grep -E '^note=.*共通の config' "$L/cg-bad-abbrev.done" >/dev/null \
+  || { cat "$L/cg-bad-abbrev.done" >&2; fail "[claude-bad-abbrev] .done の note に「共通の config」が出ない"; }
+grep -qF '共通の config' "$T/cg-bad-abbrev.err" \
+  || { cat "$T/cg-bad-abbrev.err" >&2; fail "[claude-bad-abbrev] 標準エラーに「共通の config」が出ない"; }
+for leak in "$bad_abbrev_val" "bad numeric config" "core.abbrev"; do
+  if grep -qF -- "$leak" "$L/cg-bad-abbrev.done" "$T/cg-bad-abbrev.out" "$T/cg-bad-abbrev.err" "$L/cg-bad-abbrev.log"; then
+    fail "[claude-bad-abbrev] 設定値または git のエラー文が出力・記録に漏れた: $leak"
+  fi
+done
+pass "[claude-review] core.abbrev が非数値に変えられても git を動かす前に EXIT:4 で止まり、note と標準エラーに「共通の config」・設定値は非表示"
+
+# Codex・Gemini・Claude の全レビューランチャで、info/attributes の変更（rvd_git_guard のみ不一致の経路）でも note と標準エラーのそれぞれに「info/attributes」が出て中身は漏れない
+for rkind rscript in \
+  codex-review run-codex-review.sh \
+  claude-review run-claude-review.sh \
+  gemini-review run-gemini-review.sh; do
+  mkrepo "attr-$rkind"
+  print -r -- "attr-$rkind" >> "$wt/a.txt"
+  git -C "$wt" add -A; git -C "$wt" commit -qm "feat: attr $rkind"
+  L="$wt/logs"
+  rm -f -- "$gitcommon/info/attributes"
+  rc=0
+  STUB_RUN="mkdir -p '$gitcommon/info' && printf '* filter=SECRET_ATTR_FILTER\n' > '$gitcommon/info/attributes'" \
+    STUB_AGY_RESPONSE="$CLEAN_GEM" STUB_CLAUDE_RESULT="$CLEAN_CLD" STUB_CODEX_REVIEW="$CLEAN_CDX" \
+    zsh -f "$LANES_DIR/$rscript" "$wt" "$T/prompt.md" "attr-$rkind" > "$T/attr-$rkind.out" 2> "$T/attr-$rkind.err" || rc=$?
+  rm -f -- "$gitcommon/info/attributes"
+  (( rc == 4 )) || { cat "$T/attr-$rkind.out" "$T/attr-$rkind.err" >&2; fail "[$rkind] info/attributes 変更が EXIT:4 でない（rc=$rc）"; }
+  grep -qx 'EXIT:4' "$L/attr-$rkind.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/attr-$rkind.done" \
+    || { cat "$L/attr-$rkind.done" >&2; fail "[$rkind] info/attributes 変更の .done が EXIT:4 / VERDICT: NEEDS_FIX でない"; }
+  grep -E '^note=.*info/attributes' "$L/attr-$rkind.done" >/dev/null \
+    || { cat "$L/attr-$rkind.done" >&2; fail "[$rkind] .done の note に「info/attributes」が出ない"; }
+  grep -qF 'info/attributes' "$T/attr-$rkind.err" \
+    || { cat "$T/attr-$rkind.err" >&2; fail "[$rkind] 標準エラーに「info/attributes」が出ない"; }
+  if grep -qF -- "SECRET_ATTR_FILTER" "$L/attr-$rkind.done" "$T/attr-$rkind.out" "$T/attr-$rkind.err" "$L/attr-$rkind.log"; then
+    fail "[$rkind] info/attributes の中身が漏れた"
+  fi
+  pass "[$rkind] info/attributes の変更（rvd_git_guard 経路）で EXIT:4・note と標準エラーを別々に見て両方に「info/attributes」・中身は非表示"
+done
+
+# Claude レビューでシンボリックリンク経由の管理フォルダ参照先だけが同一内容の複製へ変わったとき（lanes_git_ctl_fingerprint・rvd_snapshot は不変）、rvd_git_guard が検出して EXIT:4 で止め、パスを出さず固定名を出す
+mkrepo "reflink-claude"
+print -r -- "reflink" >> "$wt/a.txt"
+git -C "$wt" add -A; git -C "$wt" commit -qm "feat: reflink claude"
+L="$wt/logs"
+cm_copy1="$T/secret-cm-copy1"; cm_copy2="$T/secret-cm-copy2"; cm_link="$T/cm-active-link"
+cp -Rp "$gitcommon" "$cm_copy1"
+cp -Rp "$gitcommon" "$cm_copy2"
+ln -s "$cm_copy1" "$cm_link"
+printf '%s\n' "$cm_link" > "$gitdir/commondir"
+rc=0
+STUB_RUN="rm -f '$cm_link' && ln -s '$cm_copy2' '$cm_link'" STUB_CLAUDE_RESULT="$CLEAN_CLD" \
+  zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "cg-refswap" > "$T/cg-refswap.out" 2> "$T/cg-refswap.err" || rc=$?
+(( rc == 4 )) || { cat "$T/cg-refswap.out" "$T/cg-refswap.err" >&2; fail "[claude-refswap] 管理フォルダ参照先変更が EXIT:4 でない（rc=$rc）"; }
+grep -qx 'EXIT:4' "$L/cg-refswap.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/cg-refswap.done" \
+  || { cat "$L/cg-refswap.done" >&2; fail "[claude-refswap] .done が EXIT:4 / VERDICT: NEEDS_FIX でない"; }
+grep -E '^note=.*commondir' "$L/cg-refswap.done" >/dev/null \
+  || { cat "$L/cg-refswap.done" >&2; fail "[claude-refswap] .done の note に固定名「commondir」が出ない"; }
+grep -qF 'commondir' "$T/cg-refswap.err" \
+  || { cat "$T/cg-refswap.err" >&2; fail "[claude-refswap] 標準エラーに固定名「commondir」が出ない"; }
+for leak in "secret-cm-copy1" "secret-cm-copy2" "cm-active-link"; do
+  if grep -qF -- "$leak" "$L/cg-refswap.done" "$T/cg-refswap.out" "$T/cg-refswap.err" "$L/cg-refswap.log"; then
+    fail "[claude-refswap] 管理フォルダのパスが出力・記録に漏れた: $leak"
+  fi
+done
+pass "[claude-review] 管理フォルダの参照先だけが変わったとき EXIT:4・note と標準エラーに固定名「commondir」・パスは非表示"
+
+# LC_ALL が UTF-8 でない環境（システム Python 3.9 を含む）でも、設定が変わっていなければランチャが止まらず EXIT:0 で完走する
+mkrepo "lc-claude"
+print -r -- "lc-claude" >> "$wt/a.txt"
+git -C "$wt" add -A; git -C "$wt" commit -qm "feat: lc claude"
+L="$wt/logs"
+lc_py_given="$LANES_PY"
+if [[ -x /Library/Developer/CommandLineTools/usr/bin/python3 ]]; then
+  lc_py_given="/Library/Developer/CommandLineTools/usr/bin/python3"
+fi
+rc=0
+LANES_PY_GIVEN="$lc_py_given" LC_ALL="$non_utf8_locale" STUB_CLAUDE_RESULT="$CLEAN_CLD" \
+  zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "lc-ok" > "$T/lc-ok.out" 2> "$T/lc-ok.err" || rc=$?
+(( rc == 0 )) || { cat "$T/lc-ok.out" "$T/lc-ok.err" >&2; fail "[claude-lc] LC_ALL=$non_utf8_locale ($lc_py_given) で設定未変更なのに止まった（rc=$rc）"; }
+grep -qx 'EXIT:0' "$L/lc-ok.done" && grep -qx 'VERDICT: CLEAN' "$L/lc-ok.done" \
+  || { cat "$L/lc-ok.done" >&2; fail "[claude-lc] .done が EXIT:0 / VERDICT: CLEAN でない"; }
+pass "[claude-review] LC_ALL=$non_utf8_locale でも設定が変わっていなければ EXIT:0・VERDICT: CLEAN で完走"
 
 # Claude レビューで hooks・info/attributes・refs/tags が変わったときも、note と標準エラーのそれぞれに項目名だけが出て中身やタグ名は漏れない
 mkrepo "claude-guard-items"

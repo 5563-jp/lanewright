@@ -471,8 +471,8 @@ lanes_entry_preflight() {   # <worktree>
 # ---- 共通の git config から無害な [branch "<名前>"] の節だけを除いて比べる部品 ----
 # lanes_git_ctl_fingerprint と review-dedup.zsh の rvd_git_guard の両方が、この 1 か所の Python 処理を使う（git は呼ばない）。
 # 除く節は次の形すべてを満たすものだけ（迷う形・構文が壊れているファイルは除かず止める側に倒す）:
-#   - 見出しが [branch "<名前>"] だけの単一行（先頭 BOM 無し・同じ行にキーやコメントや継続行が無い。古い形 [branch.<名前>] やドットと引用の組み合わせは除かない。
-#     名前なしの [branch] 節はそのまま比べ、ほかの名前付き節の判定には影響させない。変則見出しを含む同名の branch 節がほかにあるかもしれないときは両方とも除かない）
+#   - 見出しが [branch "<名前>"] だけの単一行（先頭 BOM 無し・同じ行にキーやコメントや継続行が無い・節名にタブ等の制御文字を含まない。古い形 [branch.<名前>] やドットと引用の組み合わせは除かない。
+#     名前なしの [branch] 節や引用符内タブ等を含む非 branch 節はそのまま比べ、ほかの名前付き節の判定には影響させない。変則見出しを含む同名の branch 節がほかにあるかもしれないときは両方とも除かない）
 #   - 見出し直後のキーが remote と merge の 2 行だけ（大文字小文字は区別しない。値の前後の空白は git と同じ扱い。継続行・行末コメント・未知エスケープは除かない）
 #   - remote の値が、同じ config に [remote "<その名前>"] の節がある名前（/ と : を含まない）。merge の値が refs/heads/<非空>
 # 除いたあとの残り（ほかの節・コメント・空行・名前なしの [branch] 節・除かなかった branch 節）は元のバイト列のまま残す（1 バイトでも変われば指紋が変わる）
@@ -481,7 +481,7 @@ typeset -g +x LANES_GIT_COMMON_CONFIG_PY='
 import hashlib as _hashlib, os as _os, re as _re, stat as _stat
 
 _SECTION_HDR_RE = _re.compile(
-    rb"^[ \t]*\[([A-Za-z0-9.-]+)(?:[ \t]+\"((?:[^\"\\\x00-\x1f\x7f]|\\[^\x00-\x1f\x7f])*)\")?\](.*)$"
+    rb"^[ \t]*\[([A-Za-z0-9.-]+)(?:[ \t]+\"((?:[^\"\\\x00\r\n]|\\[^\x00\r\n])*)\")?\](.*)$"
 )
 _REMOTE_HDR_RE = _re.compile(rb"^[ \t]*\[[Rr][Ee][Mm][Oo][Tt][Ee][ \t]+\"([^\"\\/: \t\x00-\x1f\x7f]+)\"\][ \t]*(?:[#;].*)?$")
 _KEY_VAL_RE = _re.compile(rb"^[ \t]*([A-Za-z][A-Za-z0-9-]*)[ \t]*=(.*)$")
@@ -668,6 +668,7 @@ def common_config_filtered_bytes(raw):
                         and not multi
                         and not dot
                         and q_sub
+                        and not any(c < 32 or c == 127 for c in q_sub)
                         and not after_s
                     ):
                         bname = q_sub
@@ -728,6 +729,30 @@ def safe_hook_rel(rel_bytes):
     clean = "".join(ch if ("0" <= ch <= "9" or "A" <= ch <= "Z" or "a" <= ch <= "z" or ch in "._/-") else "?" for ch in s)
     return clean[:80]
 
+_CTL_KEY_LABELS = {
+    b"dotgit": ".git",
+    b"gitdir/commondir": "commondir",
+    b"commondir": "commondir",
+    b"gitdir/gitdir": "gitdir",
+    b"gitdir": "gitdir",
+    b"gitdir/config": "gitdir の config",
+    b"gitdir/config.worktree": "config.worktree",
+    b"common/config": "共通の config",
+    b"common/config.worktree": "config.worktree",
+    b"info/attributes": "info/attributes",
+    b"refs/tags": "refs/tags",
+    b"stash": "stash",
+    b"hooks": "hooks/",
+}
+
+def ctl_key_label(raw_key):
+    lbl = _CTL_KEY_LABELS.get(raw_key)
+    if lbl is not None:
+        return lbl
+    if raw_key.startswith(b"hooks/"):
+        return "hooks/" + safe_hook_rel(raw_key[6:])
+    return None
+
 def ctl_file_digest(p, is_common_cfg=False):
     h = _hashlib.sha256()
     kind = "O"
@@ -765,7 +790,7 @@ def ctl_file_digest(p, is_common_cfg=False):
 # 子の実行中に書き換えられると、ランチャがサンドボックス（閉じ込め）の外で回す git（status・後の push・cleanup）が
 # 任意のコマンドを動かし得るファイルが対象: worktree の .git ファイル・gitdir の commondir / gitdir / config / config.worktree、
 # 共通の config（上の無害な [branch "<名前>"] 節を除いた残り）/ config.worktree・hooks の中身（下のフォルダも）。
-# git は呼ばない（呼ぶ前に比べるため）。中身・値・節名は出さず、ファイルごとの指紋と表示用の固定名だけを並べる。
+# git は呼ばない（呼ぶ前に比べるため）。中身・値・節名・パスは出さず、英数字（16 進）の項目識別子と指紋（純 ASCII）だけを並べる。
 # gitdir と共通の管理フォルダは、子を起動する前に git で確かめた値を渡す（子の後で git に聞き直さない）
 lanes_git_ctl_fingerprint() {
   "$LANES_PY" -I -c "$LANES_GIT_COMMON_CONFIG_PY"'
@@ -777,22 +802,22 @@ except OSError:
     same_dir = os.path.abspath(gitdir) == os.path.abspath(common)
 
 items = [
-    (b"dotgit", ".git", dotgit, False),
-    (b"gitdir/commondir", "commondir", gitdir / "commondir", False),
-    (b"gitdir/gitdir", "gitdir", gitdir / "gitdir", False),
+    (b"dotgit", dotgit, False),
+    (b"gitdir/commondir", gitdir / "commondir", False),
+    (b"gitdir/gitdir", gitdir / "gitdir", False),
 ]
 if not same_dir:
     items.extend([
-        (b"gitdir/config", "gitdir の config", gitdir / "config", False),
-        (b"gitdir/config.worktree", "config.worktree", gitdir / "config.worktree", False),
+        (b"gitdir/config", gitdir / "config", False),
+        (b"gitdir/config.worktree", gitdir / "config.worktree", False),
     ])
 items.extend([
-    (b"common/config", "共通の config", common / "config", True),
-    (b"common/config.worktree", "config.worktree", common / "config.worktree", False),
-    (b"hooks", "hooks/", common / "hooks", False),
+    (b"common/config", common / "config", True),
+    (b"common/config.worktree", common / "config.worktree", False),
+    (b"hooks", common / "hooks", False),
 ])
-for key, label, p, is_cfg in items:
-    print(f"{key.hex()}\t{ctl_file_digest(p, is_cfg)}\t{label}")
+for key, p, is_cfg in items:
+    print(f"{key.hex()}\t{ctl_file_digest(p, is_cfg)}")
 hooks = common / "hooks"
 try:
     hooks_st = os.lstat(hooks)
@@ -807,16 +832,20 @@ if walk_hooks:
             full = os.path.join(root_dir, name)
             rel = os.path.relpath(full, hooks_b).replace(os.sep.encode(), b"/")
             key = b"hooks/" + rel
-            print(f"{key.hex()}\t{ctl_file_digest(full)}\thooks/{safe_hook_rel(rel)}")
+            print(f"{key.hex()}\t{ctl_file_digest(full)}")
 ' "$1/.git" "$2" "$3"
 }
 
 # <前の指紋> <後の指紋> → 変わった制御ファイル・管理フォルダ項目の名前（.git・commondir・gitdir・gitdir の config・config.worktree・
-# 共通の config・hooks/…・info/attributes・refs/tags・stash）を・区切りで返す（中身・値・キー・節名は出さない。後の指紋を取得できなかったときは「確認失敗」）。
-# hooks 配下のファイルが多くても OS の引数上限（ARG_MAX）に当たらないよう、前後の指紋一覧は標準入力（NUL 区切り）で渡す。
+# 共通の config・hooks/…・info/attributes・refs/tags・stash）を・区切りで返す（中身・値・キー・節名・パスは出さない。後の指紋を取得できなかったときは「確認失敗」）。
+# hooks 配下のファイルが多くても OS の引数上限（ARG_MAX）に当たらないよう、前後の指紋一覧（ASCII 識別子）は標準入力（NUL 区切り）で渡し、表示名は UTF-8 バイト列で出す。
 lanes_git_ctl_changed() {
-  print -rn -- "${1-}"$'\0'"${2-}" | "$LANES_PY" -I -c '
+  print -rn -- "${1-}"$'\0'"${2-}" | "$LANES_PY" -I -c "$LANES_GIT_COMMON_CONFIG_PY"'
 import sys
+
+def out(msg):
+    sys.stdout.buffer.write((msg + "\n").encode("utf-8"))
+    sys.exit(0)
 
 def parse(text):
     if not text or text == "ERROR":
@@ -824,12 +853,15 @@ def parse(text):
     rows, order = {}, []
     for line in text.splitlines():
         parts = line.split("\t")
-        if len(parts) != 3 or ":" not in parts[1]:
+        if len(parts) != 2 or ":" not in parts[1]:
             return None
-        khex, val, label = parts
+        khex, val = parts
         try:
             raw_key = bytes.fromhex(khex)
         except ValueError:
+            return None
+        label = ctl_key_label(raw_key)
+        if label is None:
             return None
         kind = val.split(":", 1)[0]
         rows[raw_key] = (val, kind, label)
@@ -838,17 +870,14 @@ def parse(text):
 
 chunks = sys.stdin.buffer.read().split(b"\x00")
 if len(chunks) != 2:
-    print("確認失敗")
-    sys.exit(0)
+    out("確認失敗")
 try:
-    b_text, a_text = chunks[0].decode("utf-8"), chunks[1].decode("utf-8")
+    b_text, a_text = chunks[0].decode("ascii"), chunks[1].decode("ascii")
 except UnicodeDecodeError:
-    print("確認失敗")
-    sys.exit(0)
+    out("確認失敗")
 b_parsed, a_parsed = parse(b_text), parse(a_text)
 if b_parsed is None or a_parsed is None:
-    print("確認失敗")
-    sys.exit(0)
+    out("確認失敗")
 b_rows, b_order = b_parsed
 a_rows, a_order = a_parsed
 seen = set()
@@ -859,8 +888,7 @@ for k in b_order + a_order:
         order.append(k)
 diff = [k for k in order if b_rows.get(k, (None,))[0] != a_rows.get(k, (None,))[0]]
 if not diff:
-    print("不明")
-    sys.exit(0)
+    out("不明")
 # hooks フォルダ（や下のサブフォルダ）が不在↔通常フォルダに変わっただけで、その配下に具体的な変更項目があるときは親フォルダ名を省く
 filtered = []
 for k in diff:
@@ -878,7 +906,7 @@ for k in (filtered or diff):
         labels.append(lbl)
 if len(labels) > 5:
     labels = labels[:5] + [f"ほか {len(labels) - 5} 件"]
-print("・".join(labels))
+out("・".join(labels))
 '
 }
 

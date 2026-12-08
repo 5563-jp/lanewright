@@ -387,7 +387,7 @@ final_rc=$rc
 done_note="codex-review rc=$rc gate=$gate $sevsum"
 [[ "$verdict" != 'VERDICT: NONE' || -z "$none_reason" ]] || done_note+=" reason=$none_reason"
 if [[ -n "$guard_changed" ]]; then
-  ( print -u2 -- "→ Codex レビューの実行中に git の管理フォルダ（${guard_changed}）が変わった。不合格（NEEDS_FIX・EXIT:$final_rc）にする" ) || true
+  ( print -u2 -- "→ Codex レビューの実行中に git の管理フォルダ（${guard_changed}）が変わった。不合格（NEEDS_FIX・EXIT:${final_rc}）にする" ) || true
   done_note+=" / git の管理フォルダの変更を検出（${guard_changed}）"
 fi
 lanes_mark_done "$final_rc" "$verdict" "$done_note"
