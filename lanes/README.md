@@ -273,7 +273,7 @@ zsh lanes/lanes-watch.sh --check
 | `FIX` | 修正して再レビュー（検証未実施などの、指摘を伴わない `NEEDS_FIX` もここ） |
 | `MERGE_WITH_FOLLOWUP` | 3 回目以降で P0 / P1 が 0 件、P2 / P3 だけ。修正周回をせず PR → CI → マージへ進み、残りは `logs/<series>.followups.md`（後回し票の下書き）から課題として起票して別レーンで直す |
 | `STOP_P0P1` | 3 回目以降も P0 / P1 が残る。止めて報告 |
-| `ESCALATE` | 周回が `LANES_REVIEW_MAX_ROUNDS`（既定 5）を超えても `CLEAN` にならない（P0 / P1 が残っていても）。修正を続けず、人に「直して続けるか・締めるか」を返す。続けるなら上限を上げる。締めるなら残りを `.lanes/accepted-limitations.md`（受け入れ済みの限界）か後回し票へ |
+| `ESCALATE` | 周回が `LANES_REVIEW_MAX_ROUNDS`（既定 5）を超えても `CLEAN` にならない（P0 / P1 が残っていても）。修正を続けず、人に「直して続けるか・締めるか」を返す。続けるなら上限を上げる。締めるなら残りを `.lanes/accepted-limitations.md`（受け入れ済みの限界）か後回し票へ。前もって「止まったら締める」と決めておく場合の進め方は [skills/review-loop/SKILL.md](../skills/review-loop/SKILL.md) の「止まる合図のあとの締め方」を参照 |
 
 受け入れ済みの限界: 対象リポに `.lanes/accepted-limitations.md`（symlink は読まない）を置くと、Codex・Claude のどちらのレビューの指示書にも「ここに当てはまる指摘は P0〜P2 にしない（気づいたら P3 で一言）」として必ず入ります。中身はレビューの再利用の条件にも入るので、書き換えたら同じ HEAD でもレビューし直します。仕組み上防げないもの（例: Claude のレビューの子は同じ利用者の権限で Bash を使える）や、想定する脅威の外のものを書きます。
 
