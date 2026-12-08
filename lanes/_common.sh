@@ -52,7 +52,7 @@ if [[ "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" == *export* ]]; then
   elif (( _lanes_gen_rc != 0 )); then
     # lanes.env が 1 回読めた設定ファイルを、ここで 2 回目に読んで失敗した（readonly の行など、2 回読むと失敗する書き方）。
     # 環境変数を外せば読み直さないので直る
-    _lanes_gen_err="設定ファイルを読み直せない: $LANES_CONF（環境変数 LANES_GENERATED_EXTRA_DIRS の値を使わないよう、外して読み直したときに失敗した。readonly の行などは 2 回目の読み込みで失敗する。環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る）"
+    _lanes_gen_err="設定ファイルを読み直せない: ${LANES_CONF}（環境変数 LANES_GENERATED_EXTRA_DIRS の値を使わないよう、外して読み直したときに失敗した。readonly の行などは 2 回目の読み込みで失敗する。環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る）"
   fi
 elif [[ -n "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" ]]; then
   if [[ "${(t)LANES_GENERATED_EXTRA_DIRS}" != scalar* ]]; then
@@ -260,7 +260,7 @@ lanes_claude_review_resolve() {
   (( ${#tools} )) || lanes_die "CLAUDE_REVIEW_TOOLS が空"
   for t in "${tools[@]}"; do
     [[ "$t" =~ '^[A-Za-z][A-Za-z0-9_]*$' ]] || lanes_die "CLAUDE_REVIEW_TOOLS にツール名でないものがある: '$t'（カンマ区切りのツール名だけ書く）"
-    (( ${LANES_CLAUDE_REVIEW_TOOLS_FORBIDDEN[(Ie)$t]} == 0 )) || lanes_die "CLAUDE_REVIEW_TOOLS に編集系かサブエージェントのツールがある: $t（レビュー・QA は読み取り専用。外して起動し直す）"
+    (( ${LANES_CLAUDE_REVIEW_TOOLS_FORBIDDEN[(Ie)$t]} == 0 )) || lanes_die "CLAUDE_REVIEW_TOOLS に編集系かサブエージェントのツールがある: ${t}（レビュー・QA は読み取り専用。外して起動し直す）"
   done
   deny=("${(@s:,:)LANES_CLAUDE_REVIEW_DENY_BASE}")
   extra=("${(@s:,:)${CLAUDE_REVIEW_DENY:-}}")
@@ -403,7 +403,7 @@ lanes_python_pin() {   # [worktree] → 0 = LANES_PY を固定した / 1 = 使�
 }
 lanes_python_require() {   # <worktree>: 作業ツリーの外の python3 に固定し直す（入口から渡されていれば確かめるだけ）。無ければ止める
   lanes_python_pin "$1" && return 0
-  [[ -z "$LANES_PY_GIVEN" ]] || lanes_die "入口から渡された python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: $LANES_PY_GIVEN（作業ツリー: $1）"
+  [[ -z "$LANES_PY_GIVEN" ]] || lanes_die "入口から渡された python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: ${LANES_PY_GIVEN}（作業ツリー: ${1}）"
   lanes_die "作業ツリーの外に python3 が無い（作業ツリーの中の python3 は親の補助処理に使わない。PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: $1"
 }
 lanes_python_pin || lanes_die "使える python3 が無い（PATH の絶対パスのフォルダに置く。入口から渡された python3 が実行できないときも止める）"
@@ -451,7 +451,7 @@ lanes_require_tool() {
   fi
   lanes_roles_resolve || lanes_die "$LANES_ROLES_ERROR"
   lanes_roles_has_tool "$tool" && return 0
-  lanes_die "この構成では使えない: $launcher は $tool を使うが、構成 $LANES_PROFILE（LANES_TOOLS=\"$LANES_TOOLS_NORMALIZED\"）に $tool が無い。代わりに run-impl.sh（実装）/ run-review.sh（レビュー）を使う"
+  lanes_die "この構成では使えない: $launcher は $tool を使うが、構成 ${LANES_PROFILE}（LANES_TOOLS=\"$LANES_TOOLS_NORMALIZED\"）に $tool が無い。代わりに run-impl.sh（実装）/ run-review.sh（レビュー）を使う"
 }
 
 # 入口（run-impl.sh / run-review.sh）から来たときだけ、構成全体の起動前点検（lanes-doctor.sh --quiet）をする。
@@ -760,7 +760,29 @@ def ctl_file_digest(p, is_common_cfg=False):
         st = _os.lstat(p)
         if _stat.S_ISLNK(st.st_mode):
             kind = "L"
-            h.update(b"link:" + _os.readlink(_os.fsencode(p)))
+            raw_p = _os.fsencode(p)
+            h.update(b"link:" + _os.readlink(raw_p))
+            try:
+                rp = _os.path.realpath(raw_p)
+                h.update(b":real:" + rp)
+                rst = _os.lstat(rp)
+                if _stat.S_ISREG(rst.st_mode):
+                    fd = _os.open(rp, _os.O_RDONLY | _os.O_NONBLOCK | _os.O_NOFOLLOW)
+                    with _os.fdopen(fd, "rb") as f:
+                        fst = _os.fstat(f.fileno())
+                        if _stat.S_ISREG(fst.st_mode):
+                            data = f.read()
+                            if is_common_cfg:
+                                data = common_config_filtered_bytes(data)
+                            h.update(b":target_file:" + str(fst.st_mode).encode() + b":" + data)
+                        else:
+                            h.update(b":target_nonreg")
+                elif _stat.S_ISDIR(rst.st_mode):
+                    h.update(b":target_dir")
+                else:
+                    h.update(b":target_other")
+            except OSError:
+                h.update(b":target_missing")
         elif _stat.S_ISREG(st.st_mode):
             fd = _os.open(p, _os.O_RDONLY | _os.O_NONBLOCK | _os.O_NOFOLLOW)
             with _os.fdopen(fd, "rb") as f:
@@ -784,26 +806,153 @@ def ctl_file_digest(p, is_common_cfg=False):
     except OSError:
         h.update(b"unreadable")
     return f"{kind}:{h.hexdigest()}"
+
+def _read_ctl_small_reg(p, limit=65536):
+    try:
+        rp = _os.path.realpath(p)
+        fd = _os.open(rp, _os.O_RDONLY | _os.O_NONBLOCK | _os.O_NOFOLLOW)
+        with _os.fdopen(fd, "rb") as f:
+            if not _stat.S_ISREG(_os.fstat(f.fileno()).st_mode):
+                return None, None
+            data = f.read(limit + 1)
+            if len(data) > limit:
+                return None, None
+            return rp, data
+    except OSError:
+        return None, None
+
+def _is_real_dir(p):
+    try:
+        return _stat.S_ISDIR(_os.lstat(p).st_mode)
+    except OSError:
+        return False
+
+def _parse_gitfile_target(dot_cand):
+    try:
+        rp = _os.path.realpath(dot_cand)
+        st = _os.lstat(rp)
+    except OSError:
+        return None
+    if _stat.S_ISDIR(st.st_mode):
+        return rp
+    if not _stat.S_ISREG(st.st_mode):
+        return None
+    real_f, data = _read_ctl_small_reg(rp)
+    if data is None:
+        return None
+    body = data.rstrip(b"\r\n")
+    if b"\x00" in body or b"\n" in body or b"\r" in body or not body.startswith(b"gitdir: "):
+        return None
+    rel = body[8:]
+    if not rel:
+        return None
+    cand = rel if _os.path.isabs(rel) else _os.path.join(_os.path.dirname(real_f), rel)
+    try:
+        gd = _os.path.realpath(cand)
+    except OSError:
+        return None
+    return gd if _is_real_dir(gd) else None
+
+def resolve_git_dirs_no_git(wt_b, exp_gd_b):
+    if b"GIT_DIR" in _os.environb:
+        raw_gd = _os.environb[b"GIT_DIR"]
+        cur_gd = _parse_gitfile_target(raw_gd if _os.path.isabs(raw_gd) else _os.path.join(wt_b, raw_gd)) if raw_gd else None
+    else:
+        ceilings = set()
+        raw_ceil = _os.environb.get(b"GIT_CEILING_DIRECTORIES", b"")
+        if raw_ceil:
+            for c in raw_ceil.split(_os.pathsep.encode()):
+                if c and _os.path.isabs(c):
+                    try:
+                        ceilings.add(_os.path.realpath(c))
+                    except OSError:
+                        pass
+        try:
+            cur = _os.path.realpath(wt_b)
+        except OSError:
+            cur = None
+        cur_gd = None
+        while cur is not None:
+            dot = _os.path.join(cur, b".git")
+            if _os.path.lexists(dot):
+                cur_gd = _parse_gitfile_target(dot)
+                break
+            parent = _os.path.dirname(cur)
+            if parent == cur or parent in ceilings:
+                break
+            cur = parent
+    if b"GIT_COMMON_DIR" in _os.environb:
+        raw_cm = _os.environb[b"GIT_COMMON_DIR"]
+        if not raw_cm:
+            cur_cm = None
+        else:
+            try:
+                cand_cm = _os.path.realpath(raw_cm if _os.path.isabs(raw_cm) else _os.path.join(wt_b, raw_cm))
+                cur_cm = cand_cm if _is_real_dir(cand_cm) else None
+            except OSError:
+                cur_cm = None
+    else:
+        base_gd = cur_gd if cur_gd is not None else exp_gd_b
+        comm_entry = _os.path.join(base_gd, b"commondir")
+        if not _os.path.lexists(comm_entry):
+            cur_cm = base_gd if _is_real_dir(base_gd) else None
+        else:
+            _, data = _read_ctl_small_reg(comm_entry)
+            if data is None:
+                cur_cm = None
+            else:
+                body = data.rstrip(b"\r\n")
+                if not body or b"\x00" in body or b"\n" in body or b"\r" in body:
+                    cur_cm = None
+                else:
+                    cand_cm = body if _os.path.isabs(body) else _os.path.join(base_gd, body)
+                    try:
+                        rcm = _os.path.realpath(cand_cm)
+                        cur_cm = rcm if _is_real_dir(rcm) else None
+                    except OSError:
+                        cur_cm = None
+    return cur_gd, cur_cm
 '
+
+# <worktree> <--git-dir|--git-common-dir> → git rev-parse の絶対パス出力から区切りの LF 1 個だけを除いて REPLY に入れる（パス末尾の改行を消さない）
+lanes_git_abs_dir() {
+  local out
+  out="$(git -C "$1" rev-parse --path-format=absolute "$2" 2>/dev/null && print -n .)" || return 1
+  out="${out%.}"
+  typeset -g REPLY="${out%$'\n'}"
+}
 
 # <worktree> <gitdir> <共通の管理フォルダ> → git の制御ファイルの指紋（子の実行の前後で比べる。1 行 1 項目）。
 # 子の実行中に書き換えられると、ランチャがサンドボックス（閉じ込め）の外で回す git（status・後の push・cleanup）が
-# 任意のコマンドを動かし得るファイルが対象: worktree の .git ファイル・gitdir の commondir / gitdir / config / config.worktree、
-# 共通の config（上の無害な [branch "<名前>"] 節を除いた残り）/ config.worktree・hooks の中身（下のフォルダも）。
+# 任意のコマンドを動かし得るファイルと参照先（リンクを含む）が対象: worktree の .git ファイル・現在の gitdir / commondir 解決先・
+# gitdir の commondir / gitdir / config / config.worktree、共通の config（上の無害な [branch "<名前>"] 節を除いた残り）/
+# config.worktree・hooks の中身（下のフォルダも）。
 # git は呼ばない（呼ぶ前に比べるため）。中身・値・節名・パスは出さず、英数字（16 進）の項目識別子と指紋（純 ASCII）だけを並べる。
-# gitdir と共通の管理フォルダは、子を起動する前に git で確かめた値を渡す（子の後で git に聞き直さない）
+# gitdir と共通の管理フォルダは、子を起動する前に git で確かめた値を渡し、現在の参照経路をたどった実パスとも照合する
 lanes_git_ctl_fingerprint() {
   "$LANES_PY" -I -c "$LANES_GIT_COMMON_CONFIG_PY"'
-import os, pathlib, stat, sys
-dotgit, gitdir, common = (pathlib.Path(a) for a in sys.argv[1:4])
+import hashlib, os, pathlib, stat, sys
+wt_b = os.fsencode(sys.argv[1])
+dotgit = pathlib.Path(sys.argv[1]) / ".git"
+gitdir, common = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+exp_gd = os.path.realpath(os.fsencode(sys.argv[2]))
+exp_cm = os.path.realpath(os.fsencode(sys.argv[3]))
+cur_gd, cur_cm = resolve_git_dirs_no_git(wt_b, exp_gd)
+gd_tok = ("F:" + hashlib.sha256(cur_gd).hexdigest()) if (cur_gd is not None and cur_gd == exp_gd) else ("U:" + os.urandom(16).hex())
+cm_tok = ("F:" + hashlib.sha256(cur_cm).hexdigest()) if (cur_cm is not None and cur_cm == exp_cm) else ("U:" + os.urandom(16).hex())
 try:
     same_dir = os.path.samefile(gitdir, common)
 except OSError:
-    same_dir = os.path.abspath(gitdir) == os.path.abspath(common)
+    same_dir = exp_gd == exp_cm
 
+for raw_k, tok in (
+    (b"dotgit", ctl_file_digest(dotgit, False)),
+    (b"gitdir", gd_tok),
+    (b"gitdir/commondir", ctl_file_digest(gitdir / "commondir", False)),
+    (b"commondir", cm_tok),
+):
+    print(f"{raw_k.hex()}\t{tok}")
 items = [
-    (b"dotgit", dotgit, False),
-    (b"gitdir/commondir", gitdir / "commondir", False),
     (b"gitdir/gitdir", gitdir / "gitdir", False),
 ]
 if not same_dir:
@@ -833,7 +982,7 @@ if walk_hooks:
             rel = os.path.relpath(full, hooks_b).replace(os.sep.encode(), b"/")
             key = b"hooks/" + rel
             print(f"{key.hex()}\t{ctl_file_digest(full)}")
-' "$1/.git" "$2" "$3"
+' "$1" "$2" "$3"
 }
 
 # <前の指紋> <後の指紋> → 変わった制御ファイル・管理フォルダ項目の名前（.git・commondir・gitdir・gitdir の config・config.worktree・
@@ -889,9 +1038,13 @@ for k in b_order + a_order:
 diff = [k for k in order if b_rows.get(k, (None,))[0] != a_rows.get(k, (None,))[0]]
 if not diff:
     out("不明")
-# hooks フォルダ（や下のサブフォルダ）が不在↔通常フォルダに変わっただけで、その配下に具体的な変更項目があるときは親フォルダ名を省く
+# hooks フォルダ（や下のサブフォルダ）が不在↔通常フォルダに変わっただけで、その配下に具体的な変更項目があるときは親フォルダ名を省く。
+# また worktree の .git ファイル自体が変わったときは、そこから派生する参照先不一致（gitdir、および gitdir/commondir 未変更時の commondir）を .git にまとめる
+diff_set = set(diff)
 filtered = []
 for k in diff:
+    if b"dotgit" in diff_set and (k == b"gitdir" or (k == b"commondir" and b"gitdir/commondir" not in diff_set)):
+        continue
     b_kind = b_rows[k][1] if k in b_rows else "M"
     a_kind = a_rows[k][1] if k in a_rows else "M"
     if (k == b"hooks" or k.startswith(b"hooks/")) and b_kind in ("M", "D") and a_kind in ("M", "D"):
@@ -908,6 +1061,67 @@ if len(labels) > 5:
     labels = labels[:5] + [f"ほか {len(labels) - 5} 件"]
 out("・".join(labels))
 '
+}
+
+# 制御ファイルの変更で早期停止するとき、git を呼ばずに実行の記録（.json）から最後の応答本文を取り出し、
+# 閉じていないコード囲みや判定行と紛れないよう各行の頭に「    > 」を付けて .log へ追記する（取れなければ何もしない）。
+# <claude|gemini> <src_json> <dst_log>
+lanes_quote_last_response() {
+  "$LANES_PY" -I - "$1" "$2" "$3" <<'PY_QUOTE_RESP' 2>/dev/null || true
+import fcntl, json, os, re, stat, sys
+kind, src, dst = sys.argv[1:4]
+fd = os.open(src, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+with os.fdopen(fd, "rb") as f:
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        sys.exit(0)
+    raw = f.read().decode("utf-8", errors="replace")
+resp = ""
+if kind == "gemini":
+    for line in raw.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("event") == "result":
+            r = d.get("result")
+            if isinstance(r, dict) and isinstance(r.get("response"), str):
+                resp = r["response"]
+else:
+    result = None
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("type") == "result":
+            result = d
+    if result is None:
+        try:
+            d = json.loads(raw)
+            if isinstance(d, dict) and "result" in d:
+                result = d
+        except ValueError:
+            pass
+    if isinstance(result, dict) and isinstance(result.get("result"), str):
+        resp = result["result"]
+if resp.strip():
+    quoted = "\n".join("    > " + l for l in re.split(r"\r\n|\r|\n", resp.rstrip("\r\n")))
+    parent, name = os.path.split(dst)
+    dfd = os.open(parent or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        wfd = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+    with os.fdopen(wfd, "wb") as out:
+        st = os.fstat(out.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            sys.exit(0)
+        fcntl.fcntl(out.fileno(), fcntl.F_SETFL, fcntl.fcntl(out.fileno(), fcntl.F_GETFL) & ~os.O_NONBLOCK)
+        out.write(("----\n" + quoted + "\n").encode("utf-8"))
+PY_QUOTE_RESP
 }
 
 # レビュー・QA の子プロセスから git の通信（push・fetch）をできなくする。読み取り専用の役なので通信は要らない。
@@ -1048,7 +1262,7 @@ PY
   fi
   if [[ "$out" == HIT:* ]]; then
     hit="${out#HIT:}"
-    ( print -ru2 -- "ERROR: 指示書の名前がランチャの記録（logs/$hit）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）" ) || true
+    ( print -ru2 -- "ERROR: 指示書の名前がランチャの記録（logs/${hit}）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）" ) || true
     exit 2
   fi
   [[ "$out" == *:* && "$out" == *. ]] || { ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $raw" ) || true; exit 2; }
@@ -1166,7 +1380,7 @@ for name in names:
         rules.append(rule)
     if len(rules) >= 200:
         break
-print(json.dumps(rules, ensure_ascii=False, separators=(",", ":")))
+sys.stdout.buffer.write((json.dumps(rules, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
 PY
 }
 
@@ -1503,7 +1717,7 @@ if mode == "followups":
             if dfence is not None and not dshallow:
                 body.append(dlead + dfence * dwidth)
         saved.append("\n".join(body))
-    print("\n\n".join(saved))
+    sys.stdout.buffer.write(("\n\n".join(saved) + "\n").encode("utf-8"))
     sys.exit(0)
 text = "\n".join(lines)
 # 前回の未解決指摘の解消宣言。コード例・引用・表・閉じていないコード領域の中は採用しない。
@@ -1709,11 +1923,9 @@ try:
                 if isinstance(k, str) and k in KNOWN_WARNING_KINDS and k not in kinds:
                     kinds.append(k)
         warn_line = f"Codex の警告 {n} 件（種類: {','.join(kinds)}）" if kinds else f"Codex の警告 {n} 件"
-    print("reason=" + ",".join(reasons))
-    print("warning=" + warn_line)
+    sys.stdout.buffer.write(("reason=" + ",".join(reasons) + "\nwarning=" + warn_line + "\n").encode("utf-8"))
 except Exception:
-    print("reason=proof-read-error")
-    print("warning=")
+    sys.stdout.buffer.write(b"reason=proof-read-error\nwarning=\n")
 PYPROOF
 }
 
@@ -2495,7 +2707,7 @@ lanes_finish_after_stop() {
 TRAPEXIT() { local st=$?; (( ZSH_SUBSHELL )) && return 0; lanes_finish_after_stop "$st" "ランチャが途中終了（EXIT trap）"; }
 # 関数の中で set -e が発火すると zsh は TRAPEXIT を走らせない（zsh 5.9 実測）。ERR_EXIT で exit する直前に走る ZERR で .done を書く
 # （`|| true` / `if` / `&&` / `wait || rc=$?` では走らない。二重書きは lanes_mark_done のガードで防ぐ）
-TRAPZERR() { local st=$?; (( ZSH_SUBSHELL )) && return 0; lanes_finish_after_stop "$st" "ランチャが途中終了（set -e: 直前のコマンドが rc=$st）"; }
+TRAPZERR() { local st=$?; (( ZSH_SUBSHELL )) && return 0; lanes_finish_after_stop "$st" "ランチャが途中終了（set -e: 直前のコマンドが rc=${st}）"; }
 TRAPHUP()  { (( ZSH_SUBSHELL )) && exit 129; lanes_finish_after_stop 129 "SIGHUP（起動元シェルが終了）"; exit "$LANES_FINISH_RC"; }
 TRAPTERM() { (( ZSH_SUBSHELL )) && exit 143; lanes_finish_after_stop 143 "SIGTERM"; exit "$LANES_FINISH_RC"; }
 TRAPINT()  { (( ZSH_SUBSHELL )) && exit 130; lanes_finish_after_stop 130 "SIGINT"; exit "$LANES_FINISH_RC"; }
@@ -2538,7 +2750,7 @@ lanes_scratch_path() {
 lanes_scratch_prepare() {
   local wt="$1" label="$2" lane="$3" d top br
   d="$(lanes_scratch_path "$wt" "$label")"
-  lanes_scratch_guard "$d" || lanes_die "scratch の置き場所が不正: $d（LANES_SCRATCH_ROOT=$LANES_SCRATCH_ROOT）"
+  lanes_scratch_guard "$d" || lanes_die "scratch の置き場所が不正: ${d}（LANES_SCRATCH_ROOT=${LANES_SCRATCH_ROOT}）"
   mkdir -p "$d" || lanes_die "scratch を作れない: $d"
   top="$(lanes_scratch_toplevel "$wt")"
   br="$(git -C "$wt" branch --show-current 2>/dev/null)"; [[ -n "$br" ]] || br="detached"

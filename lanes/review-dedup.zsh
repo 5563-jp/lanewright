@@ -22,7 +22,7 @@ if p.is_file():
         value = json.loads(raw).get(key, '')
     except (ValueError, AttributeError):
         value = next((line.split('=', 1)[1] for line in reversed(raw.splitlines()) if line.startswith(key + '=')), '')
-    print(value)
+    sys.stdout.buffer.write((str(value) + '\n').encode('utf-8'))
 PY_STATE
 }
 
@@ -160,8 +160,10 @@ import hashlib, os, pathlib, subprocess, sys
 wt = sys.argv[1]
 def git(*args):
     return subprocess.check_output(["git", "-C", wt, *args], stderr=subprocess.DEVNULL)
-common_b = git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip(b"\r\n")
-gitdir_b = git("rev-parse", "--path-format=absolute", "--git-dir").rstrip(b"\r\n")
+def chomp_lf(bs):
+    return bs[:-1] if bs.endswith(b"\n") else bs
+common_b = chomp_lf(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+gitdir_b = chomp_lf(git("rev-parse", "--path-format=absolute", "--git-dir"))
 common = pathlib.Path(os.fsdecode(common_b))
 gitdir = pathlib.Path(os.fsdecode(gitdir_b))
 for raw_k, raw_p in (
@@ -497,7 +499,7 @@ rvd_delta_note() {
     own="- （commit 一覧を取得できない。上の範囲の差分をそのまま読む）"
   fi
   cat <<EOT
-# 再レビュー（round $round・delta。2 回目以降の既定）
+# 再レビュー（round ${round}・delta。2 回目以降の既定）
 - 前回レビューした head \`${prev:0:12}\` からの差分だけを見る（CLI の --base にこの head を渡している）。差分の外は掘り返さない。
 - 比較起点（\`${base_label}\`）の取り込みで入った変更は対象外。この枝で前回から足された commit は次のとおり:
 $own

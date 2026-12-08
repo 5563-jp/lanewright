@@ -54,8 +54,10 @@ case "$CODEX_IMPL_SANDBOX" in
 esac
 sandbox_args=()
 if [[ -n "$CODEX_IMPL_SANDBOX" ]]; then sandbox_args+=(--sandbox "$CODEX_IMPL_SANDBOX"); fi
-git_common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" || lanes_die "git の管理フォルダを確かめられない: $wt"
-git_dir="$(git -C "$wt" rev-parse --path-format=absolute --git-dir)" || lanes_die "git の管理フォルダを確かめられない: $wt"
+lanes_git_abs_dir "$wt" --git-common-dir || lanes_die "git の管理フォルダを確かめられない: $wt"
+git_common="$REPLY"
+lanes_git_abs_dir "$wt" --git-dir || lanes_die "git の管理フォルダを確かめられない: $wt"
+git_dir="$REPLY"
 if [[ "$CODEX_IMPL_SANDBOX" == workspace-write ]]; then
   # worktree の .git は本体のリポの管理フォルダを指すので、commit に要る場所だけを書ける場所に足す。
   #   その worktree 専用の gitdir（.git/worktrees/<名前>。HEAD・index・HEAD の reflog・COMMIT_EDITMSG）と、
@@ -134,7 +136,7 @@ if [[ "$git_fp_after" != "$git_fp_before" ]]; then
   git_ctl_changed="$(lanes_git_ctl_changed "$git_fp_before" "$git_fp_after" 2>/dev/null)" || git_ctl_changed="確認失敗"
   [[ -n "$git_ctl_changed" ]] || git_ctl_changed="確認失敗"
   print -- "[run-codex] $(lanes_now) git の制御ファイル（${git_ctl_changed}）が変わった → git を実行せず停止" >> "$log"
-  print -u2 -- "→ Codex の実行中に git の制御ファイル（${git_ctl_changed}）が変わった。git を実行せず停止（EXIT:4）。$wt/.git と $git_dir・$git_common の中身を手で確かめてから直す"
+  ( print -u2 -- "→ Codex の実行中に git の制御ファイル（${git_ctl_changed}）が変わった。git を実行せず停止（EXIT:4）" ) || true
   print -- "EXIT:4" >> "$log"
   lanes_mark_done 4 "VERDICT: NEEDS_FIX" "git の制御ファイルの変更を検出（${git_ctl_changed}。git 未実行）"
   exit 4
@@ -147,14 +149,14 @@ changed="$(git -c core.fsmonitor=false status --porcelain --untracked-files=no |
 untracked="$(git -c core.fsmonitor=false status --porcelain | grep -c '^??' || true)"
 
 {
-  print -- "## Codex 実装証跡（$label）"
+  print -- "## Codex 実装証跡（${label}）"
   print -- "- 結果: EXIT:$rc / 自己申告 $verdict"
   lanes_model_effort_evidence codex
   print -- "- 対象: $(lanes_git_summary "$wt")"
   print -- "- HEAD: $head_before → $head_after / 未 commit の tracked 変更 $changed 件 / 未追跡 $untracked 件"
   print -- "- 実行: $started 開始 / 約 ${elapsed} 分"
-  print -- "- ログ: $log（全出力）/ $last（最終メッセージ）"
-  if [[ -n "${LANES_SCRATCH:-}" ]]; then print -- "- 作業場所（scratch）: $LANES_SCRATCH（${LANES_BASE_BRANCH:-develop} へのマージ後の cleanup で削除）"; fi
+  print -- "- ログ: ${log}（全出力）/ ${last}（最終メッセージ）"
+  if [[ -n "${LANES_SCRATCH:-}" ]]; then print -- "- 作業場所（scratch）: ${LANES_SCRATCH}（${LANES_BASE_BRANCH:-develop} へのマージ後の cleanup で削除）"; fi
 } > "$evidence"
 
 { print -- "----"; cat "$evidence"; print -- "finished: $(lanes_now)"; print -- "EXIT:$rc"; } >> "$log"

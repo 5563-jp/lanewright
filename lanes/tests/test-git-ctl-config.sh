@@ -1,6 +1,7 @@
 #!/bin/zsh -f
 # git の制御ファイル比較（lanes_git_ctl_fingerprint / rvd_git_guard）の共通 config における無害な [branch "<名前>"] 節の除外、
-# 停止時の変更ファイル名出力、および Gemini レビューの見張り停止時の本文字下げ転記のテスト（Issue #86）。
+# リンク経由・末尾改行つき管理フォルダ参照先の比較、停止時の変更ファイル固定名出力（絶対パス非表示）、非 UTF-8 環境の full/delta 完走、
+# および Claude・Gemini レビューの早期停止時の本文字下げ引用転記のテスト（Issue #86）。
 # 本物の CLI・外部サービスは使わない（偽の CLI: lanes/tests/stubs）。全データを一時領域に置く。
 set -euo pipefail
 # git の環境変数を外し、一時リポの外へ git が上っていかないようにする（本物のリポを書き換えない）
@@ -32,7 +33,7 @@ source "$LANES_DIR/review-dedup.zsh"
 
 count=0
 pass() { count=$(( count + 1 )); print -r -- "ok $count $*"; }
-fail() { print -u2 -- "FAIL: $*（$T）"; exit 1; }
+fail() { print -u2 -- "FAIL: $*（${T}）"; exit 1; }
 
 mkrepo() {   # <名前> → base（本体 checkout）・wt（対象 worktree）・peer（同じリポの別 worktree）を作る
   base="$T/base-$1"; wt="$T/wt-$1"; peer="$T/peer-$1"
@@ -60,7 +61,7 @@ both_same() {   # <説明> <期待 ctl fp> <期待 guard fp> [wt] [gitdir] [comm
   got_grd="$(rvd_git_guard "$target_wt")"
   [[ "$got_ctl" == "$want_ctl" ]] || fail "$what: lanes_git_ctl_fingerprint が変わった"
   [[ "$got_grd" == "$want_grd" ]] || fail "$what: rvd_git_guard が変わった"
-  pass "$what（指紋不変）"
+  pass "${what}（指紋不変）"
 }
 
 both_diff() {   # <説明> <元の ctl fp> <元の guard fp> [wt] [gitdir] [common]
@@ -72,7 +73,7 @@ both_diff() {   # <説明> <元の ctl fp> <元の guard fp> [wt] [gitdir] [comm
   [[ "$got_grd" != "$old_grd" ]] || fail "$what: rvd_git_guard が変わっていない"
   [[ "$(lanes_git_ctl_changed "$old_ctl" "$got_ctl")" == "共通の config" ]] \
     || fail "$what: 変更名が「共通の config」にならない: $(lanes_git_ctl_changed "$old_ctl" "$got_ctl")"
-  pass "$what（両方の指紋が変化・変更名は「共通の config」）"
+  pass "${what}（両方の指紋が変化・変更名は「共通の config」）"
 }
 
 # ---- 1. 共通 config の比べ方の単体テスト（lanes_git_ctl_fingerprint と rvd_git_guard の両方）----
@@ -145,7 +146,7 @@ for label extra_line in \
   "remote重複" $'\tremote = origin'; do
   reset_cfg
   printf '[branch "feat/extra"]\n\tremote = origin\n\tmerge = refs/heads/main\n%s\n' "$extra_line" >> "$cfg"
-  both_diff "(e) branch 節に余分なキー（$label）" "$fp0" "$gd0"
+  both_diff "(e) branch 節に余分なキー（${label}）" "$fp0" "$gd0"
 done
 for label body_lines in \
   "remoteのみ" $'\tremote = origin' \
@@ -157,7 +158,7 @@ for label body_lines in \
   else
     printf '[branch "feat/partial"]\n' >> "$cfg"
   fi
-  both_diff "(e) キー不足（$label）" "$fp0" "$gd0"
+  both_diff "(e) キー不足（${label}）" "$fp0" "$gd0"
 done
 
 # (f) 見出しと同じ行にキー（または見出し行のコメント）
@@ -397,7 +398,7 @@ printf 'changed\n' > "$gitcommon/hooks/hook-file-00420"
 fp_many_a="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
 gd_many_a="$(rvd_git_guard "$wt")"
 (( ${#fp_many_b} + ${#fp_many_a} > arg_max )) \
-  || fail "hooks 指紋の合計サイズ（$(( ${#fp_many_b} + ${#fp_many_a} ))）が ARG_MAX（$arg_max）を超えていない"
+  || fail "hooks 指紋の合計サイズ（$(( ${#fp_many_b} + ${#fp_many_a} ))）が ARG_MAX（${arg_max}）を超えていない"
 [[ "$(lanes_git_ctl_changed "$fp_many_b" "$fp_many_a")" == "hooks/hook-file-00420" ]] \
   || fail "ARG_MAX 超えの lanes_git_ctl_fingerprint で変更名が出ない: $(lanes_git_ctl_changed "$fp_many_b" "$fp_many_a")"
 [[ "$(lanes_git_ctl_changed "$gd_many_b" "$gd_many_a")" == "hooks/hook-file-00420" ]] \
@@ -448,6 +449,71 @@ ref_name_both="$(lanes_git_ctl_changed "$gd_ref0" "$gd_ref_both")"
 [[ "$ref_name_both" != *"secret-"* && "$ref_name_both" != *"/"* ]] || fail "参照先変更の表示にパスが漏れた: $ref_name_both"
 pass "rvd_git_guard: gitdir と共通管理フォルダの両方の参照先が変わると固定名「gitdir・commondir」だけを返す"
 
+# lanes_git_ctl_fingerprint でも、シンボリックリンク経由の gitdir・commondir 参照先切り替えやリンク切れを Git なしで検出し、固定名だけを返す
+mkrepo "ctl-reflink"
+ctl_cm1="$T/secret-ctl-cm1"; ctl_cm2="$T/secret-ctl-cm2"; ctl_cmlink="$T/ctl-cm-link"
+ctl_gd1="$T/secret-ctl-gd1"; ctl_gd2="$T/secret-ctl-gd2"; ctl_gdlink="$T/ctl-gd-link"
+cp -Rp "$gitcommon" "$ctl_cm1"; cp -Rp "$gitcommon" "$ctl_cm2"
+cp -Rp "$gitdir" "$ctl_gd1"; cp -Rp "$gitdir" "$ctl_gd2"
+ln -s "$ctl_cm1" "$ctl_cmlink"
+printf '%s\n' "$ctl_cmlink" > "$ctl_gd1/commondir"
+printf '%s\n' "$ctl_cmlink" > "$ctl_gd2/commondir"
+ln -s "$ctl_gd1" "$ctl_gdlink"
+printf 'gitdir: %s\n' "$ctl_gdlink" > "$wt/.git"
+ctl_gd_init="$(git -C "$wt" rev-parse --path-format=absolute --git-dir)"
+ctl_cm_init="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)"
+ctl_fp_ref0="$(lanes_git_ctl_fingerprint "$wt" "$ctl_gd_init" "$ctl_cm_init")"
+
+rm -f "$ctl_cmlink" && ln -s "$ctl_cm2" "$ctl_cmlink"
+ctl_fp_cmswap="$(lanes_git_ctl_fingerprint "$wt" "$ctl_gd_init" "$ctl_cm_init")"
+[[ "$ctl_fp_cmswap" != "$ctl_fp_ref0" ]] || fail "commondir リンク先切り替えで lanes_git_ctl_fingerprint が変わらない"
+[[ "$(lanes_git_ctl_changed "$ctl_fp_ref0" "$ctl_fp_cmswap")" == "commondir" ]] \
+  || fail "commondir リンク先切り替えの表示名が「commondir」でない: $(lanes_git_ctl_changed "$ctl_fp_ref0" "$ctl_fp_cmswap")"
+
+rm -f "$ctl_cmlink" && ln -s "$T/no-such-cm" "$ctl_cmlink"
+ctl_fp_cmbrk="$(lanes_git_ctl_fingerprint "$wt" "$ctl_gd_init" "$ctl_cm_init")"
+[[ "$ctl_fp_cmbrk" != "$ctl_fp_ref0" && "$(lanes_git_ctl_changed "$ctl_fp_ref0" "$ctl_fp_cmbrk")" == "commondir" ]] \
+  || fail "commondir リンク切れの表示名が「commondir」でない: $(lanes_git_ctl_changed "$ctl_fp_ref0" "$ctl_fp_cmbrk")"
+
+rm -f "$ctl_cmlink" && ln -s "$ctl_cm1" "$ctl_cmlink"
+[[ "$(lanes_git_ctl_fingerprint "$wt" "$ctl_gd_init" "$ctl_cm_init")" == "$ctl_fp_ref0" ]] \
+  || fail "commondir リンク先を元に戻したのに lanes_git_ctl_fingerprint が元に戻らない"
+
+rm -f "$ctl_gdlink" && ln -s "$ctl_gd2" "$ctl_gdlink"
+ctl_fp_gdswap="$(lanes_git_ctl_fingerprint "$wt" "$ctl_gd_init" "$ctl_cm_init")"
+[[ "$ctl_fp_gdswap" != "$ctl_fp_ref0" && "$(lanes_git_ctl_changed "$ctl_fp_ref0" "$ctl_fp_gdswap")" == "gitdir" ]] \
+  || fail "gitdir リンク先切り替えの表示名が「gitdir」でない: $(lanes_git_ctl_changed "$ctl_fp_ref0" "$ctl_fp_gdswap")"
+pass "lanes_git_ctl_fingerprint: リンク経由の gitdir・commondir の切り替え・リンク切れを Git なしで検出し固定名だけを返す"
+
+# 管理フォルダ名の末尾に改行（LF）がある参照先は、改行無しの参照先と異なる指紋になり、その中の config 変更も検出できる
+mkrepo "trailing-nl"
+nl_cm_plain="$T/cm-trail"
+nl_cm_lf="$T/cm-trail"$'\n'
+nl_cmlink="$T/cm-trail-link"
+cp -Rp "$gitcommon" "$nl_cm_plain"
+cp -Rp "$gitcommon" "$nl_cm_lf"
+ln -s "$nl_cm_plain" "$nl_cmlink"
+printf '%s\n' "$nl_cmlink" > "$gitdir/commondir"
+gd_nl_plain="$(rvd_git_guard "$wt")"
+rm -f "$nl_cmlink" && ln -s "$nl_cm_lf" "$nl_cmlink"
+gd_nl_lf="$(rvd_git_guard "$wt")"
+[[ "$gd_nl_lf" != "$gd_nl_plain" ]] || fail "末尾の改行だけが異なる commondir 参照先が rvd_git_guard で同じ指紋になった"
+[[ "$(lanes_git_ctl_changed "$gd_nl_plain" "$gd_nl_lf")" == "commondir" ]] \
+  || fail "末尾改行つき commondir への切り替え名が「commondir」でない: $(lanes_git_ctl_changed "$gd_nl_plain" "$gd_nl_lf")"
+(( $+functions[lanes_git_abs_dir] )) || fail "lanes_git_abs_dir が未定義"
+lanes_git_abs_dir "$wt" --git-common-dir; abs_cm_lf="$REPLY"
+lanes_git_abs_dir "$wt" --git-dir; abs_gd_lf="$REPLY"
+[[ "$abs_cm_lf" == "$nl_cm_lf" ]] || fail "lanes_git_abs_dir が管理フォルダ名末尾の改行を落とした"
+fp_nl_lf0="$(lanes_git_ctl_fingerprint "$wt" "$abs_gd_lf" "$abs_cm_lf")"
+printf '[core]\n\tpager = cat\n' >> "$nl_cm_lf/config"
+gd_nl_lf_mod="$(rvd_git_guard "$wt")"
+fp_nl_lf_mod="$(lanes_git_ctl_fingerprint "$wt" "$abs_gd_lf" "$abs_cm_lf")"
+[[ "$gd_nl_lf_mod" != "$gd_nl_lf" && "$(lanes_git_ctl_changed "$gd_nl_lf" "$gd_nl_lf_mod")" == "共通の config" ]] \
+  || fail "末尾改行つき commondir 内の config 変更を rvd_git_guard が検出できない"
+[[ "$fp_nl_lf_mod" != "$fp_nl_lf0" && "$(lanes_git_ctl_changed "$fp_nl_lf0" "$fp_nl_lf_mod")" == "共通の config" ]] \
+  || fail "末尾改行つき commondir 内の config 変更を lanes_git_ctl_fingerprint が検出できない"
+pass "末尾の改行だけが異なる管理フォルダ参照先は別の指紋になり、その中の config 変更も検出できる"
+
 # 指紋一覧が純 ASCII 識別子のみで構成され、LC_ALL が UTF-8 でない環境（ISO8859-1 / C。システム Python 3.9 を含む）でも失敗しないこと
 mkrepo "nonutf8"
 fp_utf8="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon")"
@@ -494,6 +560,25 @@ CLEAN_GEM=$'問題なし\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVER
 CLEAN_CLD=$'問題なし\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\nVERDICT: CLEAN'
 CLEAN_CDX=$'No issues found.\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP'
 
+# .done（note 行を含む）と標準エラーのどちらにも、一時領域・作業ツリー・管理フォルダなどの絶対パスが含まれないことを確かめる
+assert_no_abs_path() {   # <説明> <donefile> <errfile>
+  local what="$1" done_f="$2" err_f="$3"
+  python3 -I - "$what" "$done_f" "$err_f" "$T" "$wt" "$gitdir" "$gitcommon" <<'PY_NO_ABS' || fail "$what: note または標準エラーに絶対パスが含まれている"
+import pathlib, re, sys
+what, done_f, err_f, *forbidden_prefixes = sys.argv[1:]
+abs_re = re.compile(r"(^|[^A-Za-z0-9_.-])/[A-Za-z0-9_.-]")
+for label, path in (("done", done_f), ("stderr", err_f)):
+    text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
+    for pre in forbidden_prefixes:
+        if pre and pre in text:
+            raise SystemExit(f"{what} ({label}) leaked path {pre!r}: {text!r}")
+    # 固定名に含まれる相対のスラッシュ（info/attributes・hooks/...・refs/tags）を除いた残りに / 始まりのパスが無いこと
+    scrubbed = re.sub(r"(?:info/attributes|hooks/[A-Za-z0-9._/-]*|refs/tags)", "FIXED_ITEM", text)
+    if abs_re.search(scrubbed):
+        raise SystemExit(f"{what} ({label}) contains absolute path pattern: {text!r}")
+PY_NO_ABS
+}
+
 for kind script in \
   codex-review run-codex-review.sh \
   claude-review run-claude-review.sh \
@@ -513,7 +598,7 @@ for kind script in \
   STUB_RUN="$peer_cmd" STUB_RUN_RC="$T/$kind-stub.rc" \
     STUB_AGY_RESPONSE="$CLEAN_GEM" STUB_CLAUDE_RESULT="$CLEAN_CLD" STUB_CODEX_REVIEW="$CLEAN_CDX" \
     zsh -f "$LANES_DIR/$script" "$wt" "$T/prompt.md" "ok-$kind" > "$T/$kind-ok.out" 2> "$T/$kind-ok.err" || rc=$?
-  (( rc == 0 )) || { cat "$T/$kind-ok.out" "$T/$kind-ok.err" >&2; fail "[$kind] branch.sort 併存下の別 worktree の branch 節追加・削除で止まった（rc=$rc）"; }
+  (( rc == 0 )) || { cat "$T/$kind-ok.out" "$T/$kind-ok.err" >&2; fail "[$kind] branch.sort 併存下の別 worktree の branch 節追加・削除で止まった（rc=${rc}）"; }
   [[ -f "$T/$kind-stub.rc" && "$(<"$T/$kind-stub.rc")" == 0 ]] || fail "[$kind] STUB_RUN の別 worktree 操作が成功していない"
   grep -qx 'EXIT:0' "$L/ok-$kind.done" && grep -qx 'VERDICT: CLEAN' "$L/ok-$kind.done" \
     || { cat "$L/ok-$kind.done" >&2; fail "[$kind] .done が EXIT:0 / VERDICT: CLEAN でない"; }
@@ -536,7 +621,7 @@ for kind script in \
     STUB_AGY_RESPONSE="$CLEAN_GEM" STUB_CLAUDE_RESULT="$CLEAN_CLD" STUB_CODEX_REVIEW="$CLEAN_CDX" \
     zsh -f "$LANES_DIR/$script" "$wt" "$T/prompt.md" "bad-$kind" > "$T/$kind-bad.out" 2> "$T/$kind-bad.err" || rc=$?
   cp -p "$T/cfg-$kind.save" "$cfg"
-  (( rc == 4 )) || { cat "$T/$kind-bad.out" "$T/$kind-bad.err" >&2; fail "[$kind] core.* 書き換えで EXIT:4 にならない（rc=$rc）"; }
+  (( rc == 4 )) || { cat "$T/$kind-bad.out" "$T/$kind-bad.err" >&2; fail "[$kind] core.* 書き換えで EXIT:4 にならない（rc=${rc}）"; }
   grep -qx 'EXIT:4' "$L/bad-$kind.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/bad-$kind.done" \
     || { cat "$L/bad-$kind.done" >&2; fail "[$kind] core.* 書き換えの .done が EXIT:4 / VERDICT: NEEDS_FIX でない"; }
   for leak in "$secret_val" "$secret_sec" "fsmonitor" "private-token-path"; do
@@ -549,7 +634,8 @@ for kind script in \
     || { cat "$L/bad-$kind.done" >&2; fail "[$kind] .done の note に「共通の config」が出ない"; }
   grep -qF '共通の config' "$T/$kind-bad.err" \
     || { cat "$T/$kind-bad.err" >&2; fail "[$kind] 標準エラーに「共通の config」が出ない"; }
-  pass "[$kind] core.* 変更は EXIT:4・note と標準エラーを別々に見て両方に「共通の config」・値や節名は非表示"
+  assert_no_abs_path "[$kind] core.* 変更停止" "$L/bad-$kind.done" "$T/$kind-bad.err"
+  pass "[$kind] core.* 変更は EXIT:4・note と標準エラーに固定名「共通の config」のみ（絶対パス・値・節名は非表示）"
 done
 
 # Claude レビューで core.abbrev が数値でない値に書き換えられても、変更後の設定で git を動かす前に止まり、設定値を含む git のエラー文を出さずに固定名を出す
@@ -563,7 +649,7 @@ rc=0
 STUB_RUN="printf '[core]\n\tabbrev = %s\n' '$bad_abbrev_val' >> '$cfg'" STUB_CLAUDE_RESULT="$CLEAN_CLD" \
   zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "cg-bad-abbrev" > "$T/cg-bad-abbrev.out" 2> "$T/cg-bad-abbrev.err" || rc=$?
 cp -p "$T/cfg-abbrev.save" "$cfg"
-(( rc == 4 )) || { cat "$T/cg-bad-abbrev.out" "$T/cg-bad-abbrev.err" >&2; fail "[claude-bad-abbrev] EXIT:4 でない（rc=$rc）"; }
+(( rc == 4 )) || { cat "$T/cg-bad-abbrev.out" "$T/cg-bad-abbrev.err" >&2; fail "[claude-bad-abbrev] EXIT:4 でない（rc=${rc}）"; }
 grep -qx 'EXIT:4' "$L/cg-bad-abbrev.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/cg-bad-abbrev.done" \
   || { cat "$L/cg-bad-abbrev.done" >&2; fail "[claude-bad-abbrev] .done が EXIT:4 / VERDICT: NEEDS_FIX でない"; }
 grep -E '^note=.*共通の config' "$L/cg-bad-abbrev.done" >/dev/null \
@@ -575,7 +661,8 @@ for leak in "$bad_abbrev_val" "bad numeric config" "core.abbrev"; do
     fail "[claude-bad-abbrev] 設定値または git のエラー文が出力・記録に漏れた: $leak"
   fi
 done
-pass "[claude-review] core.abbrev が非数値に変えられても git を動かす前に EXIT:4 で止まり、note と標準エラーに「共通の config」・設定値は非表示"
+assert_no_abs_path "[claude-review] core.abbrev 非数値停止" "$L/cg-bad-abbrev.done" "$T/cg-bad-abbrev.err"
+pass "[claude-review] core.abbrev が非数値に変えられても git を動かす前に EXIT:4 で止まり、note と標準エラーに「共通の config」・設定値や絶対パスは非表示"
 
 # Codex・Gemini・Claude の全レビューランチャで、info/attributes の変更（rvd_git_guard のみ不一致の経路）でも note と標準エラーのそれぞれに「info/attributes」が出て中身は漏れない
 for rkind rscript in \
@@ -592,7 +679,7 @@ for rkind rscript in \
     STUB_AGY_RESPONSE="$CLEAN_GEM" STUB_CLAUDE_RESULT="$CLEAN_CLD" STUB_CODEX_REVIEW="$CLEAN_CDX" \
     zsh -f "$LANES_DIR/$rscript" "$wt" "$T/prompt.md" "attr-$rkind" > "$T/attr-$rkind.out" 2> "$T/attr-$rkind.err" || rc=$?
   rm -f -- "$gitcommon/info/attributes"
-  (( rc == 4 )) || { cat "$T/attr-$rkind.out" "$T/attr-$rkind.err" >&2; fail "[$rkind] info/attributes 変更が EXIT:4 でない（rc=$rc）"; }
+  (( rc == 4 )) || { cat "$T/attr-$rkind.out" "$T/attr-$rkind.err" >&2; fail "[$rkind] info/attributes 変更が EXIT:4 でない（rc=${rc}）"; }
   grep -qx 'EXIT:4' "$L/attr-$rkind.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/attr-$rkind.done" \
     || { cat "$L/attr-$rkind.done" >&2; fail "[$rkind] info/attributes 変更の .done が EXIT:4 / VERDICT: NEEDS_FIX でない"; }
   grep -E '^note=.*info/attributes' "$L/attr-$rkind.done" >/dev/null \
@@ -602,10 +689,12 @@ for rkind rscript in \
   if grep -qF -- "SECRET_ATTR_FILTER" "$L/attr-$rkind.done" "$T/attr-$rkind.out" "$T/attr-$rkind.err" "$L/attr-$rkind.log"; then
     fail "[$rkind] info/attributes の中身が漏れた"
   fi
-  pass "[$rkind] info/attributes の変更（rvd_git_guard 経路）で EXIT:4・note と標準エラーを別々に見て両方に「info/attributes」・中身は非表示"
+  assert_no_abs_path "[$rkind] info/attributes 変更停止" "$L/attr-$rkind.done" "$T/attr-$rkind.err"
+  pass "[$rkind] info/attributes の変更（rvd_git_guard 経路）で EXIT:4・note と標準エラーに固定名「info/attributes」・中身や絶対パスは非表示"
 done
 
-# Claude レビューでシンボリックリンク経由の管理フォルダ参照先だけが同一内容の複製へ変わったとき（lanes_git_ctl_fingerprint・rvd_snapshot は不変）、rvd_git_guard が検出して EXIT:4 で止め、パスを出さず固定名を出す
+# Claude レビューで commondir がシンボリックリンクを通る構成のとき、レビュー途中にリンクの先を設定内容が違う（core.abbrev が非数値・fsmonitor あり）管理フォルダへ切り替えても、
+# Git を動かす前に早期確認で気づき、設定値を含む Git のエラー文を出さず固定名「commondir」だけで EXIT:4 停止する（リンク切れで確定できないときも同じ）
 mkrepo "reflink-claude"
 print -r -- "reflink" >> "$wt/a.txt"
 git -C "$wt" add -A; git -C "$wt" commit -qm "feat: reflink claude"
@@ -613,41 +702,121 @@ L="$wt/logs"
 cm_copy1="$T/secret-cm-copy1"; cm_copy2="$T/secret-cm-copy2"; cm_link="$T/cm-active-link"
 cp -Rp "$gitcommon" "$cm_copy1"
 cp -Rp "$gitcommon" "$cm_copy2"
+swap_bad_abbrev="SECRET_SWAP_NON_NUMERIC_ABBREV"
+print -r -- $'#!/bin/sh\n: > "$SWAP_FSMON_MARK"' > "$T/swap-fsmon.sh"; chmod +x "$T/swap-fsmon.sh"
+rm -f -- "$T/swap-fsmon.mark"
+printf '[core]\n\tabbrev = %s\n\tfsmonitor = %s\n' "$swap_bad_abbrev" "$T/swap-fsmon.sh" >> "$cm_copy2/config"
 ln -s "$cm_copy1" "$cm_link"
 printf '%s\n' "$cm_link" > "$gitdir/commondir"
 rc=0
-STUB_RUN="rm -f '$cm_link' && ln -s '$cm_copy2' '$cm_link'" STUB_CLAUDE_RESULT="$CLEAN_CLD" \
+SWAP_FSMON_MARK="$T/swap-fsmon.mark" STUB_RUN="rm -f '$cm_link' && ln -s '$cm_copy2' '$cm_link'" STUB_CLAUDE_RESULT="$CLEAN_CLD" \
   zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "cg-refswap" > "$T/cg-refswap.out" 2> "$T/cg-refswap.err" || rc=$?
-(( rc == 4 )) || { cat "$T/cg-refswap.out" "$T/cg-refswap.err" >&2; fail "[claude-refswap] 管理フォルダ参照先変更が EXIT:4 でない（rc=$rc）"; }
+(( rc == 4 )) || { cat "$T/cg-refswap.out" "$T/cg-refswap.err" >&2; fail "[claude-refswap] リンク先（非数値 core.abbrev 入り）への切り替えが EXIT:4 でない（rc=${rc}）"; }
+[[ ! -e "$T/swap-fsmon.mark" ]] || fail "[claude-refswap] リンク先切り替え後に git を動かして新しい config の fsmonitor を実行した"
 grep -qx 'EXIT:4' "$L/cg-refswap.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/cg-refswap.done" \
   || { cat "$L/cg-refswap.done" >&2; fail "[claude-refswap] .done が EXIT:4 / VERDICT: NEEDS_FIX でない"; }
 grep -E '^note=.*commondir' "$L/cg-refswap.done" >/dev/null \
   || { cat "$L/cg-refswap.done" >&2; fail "[claude-refswap] .done の note に固定名「commondir」が出ない"; }
 grep -qF 'commondir' "$T/cg-refswap.err" \
   || { cat "$T/cg-refswap.err" >&2; fail "[claude-refswap] 標準エラーに固定名「commondir」が出ない"; }
-for leak in "secret-cm-copy1" "secret-cm-copy2" "cm-active-link"; do
+for leak in "$swap_bad_abbrev" "bad numeric config" "core.abbrev" "secret-cm-copy1" "secret-cm-copy2" "cm-active-link"; do
   if grep -qF -- "$leak" "$L/cg-refswap.done" "$T/cg-refswap.out" "$T/cg-refswap.err" "$L/cg-refswap.log"; then
-    fail "[claude-refswap] 管理フォルダのパスが出力・記録に漏れた: $leak"
+    fail "[claude-refswap] 設定値・git のエラー文・管理フォルダのパスが出力・記録に漏れた: $leak"
   fi
 done
-pass "[claude-review] 管理フォルダの参照先だけが変わったとき EXIT:4・note と標準エラーに固定名「commondir」・パスは非表示"
+assert_no_abs_path "[claude-refswap] リンク経由 commondir 切り替え停止" "$L/cg-refswap.done" "$T/cg-refswap.err"
+pass "[claude-review] リンク経由の commondir が非数値 core.abbrev 入りの別管理フォルダへ切り替わっても、Git を動かす前に EXIT:4・固定名「commondir」のみで停止"
 
-# LC_ALL が UTF-8 でない環境（システム Python 3.9 を含む）でも、設定が変わっていなければランチャが止まらず EXIT:0 で完走する
-mkrepo "lc-claude"
-print -r -- "lc-claude" >> "$wt/a.txt"
-git -C "$wt" add -A; git -C "$wt" commit -qm "feat: lc claude"
-L="$wt/logs"
-lc_py_given="$LANES_PY"
-if [[ -x /Library/Developer/CommandLineTools/usr/bin/python3 ]]; then
-  lc_py_given="/Library/Developer/CommandLineTools/usr/bin/python3"
-fi
+# リンク先が途中で削除され確定できなくなったときも、「確認失敗」やパスではなく固定名「commondir」で EXIT:4 停止する
+rm -f "$cm_link" && ln -s "$cm_copy1" "$cm_link"
 rc=0
-LANES_PY_GIVEN="$lc_py_given" LC_ALL="$non_utf8_locale" STUB_CLAUDE_RESULT="$CLEAN_CLD" \
-  zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "lc-ok" > "$T/lc-ok.out" 2> "$T/lc-ok.err" || rc=$?
-(( rc == 0 )) || { cat "$T/lc-ok.out" "$T/lc-ok.err" >&2; fail "[claude-lc] LC_ALL=$non_utf8_locale ($lc_py_given) で設定未変更なのに止まった（rc=$rc）"; }
-grep -qx 'EXIT:0' "$L/lc-ok.done" && grep -qx 'VERDICT: CLEAN' "$L/lc-ok.done" \
-  || { cat "$L/lc-ok.done" >&2; fail "[claude-lc] .done が EXIT:0 / VERDICT: CLEAN でない"; }
-pass "[claude-review] LC_ALL=$non_utf8_locale でも設定が変わっていなければ EXIT:0・VERDICT: CLEAN で完走"
+STUB_RUN="rm -f '$cm_link' && ln -s '$T/missing-cm-target' '$cm_link'" STUB_CLAUDE_RESULT="$CLEAN_CLD" \
+  zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "cg-refbroken" > "$T/cg-refbroken.out" 2> "$T/cg-refbroken.err" || rc=$?
+(( rc == 4 )) || { cat "$T/cg-refbroken.out" "$T/cg-refbroken.err" >&2; fail "[claude-refbroken] リンク切れが EXIT:4 でない（rc=${rc}）"; }
+grep -E '^note=.*commondir' "$L/cg-refbroken.done" >/dev/null && grep -qF 'commondir' "$T/cg-refbroken.err" \
+  || { cat "$L/cg-refbroken.done" "$T/cg-refbroken.err" >&2; fail "[claude-refbroken] リンク切れ時に固定名「commondir」が出ない"; }
+assert_no_abs_path "[claude-refbroken] リンク切れ停止" "$L/cg-refbroken.done" "$T/cg-refbroken.err"
+pass "[claude-review] リンク経由の commondir がリンク切れで確定できなくなったときも EXIT:4・固定名「commondir」のみで停止"
+
+# LC_ALL が UTF-8 でない環境（LANES_PY_FIXED で指定したシステム Python 3.9 を実際に使う）でも、
+# 全体を見る回（full）と差分の回（delta：前回 CLEAN からの delta と、前回 NEEDS_FIX からの未解決引き継ぎ delta）の両方で最後まで完走する
+mkrepo "lc-all-launchers"
+print -r -- "lc-r1" >> "$wt/a.txt"
+git -C "$wt" add -A; git -C "$wt" commit -qm "feat: lc r1"
+L="$wt/logs"
+lc_py_target="$LANES_PY"
+if [[ -x /Library/Developer/CommandLineTools/usr/bin/python3 ]]; then
+  lc_py_target="/Library/Developer/CommandLineTools/usr/bin/python3"
+fi
+mkdir -p "$T/py-fixed-bin"
+lc_py_fixed="$T/py-fixed-bin/python3"
+lc_py_mark="$T/py-fixed.used"
+cat <<EOF_PYWRAP > "$lc_py_fixed"
+#!/bin/sh
+printf 'used\n' >> '$lc_py_mark'
+exec '$lc_py_target' "\$@"
+EOF_PYWRAP
+chmod +x "$lc_py_fixed"
+ASCII_CLEAN_GEM=$'OK\\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\\nVERDICT: CLEAN'
+ASCII_CLEAN_CLD=$'OK\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\nVERDICT: CLEAN'
+ASCII_CLEAN_CDX=$'No issues found.\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP'
+
+for lc_kind lc_script in \
+  claude-review run-claude-review.sh \
+  codex-review run-codex-review.sh \
+  gemini-review run-gemini-review.sh \
+  codex-impl run-codex.sh; do
+  rm -f -- "$lc_py_mark"
+  rc=0
+  LANES_PY_FIXED="$lc_py_fixed" LC_ALL="$non_utf8_locale" \
+    STUB_AGY_RESPONSE="$ASCII_CLEAN_GEM" STUB_CLAUDE_RESULT="$ASCII_CLEAN_CLD" STUB_CODEX_REVIEW="$ASCII_CLEAN_CDX" \
+    zsh -f "$LANES_DIR/$lc_script" "$wt" "$T/prompt.md" "lc-$lc_kind-r1" > "$T/lc-$lc_kind-r1.out" 2> "$T/lc-$lc_kind-r1.err" || rc=$?
+  (( rc == 0 )) || { cat "$T/lc-$lc_kind-r1.out" "$T/lc-$lc_kind-r1.err" >&2; fail "[$lc_kind] LC_ALL=$non_utf8_locale ($lc_py_target) の初回実行が失敗（rc=${rc}）"; }
+  [[ -s "$lc_py_mark" ]] || fail "[$lc_kind] LANES_PY_FIXED で指定した Python が実際には使われていない"
+  grep -qx 'EXIT:0' "$L/lc-$lc_kind-r1.done" && grep -qx 'VERDICT: CLEAN' "$L/lc-$lc_kind-r1.done" \
+    || { cat "$L/lc-$lc_kind-r1.done" >&2; fail "[$lc_kind] LC_ALL=$non_utf8_locale の初回 .done が EXIT:0 / VERDICT: CLEAN でない"; }
+done
+pass "LANES_PY_FIXED で指定した Python（${lc_py_target}）が実際に使われ、LC_ALL=$non_utf8_locale の初回（full）が全 4 ランチャで EXIT:0 完走"
+
+print -r -- "lc-r2" >> "$wt/a.txt"
+git -C "$wt" add -A; git -C "$wt" commit -qm "feat: lc r2"
+for lc_kind lc_script in \
+  claude-review run-claude-review.sh \
+  codex-review run-codex-review.sh \
+  gemini-review run-gemini-review.sh; do
+  rm -f -- "$lc_py_mark"
+  rc=0
+  LANES_PY_FIXED="$lc_py_fixed" LC_ALL="$non_utf8_locale" \
+    STUB_AGY_RESPONSE="$ASCII_CLEAN_GEM" STUB_CLAUDE_RESULT="$ASCII_CLEAN_CLD" STUB_CODEX_REVIEW="$ASCII_CLEAN_CDX" \
+    zsh -f "$LANES_DIR/$lc_script" "$wt" "$T/prompt.md" "lc-$lc_kind-r2" > "$T/lc-$lc_kind-r2.out" 2> "$T/lc-$lc_kind-r2.err" || rc=$?
+  (( rc == 0 )) || { cat "$T/lc-$lc_kind-r2.out" "$T/lc-$lc_kind-r2.err" >&2; fail "[$lc_kind] LC_ALL=$non_utf8_locale ($lc_py_target) の差分（delta）回が失敗（rc=${rc}）"; }
+  [[ -s "$lc_py_mark" ]] || fail "[$lc_kind] 差分回で LANES_PY_FIXED の Python が使われていない"
+  grep -q '^- モード: delta /' "$L/lc-$lc_kind-r2.evidence.md" \
+    || { cat "$L/lc-$lc_kind-r2.evidence.md" >&2; fail "[$lc_kind] LC_ALL=$non_utf8_locale の 2 回目が delta モードになっていない"; }
+  grep -qx 'EXIT:0' "$L/lc-$lc_kind-r2.done" && grep -qx 'VERDICT: CLEAN' "$L/lc-$lc_kind-r2.done" \
+    || { cat "$L/lc-$lc_kind-r2.done" >&2; fail "[$lc_kind] LC_ALL=$non_utf8_locale の差分回 .done が EXIT:0 / VERDICT: CLEAN でない"; }
+done
+
+# 前回 NEEDS_FIX（日本語の指摘本文を .review-state に保存）からの 2 回目 delta 引き継ぎも LC_ALL=$non_utf8_locale + LANES_PY_FIXED で完走する
+mkrepo "lc-needsfix-delta"
+print -r -- "nf-1" >> "$wt/a.txt"; git -C "$wt" add -A; git -C "$wt" commit -qm "feat: nf 1"
+L="$wt/logs"
+rc=0
+LANES_PY_FIXED="$lc_py_fixed" LC_ALL="$non_utf8_locale" \
+  STUB_CLAUDE_RESULT=$'- [P2] a.txt:1 要修正の指摘\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\nVERDICT: NEEDS_FIX' \
+  zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "lcnf-r1" > "$T/lcnf-r1.out" 2> "$T/lcnf-r1.err" || rc=$?
+(( rc == 0 )) && grep -qx 'VERDICT: NEEDS_FIX' "$L/lcnf-r1.done" \
+  || { cat "$T/lcnf-r1.out" "$T/lcnf-r1.err" >&2; fail "[claude-lcnf-r1] LC_ALL=$non_utf8_locale の NEEDS_FIX 初回が失敗（rc=${rc}）"; }
+print -r -- "nf-2" >> "$wt/a.txt"; git -C "$wt" add -A; git -C "$wt" commit -qm "fix: nf 2"
+rc=0
+LANES_PY_FIXED="$lc_py_fixed" LC_ALL="$non_utf8_locale" \
+  STUB_CLAUDE_RESULT=$'RESOLVED_PREVIOUS_FINDINGS: YES\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\nVERDICT: CLEAN' \
+  zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "lcnf-r2" > "$T/lcnf-r2.out" 2> "$T/lcnf-r2.err" || rc=$?
+(( rc == 0 )) && grep -qx 'VERDICT: CLEAN' "$L/lcnf-r2.done" && grep -q '^- モード: delta /' "$L/lcnf-r2.evidence.md" \
+  || { cat "$T/lcnf-r2.out" "$T/lcnf-r2.err" >&2; fail "[claude-lcnf-r2] LC_ALL=$non_utf8_locale の NEEDS_FIX 引き継ぎ delta 回が失敗（rc=${rc}）"; }
+grep -q '# 再レビュー（round 2・delta' "$L/lcnf-r2.prompt.md" && grep -q '要修正の指摘' "$L/lcnf-r2.prompt.md" \
+  || fail "[claude-lcnf-r2] delta 指示書に再レビュー見出しまたは前回の日本語指摘が入っていない"
+pass "LC_ALL=${non_utf8_locale}（${lc_py_target}）で差分の回（前回 CLEAN からの delta と前回 NEEDS_FIX からの引き継ぎ delta）も全レビューランチャで完走"
 
 # Claude レビューで hooks・info/attributes・refs/tags が変わったときも、note と標準エラーのそれぞれに項目名だけが出て中身やタグ名は漏れない
 mkrepo "claude-guard-items"
@@ -670,17 +839,18 @@ for case_id want_name leak_str mut_cmd cleanup_cmd in \
   STUB_RUN="$mut_cmd" STUB_CLAUDE_RESULT="$CLEAN_CLD" \
     zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "cg-$case_id" > "$T/cg-$case_id.out" 2> "$T/cg-$case_id.err" || rc=$?
   eval "$cleanup_cmd"
-  (( rc == 4 )) || { cat "$T/cg-$case_id.out" "$T/cg-$case_id.err" >&2; fail "[claude-$case_id] EXIT:4 でない（rc=$rc）"; }
+  (( rc == 4 )) || { cat "$T/cg-$case_id.out" "$T/cg-$case_id.err" >&2; fail "[claude-$case_id] EXIT:4 でない（rc=${rc}）"; }
   grep -qx 'EXIT:4' "$L/cg-$case_id.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/cg-$case_id.done" \
     || fail "[claude-$case_id] .done が EXIT:4 / VERDICT: NEEDS_FIX でない"
   grep -E "^note=.*${want_name}" "$L/cg-$case_id.done" >/dev/null \
-    || { cat "$L/cg-$case_id.done" >&2; fail "[claude-$case_id] .done の note に「$want_name」が出ない"; }
+    || { cat "$L/cg-$case_id.done" >&2; fail "[claude-$case_id] .done の note に「${want_name}」が出ない"; }
   grep -qF "$want_name" "$T/cg-$case_id.err" \
-    || { cat "$T/cg-$case_id.err" >&2; fail "[claude-$case_id] 標準エラーに「$want_name」が出ない"; }
+    || { cat "$T/cg-$case_id.err" >&2; fail "[claude-$case_id] 標準エラーに「${want_name}」が出ない"; }
   if grep -qF -- "$leak_str" "$L/cg-$case_id.done" "$T/cg-$case_id.out" "$T/cg-$case_id.err" "$L/cg-$case_id.log"; then
     fail "[claude-$case_id] 中身・タグ名が漏れた: $leak_str"
   fi
-  pass "[claude-review] $want_name の変更で EXIT:4・note と標準エラーの両方に「$want_name」・中身やタグ名は非表示"
+  assert_no_abs_path "[claude-$case_id] $want_name 変更停止" "$L/cg-$case_id.done" "$T/cg-$case_id.err"
+  pass "[claude-review] $want_name の変更で EXIT:4・note と標準エラーの両方に「${want_name}」・中身やタグ名・絶対パスは非表示"
 done
 
 # ---- 4. Gemini レビューが見張りで止まったとき、応答本文の各行頭に「    > 」を付けて .log に残し、閉じていないコード囲みがあっても判定は NEEDS_FIX・EXIT:4 のまま ----
@@ -693,7 +863,7 @@ rc=0
 STUB_RUN="printf '[core]\n\tpager = cat\n' >> '$cfg'" STUB_AGY_RESPONSE="$GEM_BODY" \
   zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" gem-stop > "$T/gem-stop.out" 2> "$T/gem-stop.err" || rc=$?
 cp -p "$T/cfg-gem.save" "$cfg"
-(( rc == 4 )) || { cat "$T/gem-stop.out" "$T/gem-stop.err" >&2; fail "Gemini 見張り停止が EXIT:4 でない（rc=$rc）"; }
+(( rc == 4 )) || { cat "$T/gem-stop.out" "$T/gem-stop.err" >&2; fail "Gemini 見張り停止が EXIT:4 でない（rc=${rc}）"; }
 grep -qx 'EXIT:4' "$L/gem-stop.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/gem-stop.done" \
   || fail "gem-stop.done が EXIT:4 / VERDICT: NEEDS_FIX でない"
 grep -E '^note=.*共通の config' "$L/gem-stop.done" >/dev/null && grep -qF '共通の config' "$T/gem-stop.err" \
@@ -726,14 +896,14 @@ for fence_id fence_body in \
   STUB_RUN="printf '[core]\n\tpager = cat\n' >> '$cfg'" STUB_AGY_RESPONSE="$fence_body" \
     zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" "gem-fence-$fence_id" > "$T/gem-fence-$fence_id.out" 2> "$T/gem-fence-$fence_id.err" || rc=$?
   cp -p "$T/cfg-gem.save" "$cfg"
-  (( rc == 4 )) || { cat "$T/gem-fence-$fence_id.out" "$T/gem-fence-$fence_id.err" >&2; fail "未閉鎖囲み ($fence_id) の見張り停止が EXIT:4 でない（rc=$rc）"; }
+  (( rc == 4 )) || { cat "$T/gem-fence-$fence_id.out" "$T/gem-fence-$fence_id.err" >&2; fail "未閉鎖囲み ($fence_id) の見張り停止が EXIT:4 でない（rc=${rc}）"; }
   grep -qx 'EXIT:4' "$L/gem-fence-$fence_id.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/gem-fence-$fence_id.done" \
     || fail "gem-fence-$fence_id.done が EXIT:4 / VERDICT: NEEDS_FIX でない"
   [[ "$(lanes_review_verdict "$L/gem-fence-$fence_id.log")" == "VERDICT: NEEDS_FIX" ]] \
     || { cat "$L/gem-fence-$fence_id.log" >&2; fail "未閉鎖囲み ($fence_id) で .log の再判定が壊れた: $(lanes_review_verdict "$L/gem-fence-$fence_id.log")"; }
   [[ "$(lanes_count_findings "$L/gem-fence-$fence_id.log" P1)" == 0 ]] \
     || fail "未閉鎖囲み ($fence_id) の転記本文の [P1] が数えられた"
-  pass "Gemini レビューの見張り停止で閉じていないコード囲み（$fence_id）があっても、.log の再判定は VERDICT: NEEDS_FIX のまま"
+  pass "Gemini レビューの見張り停止で閉じていないコード囲み（${fence_id}）があっても、.log の再判定は VERDICT: NEEDS_FIX のまま"
 done
 
 # 応答本文が取れないとき（result 欠落）でも写さずに EXIT:4・VERDICT: NEEDS_FIX で止まる
@@ -741,10 +911,70 @@ rc=0
 STUB_RUN="printf '[core]\n\tpager = cat\n' >> '$cfg'" STUB_AGY_OMIT_RESULT=1 \
   zsh -f "$LANES_DIR/run-gemini-review.sh" "$wt" "$T/prompt.md" gem-nobody > "$T/gem-nobody.out" 2>&1 || rc=$?
 cp -p "$T/cfg-gem.save" "$cfg"
-(( rc == 4 )) || { cat "$T/gem-nobody.out" >&2; fail "本文欠落時の見張り停止が EXIT:4 でない（rc=$rc）"; }
+(( rc == 4 )) || { cat "$T/gem-nobody.out" >&2; fail "本文欠落時の見張り停止が EXIT:4 でない（rc=${rc}）"; }
 grep -qx 'EXIT:4' "$L/gem-nobody.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/gem-nobody.done" \
   || fail "gem-nobody.done が EXIT:4 / VERDICT: NEEDS_FIX でない"
 if grep -q '^----$' "$L/gem-nobody.log"; then fail "本文が無いのに区切り行を写した"; fi
 pass "Gemini レビューの見張り停止で本文が取れないときは写さずに EXIT:4・VERDICT: NEEDS_FIX で止まる"
+
+# ---- 5. Claude レビューが制御ファイル変更で早期停止したときも、取得済みの最終応答を各行頭「    > 」付きで .log に残し、判定は NEEDS_FIX・EXIT:4 のまま ----
+mkrepo cldbody
+print -r -- "cldbody" >> "$wt/a.txt"; git -C "$wt" add -A; git -C "$wt" commit -qm "feat: cldbody"
+L="$wt/logs"
+cp -p "$cfg" "$T/cfg-cld.save"
+CLD_BODY=$'Claude 確認結果のまとめ\n- [P2] a.txt:2 指摘内容\nCHECKS: typecheck=NA lint=NA unit=NA build=SKIP\nVERDICT: CLEAN'
+rc=0
+STUB_RUN="printf '[core]\n\tpager = cat\n' >> '$cfg'" STUB_CLAUDE_RESULT="$CLD_BODY" \
+  zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" cld-stop > "$T/cld-stop.out" 2> "$T/cld-stop.err" || rc=$?
+cp -p "$T/cfg-cld.save" "$cfg"
+(( rc == 4 )) || { cat "$T/cld-stop.out" "$T/cld-stop.err" >&2; fail "Claude 早期停止が EXIT:4 でない（rc=${rc}）"; }
+grep -qx 'EXIT:4' "$L/cld-stop.done" && grep -qx 'VERDICT: NEEDS_FIX' "$L/cld-stop.done" \
+  || fail "cld-stop.done が EXIT:4 / VERDICT: NEEDS_FIX でない"
+python3 -I - "$L/cld-stop.log" <<'PY_CLD_LOG' || { cat "$L/cld-stop.log" >&2; fail "cld-stop.log の転記本文または末尾判定が期待と違う"; }
+import pathlib, sys
+lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+for expected in (
+    "    > Claude 確認結果のまとめ",
+    "    > - [P2] a.txt:2 指摘内容",
+    "    > CHECKS: typecheck=NA lint=NA unit=NA build=SKIP",
+    "    > VERDICT: CLEAN",
+):
+    assert expected in lines, f"missing quoted line: {expected}"
+assert "VERDICT: CLEAN" not in lines, "unquoted VERDICT: CLEAN leaked into .log"
+assert lines[-2:] == ["EXIT:4", "VERDICT: NEEDS_FIX"], lines[-4:]
+PY_CLD_LOG
+[[ "$(lanes_review_verdict "$L/cld-stop.log")" == "VERDICT: NEEDS_FIX" ]] \
+  || fail "cld-stop.log の lanes_review_verdict が VERDICT: NEEDS_FIX でない: $(lanes_review_verdict "$L/cld-stop.log")"
+[[ "$(lanes_count_findings "$L/cld-stop.log" P2)" == 0 ]] \
+  || fail "Claude 早期停止で転記した本文の [P2] が指摘数として数えられた"
+pass "Claude レビューの早期停止でも最終応答が「    > 」付きで .log に残り、判定は VERDICT: NEEDS_FIX・EXIT:4 のまま"
+
+for fence_id fence_body in \
+  "backtick" $'途中の応答\n- [P1] a.txt:1 指摘例\n```python\ndef broken():\n    pass\nVERDICT: CLEAN' \
+  "tilde" $'途中の応答\n~~~sh\necho unclosed'; do
+  rc=0
+  STUB_RUN="printf '[core]\n\tpager = cat\n' >> '$cfg'" STUB_CLAUDE_RESULT="$fence_body" \
+    zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" "cld-fence-$fence_id" > "$T/cld-fence-$fence_id.out" 2> "$T/cld-fence-$fence_id.err" || rc=$?
+  cp -p "$T/cfg-cld.save" "$cfg"
+  (( rc == 4 )) || { cat "$T/cld-fence-$fence_id.out" "$T/cld-fence-$fence_id.err" >&2; fail "Claude 未閉鎖囲み ($fence_id) の早期停止が EXIT:4 でない（rc=${rc}）"; }
+  [[ "$(lanes_review_verdict "$L/cld-fence-$fence_id.log")" == "VERDICT: NEEDS_FIX" ]] \
+    || { cat "$L/cld-fence-$fence_id.log" >&2; fail "Claude 未閉鎖囲み ($fence_id) で .log の再判定が壊れた"; }
+  [[ "$(lanes_count_findings "$L/cld-fence-$fence_id.log" P1)" == 0 ]] \
+    || fail "Claude 未閉鎖囲み ($fence_id) の転記本文の [P1] が数えられた"
+  pass "Claude レビューの早期停止で閉じていないコード囲み（${fence_id}）があっても、.log の再判定は VERDICT: NEEDS_FIX のまま"
+done
+
+# 空の応答や result 欠落の JSON でも区切り行を写さず安全に進む
+rc=0
+STUB_RUN="printf '[core]\n\tpager = cat\n' >> '$cfg'" STUB_CLAUDE_RESULT="   " \
+  zsh -f "$LANES_DIR/run-claude-review.sh" "$wt" "$T/prompt.md" cld-empty > "$T/cld-empty.out" 2> "$T/cld-empty.err" || rc=$?
+cp -p "$T/cfg-cld.save" "$cfg"
+(( rc == 4 )) || fail "Claude 空応答の早期停止が EXIT:4 でない（rc=${rc}）"
+if grep -q '^----$' "$L/cld-empty.log"; then fail "Claude の応答が空なのに区切り行を写した"; fi
+print -r -- '{"type":"system","subtype":"init"}' > "$T/no-result.json"
+: > "$T/no-result.log"
+lanes_quote_last_response claude "$T/no-result.json" "$T/no-result.log"
+[[ ! -s "$T/no-result.log" ]] || fail "result イベント欠落 JSON から何かを写した"
+pass "Claude レビューの早期停止で応答が空または result 欠落のときは何も写さずに EXIT:4・VERDICT: NEEDS_FIX で止まる"
 
 print -r -- "PASS: $count 件 / EXIT:0"

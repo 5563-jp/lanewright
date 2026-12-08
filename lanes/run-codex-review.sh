@@ -126,7 +126,7 @@ if (( skip_same )); then
   for f in "$log" "$err" "$evidence"; do lanes_rotate_log "$f"; done
   [[ "$(rvd_snapshot "$wt")" == "$tree" && "$(review_context)" == "$context" ]] || lanes_die "省略判定中に内容・指示が変化した。再実行する"
   {
-    print -- "## Codex レビュー証跡（$label）"
+    print -- "## Codex レビュー証跡（${label}）"
     print -- "- $prev_v"
     print -- "- 対象: $(lanes_git_summary "$wt")"
     print -- "- モード: skip-same-head（前回 round と同じ head ${prev_head:0:12}。レビューしていない）/ round=$round"
@@ -186,7 +186,7 @@ import sys, json, pathlib
 parts = [pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").rstrip(),
          pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").rstrip()]
 parts.extend(p for p in sys.argv[3:] if p.strip())
-print(json.dumps("\n\n".join(parts), ensure_ascii=False))
+sys.stdout.buffer.write((json.dumps("\n\n".join(parts), ensure_ascii=False) + "\n").encode("utf-8"))
 PY2
 )"
 # 実行場所の設定も含めて MCP を無効化する。確認できなければ起動しない。
@@ -205,8 +205,8 @@ if [[ -n "$CODEX_MODEL" ]]; then cmd+=(-c "model=$CODEX_MODEL"); fi
 if [[ -n "$CODEX_EFFORT" ]]; then cmd+=(-c "model_reasoning_effort=$CODEX_EFFORT"); fi
 cmd+=(-c "developer_instructions=$devinst" --base "$base")
 if (( dry )); then
-  print -- "[dry-run] series=$series round=$round mode=$mode base=$base prev_head=${prev_head:0:12}（判定 $decided）/ 必須検証の使い回し: $RVD_CHECKS_REUSE"
-  print -- "[dry-run] scratch: $scratch（TMPDIR / LANES_SCRATCH。developer_instructions に置き場所の指示あり）"
+  print -- "[dry-run] series=$series round=$round mode=$mode base=$base prev_head=${prev_head:0:12}（判定 ${decided}）/ 必須検証の使い回し: $RVD_CHECKS_REUSE"
+  print -- "[dry-run] scratch: ${scratch}（TMPDIR / LANES_SCRATCH。developer_instructions に置き場所の指示あり）"
   print -- "[dry-run] cd ${(q)wt} && TMPDIR=${(q)scratch}/ LANES_SCRATCH=${(q)scratch} ${(q)cmd[@]} > ${(q)log} 2> ${(q)err}  # prompt archived at ${(q)final}"
   exit 0
 fi
@@ -219,8 +219,10 @@ snapshot_before="$(rvd_snapshot "$wt")" || lanes_die "レビュー前の内容�
 # git の制御ファイルの前後比較（run-codex.sh と同じ）。CODEX_REVIEW_SANDBOX=workspace-write だと子は worktree の .git ファイルを
 # 書けるので、偽の gitdir へ向け直されると、子の後でランチャが回す git から偽の設定（core.fsmonitor など）が実行され得る。
 # 管理フォルダの場所は子の前に確かめておき、子の後は git を呼ぶ前に指紋だけで比べる。read-only でも同じく比べる
-git_common="$(git rev-parse --path-format=absolute --git-common-dir)" || lanes_die "git の管理フォルダを確かめられない: $wt"
-git_dir="$(git rev-parse --path-format=absolute --git-dir)" || lanes_die "git の管理フォルダを確かめられない: $wt"
+lanes_git_abs_dir "$wt" --git-common-dir || lanes_die "git の管理フォルダを確かめられない: $wt"
+git_common="$REPLY"
+lanes_git_abs_dir "$wt" --git-dir || lanes_die "git の管理フォルダを確かめられない: $wt"
+git_dir="$REPLY"
 git_fp_before="$(lanes_git_ctl_fingerprint "$wt" "$git_dir" "$git_common")" || lanes_die "起動前の git 制御ファイルの確認に失敗"
 # 設定・hooks・タグ・stash の書き換えも、Claude レビューと同じく前後で比べる（review-dedup.zsh の rvd_git_guard）
 guard_before="$(rvd_git_guard "$wt")" || lanes_die "レビュー前の git 管理フォルダの確認に失敗"
@@ -268,7 +270,7 @@ if [[ "$git_fp_after" != "$git_fp_before" ]]; then
   [[ -n "$git_ctl_changed" ]] || git_ctl_changed="確認失敗"
   if [[ -f "$body_log" ]]; then cp "$body_log" "$log"; else : > "$log"; fi
   print -- "[run-codex-review] $(lanes_now) git の制御ファイル（${git_ctl_changed}）が変わった → git を実行せず停止" >> "$log"
-  print -u2 -- "→ Codex レビューの実行中に git の制御ファイル（${git_ctl_changed}）が変わった。git を実行せず停止（EXIT:4）。$wt/.git と $git_dir・$git_common の中身を手で確かめてから直す"
+  ( print -u2 -- "→ Codex レビューの実行中に git の制御ファイル（${git_ctl_changed}）が変わった。git を実行せず停止（EXIT:4）" ) || true
   print -- "EXIT:4" >> "$log"
   lanes_mark_done 4 "VERDICT: NEEDS_FIX" "git の制御ファイルの変更を検出（${git_ctl_changed}。git 未実行）"
   exit 4
@@ -362,7 +364,7 @@ none_reason="$(lanes_state_value "$proof_meta" reason)"
 codex_warn_line="$(lanes_state_value "$proof_meta" warning)"
 
 {
-  print -- "## Codex レビュー証跡（$label）"
+  print -- "## Codex レビュー証跡（${label}）"
   print -- "- $verdict"
   [[ "$verdict" != 'VERDICT: NONE' || -z "$none_reason" ]] || print -r -- "- 判定なしの理由: $none_reason"
   [[ -z "$codex_warn_line" ]] || print -r -- "- $codex_warn_line"
@@ -371,13 +373,13 @@ codex_warn_line="$(lanes_state_value "$proof_meta" warning)"
   lanes_model_effort_evidence codex-review
   print -- "- 指摘: $sevsum / GATE: $gate"
   [[ "$gate" != ESCALATE ]] || print -- "- 周回の上限（LANES_REVIEW_MAX_ROUNDS=${LANES_REVIEW_MAX_ROUNDS:-5}）を超えた → ここで止めて人に判断を返す（続ける＝直して上限を上げる / 締める＝残りを .lanes/accepted-limitations.md か後回し票へ）"
-  print -- "- 必須検証の成功確認: $checks（仕組みがあると見た項目: ${checks_present:-なし}。その項目の NA は受け付けない）"
+  print -- "- 必須検証の成功確認: ${checks}（仕組みがあると見た項目: ${checks_present:-なし}。その項目の NA は受け付けない）"
   rvd_checks_evidence
   [[ -n "$followups" ]] && print -- "- 元の判定: $raw_verdict / P2/P3 の保存先: $followups"
   print -- "- 実行: $started / 約 ${elapsed} 分 / EXIT:$rc"
-  print -- "- HEAD: $head_before → $head_after / 対象・条件の変更検出 $dirty（0=なし、1=あり）"
+  print -- "- HEAD: $head_before → $head_after / 対象・条件の変更検出 ${dirty}（0=なし、1=あり）"
   print -- "- ログ: $log / $final"
-  print -- "- 作業場所（scratch）: $scratch（${LANES_BASE_BRANCH:-develop} へのマージ後の cleanup で削除）"
+  print -- "- 作業場所（scratch）: ${scratch}（${LANES_BASE_BRANCH:-develop} へのマージ後の cleanup で削除）"
 } > "$evidence"
 { print -- ""; print -- "----"; cat "$evidence"; print -- "finished: $(lanes_now)"; print -- "EXIT:$rc"; print -- "$verdict"; } >> "$log"
 cat "$evidence"

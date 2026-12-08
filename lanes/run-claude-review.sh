@@ -200,9 +200,11 @@ fi
 cd "$wt"
 snapshot_before="$(rvd_snapshot "$wt")" || lanes_die "レビュー前の内容確認に失敗"
 [[ "$snapshot_before" == "$tree" && "$(review_context)" == "$context" ]] || lanes_die "起動準備中に内容・指示が変化した。再実行する"
-# 子の終了後に壊れた設定（core.abbrev の非数値など）や fsmonitor で git が失敗・実行される前に、起動前に確定した場所だけで制御ファイルを比べる
-git_common="$(git rev-parse --path-format=absolute --git-common-dir)" || lanes_die "git の管理フォルダを確かめられない: $wt"
-git_dir="$(git rev-parse --path-format=absolute --git-dir)" || lanes_die "git の管理フォルダを確かめられない: $wt"
+# 子の終了後に壊れた設定（core.abbrev の非数値など）や fsmonitor、リンク経由の参照先切り替えで git が失敗・実行される前に、起動前に確定した場所と現在の参照経路を比べる
+lanes_git_abs_dir "$wt" --git-common-dir || lanes_die "git の管理フォルダを確かめられない: $wt"
+git_common="$REPLY"
+lanes_git_abs_dir "$wt" --git-dir || lanes_die "git の管理フォルダを確かめられない: $wt"
+git_dir="$REPLY"
 git_fp_before="$(lanes_git_ctl_fingerprint "$wt" "$git_dir" "$git_common")" || lanes_die "起動前の git 制御ファイルの確認に失敗"
 guard_before="$(rvd_git_guard "$wt")" || lanes_die "レビュー前の git 管理フォルダの確認に失敗"
 # 再利用の記録（logs/.<series>.review-state）は worktree の中にあり、子は Bash で書ける。偽の CLEAN を書かれたまま
@@ -251,6 +253,7 @@ if [[ "$git_fp_after" != "$git_fp_before" ]]; then
   git_ctl_changed="$(lanes_git_ctl_changed "$git_fp_before" "$git_fp_after" 2>/dev/null)" || git_ctl_changed="確認失敗"
   [[ -n "$git_ctl_changed" ]] || git_ctl_changed="確認失敗"
   : > "$log"
+  lanes_quote_last_response claude "$json" "$log"
   print -- "[run-claude-review] $(lanes_now) git の制御ファイル（${git_ctl_changed}）が変わった → git を実行せず停止" >> "$log"
   ( print -u2 -- "→ Claude レビューの実行中に git の制御ファイル（${git_ctl_changed}）が変わった。git を実行せず停止（EXIT:4）" ) || true
   print -- "EXIT:4" >> "$log"
