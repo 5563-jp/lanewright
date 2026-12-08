@@ -640,14 +640,40 @@ gem_after_child() {
   if (( src > states_rc )); then states_rc=$src; fi
   now="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon" 2>/dev/null)" || now=ERROR
   [[ "$now" != "$git_fp_before" ]] || return 0
+  local changed
+  changed="$(lanes_git_ctl_changed "$git_fp_before" "$now" 2>/dev/null)" || changed="確認失敗"
+  [[ -n "$changed" ]] || changed="確認失敗"
+  # 実行の記録（原本の .json）に最後の応答の本文があれば、git を呼ばずに字下げして（判定の行として読まれないように）.log に写す。取れなければそのまま進む
+  "$LANES_PY" -I - "$pjson" "$plog" <<'PY_GEM_CTL_BODY' 2>/dev/null || true
+import json, os, re, stat, sys
+src, dst = sys.argv[1], sys.argv[2]
+resp = ""
+fd = os.open(src, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+with os.fdopen(fd, "rb") as f:
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        sys.exit(0)
+    for raw_line in f:
+        try:
+            d = json.loads(raw_line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("event") == "result":
+            r = d.get("result")
+            if isinstance(r, dict) and isinstance(r.get("response"), str):
+                resp = r["response"]
+if resp.strip():
+    indented = "\n".join("    " + l for l in re.split(r"\r\n|\r|\n", resp.rstrip("\r\n")))
+    with open(dst, "a", encoding="utf-8") as out:
+        out.write("----\n" + indented + "\n")
+PY_GEM_CTL_BODY
   {
-    print -- "[見張り] $(lanes_now) git の制御ファイル（.git・commondir・gitdir・config・config.worktree・hooks）が変わった → git を実行せず停止"
+    print -- "[見張り] $(lanes_now) git の制御ファイル（${changed}）が変わった → git を実行せず停止"
     print -- "EXIT:4"
     print -- "VERDICT: NEEDS_FIX"
   } >> "$plog"
   gem_publish || true
-  print -u2 -- "→ Gemini レビューの実行中に git の制御ファイルが変わった。git を実行せず停止（EXIT:4）。$wt/.git と $gitdir・$gitcommon の中身を手で確かめてから直す"
-  lanes_mark_done 4 "VERDICT: NEEDS_FIX" "git の制御ファイルの変更を検出（git 未実行）"
+  print -u2 -- "→ Gemini レビューの実行中に git の制御ファイル（${changed}）が変わった。git を実行せず停止（EXIT:4）。$wt/.git と $gitdir・$gitcommon の中身を手で確かめてから直す"
+  lanes_mark_done 4 "VERDICT: NEEDS_FIX" "git の制御ファイルの変更を検出（${changed}。git 未実行）"
   exit 4
 }
 

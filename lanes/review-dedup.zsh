@@ -5,7 +5,8 @@
 #  - 前回 NEEDS_FIX は指摘本文を渡し、前回レビューした HEAD からの delta で見る（rvd_fix_mode）。旧記録・同じ HEAD・未保存変更は full
 #  - round 3 以降の P2/P3 は後回し票へ保存。必須検証の成功確認がある場合だけランチャが CLEAN にする
 #  - 必須検証の使い回し: 親が同じ中身で chk-run.sh を通した記録があれば、レビューの中で回させない（rvd_checks_query）
-# 依存なし（_common.sh を読まなくても使える。tests/test-review-dedup.sh が単体で試す）
+# 依存なし（_common.sh を読まなくても使える。tests/test-review-dedup.sh が単体で試す。rvd_git_guard だけは共通 config 比較部品が無ければ _common.sh を読む）
+typeset -g +x _RVD_DIR="${${(%):-%x}:A:h}"
 
 rvd_series() { if [[ "$1" =~ '^(.+)-r([0-9]+)$' ]]; then print -- "${match[1]}"; else print -- "$1"; fi; }
 rvd_label_round() { if [[ "$1" =~ '-r([0-9]+)$' ]]; then print -- "${match[1]}"; else print -- 0; fi; }
@@ -143,40 +144,62 @@ PY_SNAPSHOT
 }
 
 # Claude レビュー（③④）の前後比較に足す、git の管理フォルダ側の指紋。rvd_snapshot（省略判定の鍵にも使う）とは分ける。
-# 対象: 共通の config・この worktree の config.worktree・hooks の中身・info/attributes・タグ・stash。
+# 対象: 共通の config（_common.sh の LANES_GIT_COMMON_CONFIG_PY で無害な [branch "<名前>"] 節を除いた残り）・
+#       この worktree の config.worktree・hooks の中身・info/attributes・タグ・stash。
 # 枝（refs/heads）と origin の追跡枝は入れない。worktree 同士で共有され、並行する他のレーンの commit や fetch で変わるため（誤検出になる）。
 # ここで見ていない書き換え（他の枝の作成など）が前後の比較に出ないことは docs/roles.md に書いてある。
 rvd_git_guard() {
-  "$LANES_PY" -I - "$1" <<'PY_GUARD'
-import hashlib, os, pathlib, subprocess, sys
+  if (( ! ${+LANES_GIT_COMMON_CONFIG_PY} )); then
+    ( LANES_DIR="${LANES_DIR:-$_RVD_DIR}"; source "$LANES_DIR/_common.sh" && rvd_git_guard "$@" )
+    return $?
+  fi
+  "${LANES_PY:-python3}" -I -c "$LANES_GIT_COMMON_CONFIG_PY"'
+import hashlib, os, pathlib, stat, subprocess, sys
 wt = sys.argv[1]
 def git(*args):
-    return subprocess.check_output(['git', '-C', wt, *args], stderr=subprocess.DEVNULL)
-common = pathlib.Path(git('rev-parse', '--path-format=absolute', '--git-common-dir').decode().strip())
-gitdir = pathlib.Path(git('rev-parse', '--path-format=absolute', '--git-dir').decode().strip())
+    return subprocess.check_output(["git", "-C", wt, *args], stderr=subprocess.DEVNULL)
+common = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip())
+gitdir = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-dir").decode().strip())
 h = hashlib.sha256()
-def add_file(p):
-    h.update(os.fsencode(str(p)) + b'\0')
+def add_file(p, is_common_cfg=False):
+    h.update(os.fsencode(str(p)) + b"\0")
     try:
-        if p.is_symlink(): h.update(b'link:' + os.fsencode(os.readlink(p)))
-        elif p.is_file(): h.update(str(p.stat().st_mode).encode() + b':' + p.read_bytes())
-        else: h.update(b'missing')
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode):
+            h.update(b"link:" + os.readlink(os.fsencode(p)))
+        elif stat.S_ISREG(st.st_mode):
+            fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as f:
+                fst = os.fstat(f.fileno())
+                if stat.S_ISREG(fst.st_mode):
+                    data = f.read()
+                    if is_common_cfg:
+                        data = common_config_filtered_bytes(data)
+                    h.update(str(fst.st_mode).encode() + b":" + data)
+                else:
+                    h.update(b"unreadable")
+        else:
+            h.update(b"missing")
+    except FileNotFoundError:
+        h.update(b"missing")
     except OSError:
-        h.update(b'unreadable')
-for p in [common / 'config', gitdir / 'config.worktree', common / 'info' / 'attributes']:
+        h.update(b"unreadable")
+add_file(common / "config", True)
+for p in [gitdir / "config.worktree", common / "info" / "attributes"]:
     add_file(p)
-hooks = common / 'hooks'
+hooks = common / "hooks"
 if hooks.is_dir():
     for root_dir, dirs, files in os.walk(hooks):
         dirs.sort()
-        for name in sorted(files): add_file(pathlib.Path(root_dir) / name)
-h.update(git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags'))
+        for name in sorted(files):
+            add_file(pathlib.Path(root_dir) / name)
+h.update(git("for-each-ref", "--format=%(refname) %(objectname)", "refs/tags"))
 try:
-    h.update(git('stash', 'list', '--format=%H'))
+    h.update(git("stash", "list", "--format=%H"))
 except subprocess.CalledProcessError:
     pass
 print(h.hexdigest())
-PY_GUARD
+' "$1"
 }
 
 # 混入の点検（review-history-inspect.py の read_ignore_case）と同じ読み方で、対象リポジトリで有効な core.ignoreCase を返す。

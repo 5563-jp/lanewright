@@ -131,10 +131,12 @@ elapsed=$(( ($(date +%s) - t0) / 60 ))
 # git を 1 回も呼ぶ前に、制御ファイルが変わっていないかを見る（run-gemini.sh の .git ファイルの確認と同じやり方）
 git_fp_after="$(cdx_git_fingerprint 2>/dev/null)" || git_fp_after=ERROR
 if [[ "$git_fp_after" != "$git_fp_before" ]]; then
-  print -- "[run-codex] $(lanes_now) git の制御ファイル（.git・commondir・gitdir・config・config.worktree・hooks）が変わった → git を実行せず停止" >> "$log"
-  print -u2 -- "→ Codex の実行中に git の制御ファイルが変わった。git を実行せず停止（EXIT:4）。$wt/.git と $git_dir・$git_common の中身を手で確かめてから直す"
+  git_ctl_changed="$(lanes_git_ctl_changed "$git_fp_before" "$git_fp_after" 2>/dev/null)" || git_ctl_changed="確認失敗"
+  [[ -n "$git_ctl_changed" ]] || git_ctl_changed="確認失敗"
+  print -- "[run-codex] $(lanes_now) git の制御ファイル（${git_ctl_changed}）が変わった → git を実行せず停止" >> "$log"
+  print -u2 -- "→ Codex の実行中に git の制御ファイル（${git_ctl_changed}）が変わった。git を実行せず停止（EXIT:4）。$wt/.git と $git_dir・$git_common の中身を手で確かめてから直す"
   print -- "EXIT:4" >> "$log"
-  lanes_mark_done 4 "VERDICT: NEEDS_FIX" "git の制御ファイルの変更を検出（git 未実行）"
+  lanes_mark_done 4 "VERDICT: NEEDS_FIX" "git の制御ファイルの変更を検出（${git_ctl_changed}。git 未実行）"
   exit 4
 fi
 head_after="$(git rev-parse --short=12 HEAD)"
