@@ -189,9 +189,9 @@ except ValueError:
     allow = []   # 読めなければ足さない（今までどおり。外を読む許可を広げる側には倒さない）
 if not isinstance(allow, list) or not all(isinstance(a, str) and a.startswith("read_file(/") and a.endswith(")") for a in allow):
     allow = []
-print(json.dumps({"permissions": {"deny": deny, "allow": allow}, "allowNonWorkspaceAccess": False, "enableTerminalSandbox": True,
+sys.stdout.buffer.write((json.dumps({"permissions": {"deny": deny, "allow": allow}, "allowNonWorkspaceAccess": False, "enableTerminalSandbox": True,
                   "toolPermission": "proceed-in-sandbox", "modelProvider": "", "useG1Credits": False},
-                 ensure_ascii=False, separators=(",", ":")))
+                 ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
 PY
 )" || lanes_die "GEMINI_REVIEW_DENY に使えない値がある（カンマ区切りの道具の名前だけ。改行などの制御文字・200 文字を超える項目は書けない）"
 deny_n="$(print -r -- "$gem_settings" | "$LANES_PY" -I -c 'import json, sys; print(len(json.load(sys.stdin)["permissions"]["deny"]))')"
@@ -236,7 +236,7 @@ if (( skip_same )); then
   for f in "$log" "$json" "$err" "$evidence"; do lanes_rotate_log "$f"; done
   [[ "$(rvd_snapshot "$wt")" == "$tree" && "$(review_context)" == "$context" ]] || lanes_die "省略判定中に内容・指示が変化した。再実行する"
   {
-    print -- "## Gemini レビュー証跡（$label）"
+    print -- "## Gemini レビュー証跡（${label}）"
     print -- "- $prev_v"
     print -- "- 対象: $(lanes_git_summary "$wt")"
     print -- "- モード: skip-same-head（前回 round と同じ head ${prev_head:0:12}。レビューしていない）/ round=$round"
@@ -277,8 +277,10 @@ unset gem_help gem_opts
 
 branch="$(git -C "$wt" branch --show-current 2>/dev/null)"; [[ -n "$branch" ]] || branch="(detached)"
 head="$(git -C "$wt" rev-parse --short=12 HEAD)"
-gitdir="$(git -C "$wt" rev-parse --path-format=absolute --git-dir)" || lanes_die "git の管理フォルダを確かめられない: $wt"
-gitcommon="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" || lanes_die "git の管理フォルダを確かめられない: $wt"
+lanes_git_abs_dir "$wt" --git-dir || lanes_die "git の管理フォルダを確かめられない: $wt"
+gitdir="$REPLY"
+lanes_git_abs_dir "$wt" --git-common-dir || lanes_die "git の管理フォルダを確かめられない: $wt"
+gitcommon="$REPLY"
 # サンドボックス内の agy が .git/hooks や設定を書き換えると、ランチャがサンドボックスの外で走らせる git から実行されうる。
 # 管理領域が作業場所・scratch の外にある linked worktree に限る（run-gemini.sh と同じ）
 gitlink="$wt/.git"
@@ -470,8 +472,8 @@ if [[ -n "$GEMINI_MODEL" ]]; then cmd+=(--model "$GEMINI_MODEL"); fi
 if [[ -n "$GEMINI_EFFORT" ]]; then cmd+=(--effort "$GEMINI_EFFORT"); fi
 cmd+=(--output-format stream-json)   # 続けて run_agy_once が --print-timeout（残り時間）・--add-dir（work/）・-p（指示書）を付ける
 if (( dry )); then
-  print -- "[dry-run] series=$series round=$round mode=$mode base=$base prev_head=${prev_head:0:12}（判定 $decided）/ 必須検証の使い回し: $RVD_CHECKS_REUSE"
-  print -- "[dry-run] scratch: $scratch（子が書けるのは work/ だけ: TMPDIR / LANES_SCRATCH / --add-dir。記録の原本は実行ごとの record.*/）/ 拒否の一覧 ${deny_n} 件"
+  print -- "[dry-run] series=$series round=$round mode=$mode base=$base prev_head=${prev_head:0:12}（判定 ${decided}）/ 必須検証の使い回し: $RVD_CHECKS_REUSE"
+  print -- "[dry-run] scratch: ${scratch}（子が書けるのは work/ だけ: TMPDIR / LANES_SCRATCH / --add-dir。記録の原本は実行ごとの record.*/）/ 拒否の一覧 ${deny_n} 件"
   print -- "[dry-run] cd ${(q)wt} && ANTIGRAVITY_HEADLESS=true LANES_SCRATCH=${(q)work} TMPDIR=${(q)work}/ GIT_CONFIG_GLOBAL=${(q)scratch}/gitconfig GIT_OPTIONAL_LOCKS=0 ${(q)cmd[@]} --print-timeout $print_timeout --add-dir ${(q)work} -p \"\$(<${(q)final})\" < /dev/null > ${(q)pjson} 2> ${(q)perr}"
   print -- "[dry-run] 見張り: idle（root agent idle）の後 子が無く json が ${idle_grace} 秒動かなければ止める / 出力 ${noout_sec} 秒なしで EXIT:8 / --print-timeout $print_timeout / 確認間隔 ${poll} 秒"
   print -- "[dry-run] 結合済みプロンプト: $final"
@@ -614,7 +616,7 @@ gem_publish() {
     [[ -f "$rec/$name" ]] || continue
     rm -f -- "$logdir/$name" 2>/dev/null || true
     if [[ -e "$logdir/$name" || -L "$logdir/$name" ]] || ! cp -- "$rec/$name" "$logdir/$name" 2>/dev/null; then
-      print -u2 -- "→ 記録を logs/ へ写せない: $name（原本: $rec/$name）"
+      print -u2 -- "→ 記録を logs/ へ写せない: ${name}（原本: ${rec}/${name}）"
       ok=1
     fi
   done
@@ -640,14 +642,19 @@ gem_after_child() {
   if (( src > states_rc )); then states_rc=$src; fi
   now="$(lanes_git_ctl_fingerprint "$wt" "$gitdir" "$gitcommon" 2>/dev/null)" || now=ERROR
   [[ "$now" != "$git_fp_before" ]] || return 0
+  local changed
+  changed="$(lanes_git_ctl_changed "$git_fp_before" "$now" 2>/dev/null)" || changed="確認失敗"
+  [[ -n "$changed" ]] || changed="確認失敗"
+  # 実行の記録（原本の .json）に最後の応答の本文があれば、git を呼ばずに各行の頭へ「    > 」を付けて（閉じていないコード囲みや判定の行として読まれないように）.log に写す。取れなければそのまま進む
+  lanes_quote_last_response gemini "$pjson" "$plog"
   {
-    print -- "[見張り] $(lanes_now) git の制御ファイル（.git・commondir・gitdir・config・config.worktree・hooks）が変わった → git を実行せず停止"
+    print -- "[見張り] $(lanes_now) git の制御ファイル（${changed}）が変わった → git を実行せず停止"
     print -- "EXIT:4"
     print -- "VERDICT: NEEDS_FIX"
   } >> "$plog"
   gem_publish || true
-  print -u2 -- "→ Gemini レビューの実行中に git の制御ファイルが変わった。git を実行せず停止（EXIT:4）。$wt/.git と $gitdir・$gitcommon の中身を手で確かめてから直す"
-  lanes_mark_done 4 "VERDICT: NEEDS_FIX" "git の制御ファイルの変更を検出（git 未実行）"
+  ( print -u2 -- "→ Gemini レビューの実行中に git の制御ファイル（${changed}）が変わった。git を実行せず停止（EXIT:4）" ) || true
+  lanes_mark_done 4 "VERDICT: NEEDS_FIX" "git の制御ファイルの変更を検出（${changed}。git 未実行）"
   exit 4
 }
 
@@ -742,14 +749,17 @@ if mode == "write":
             f.write(f"[meta] agy が正常に終わっていない（{why}）ため VERDICT は採用しない\n")
             text = response if response.strip() else error
             if text.strip():
-                f.write("\n" + "\n".join("    " + l for l in text.rstrip().splitlines()) + "\n")
-print(f"status={safe(status)}")
-print(f"asks={asks}")
-print(f"violations={len(violations)}")
-print("violation_names=" + ",".join(list(dict.fromkeys(violations))[:5]))
-print(f"invalid={len(invalid)}")
-print("invalid_reasons=" + "・".join(list(dict.fromkeys(invalid))[:3]))
-print("error=" + " ".join(error.split())[:200])
+                f.write("\n" + "\n".join("    > " + l for l in re.split(r"\r\n|\r|\n", text.rstrip("\r\n"))) + "\n")
+summary = "\n".join([
+    f"status={safe(status)}",
+    f"asks={asks}",
+    f"violations={len(violations)}",
+    "violation_names=" + ",".join(list(dict.fromkeys(violations))[:5]),
+    f"invalid={len(invalid)}",
+    "invalid_reasons=" + "・".join(list(dict.fromkeys(invalid))[:3]),
+    "error=" + " ".join(error.split())[:200],
+]) + "\n"
+sys.stdout.buffer.write(summary.encode("utf-8"))
 sys.exit(0 if ok else 3)
 PY
 )" || rc=$?
@@ -770,7 +780,7 @@ states_before="$(rvd_states_snapshot "$logdir")" || lanes_die "レビュー前�
 blocked_before=0; rvd_reuse_blocked "$logdir" && blocked_before=1
 started="$(lanes_now)"; t0=$(date +%s)
 # 見張りの記録の頭（原本の record.<実行ごと>/ に書く。本文は子の後に足す。ここには判定に紛れる語（VERDICT・指摘の印など）を書かない）
-{ print -- "# Gemini の実行記録（$label）"; print -- "started: $started"; } > "$plog"
+{ print -- "# Gemini の実行記録（${label}）"; print -- "started: $started"; } > "$plog"
 
 # レビューの子から push（と fetch）をできなくする（読み取り専用の役。git の通信は要らない）
 lanes_block_git_transport
@@ -898,9 +908,14 @@ snapshot_after="$(rvd_snapshot "$wt")" || snapshot_after=ERROR
 conditions_after="$(review_context)" || conditions_after=ERROR
 # 設定（core.hooksPath など）・hooks・タグ・stash の書き換えも、作業ツリーの変更と同じく不合格にする
 guard_after="$(rvd_git_guard "$wt")" || guard_after=ERROR
+guard_changed=""
+if [[ "$guard_after" == ERROR || "$guard_before" != "$guard_after" ]]; then
+  guard_changed="$(lanes_git_ctl_changed "$guard_before" "$guard_after" 2>/dev/null)" || guard_changed="確認失敗"
+  [[ -n "$guard_changed" ]] || guard_changed="確認失敗"
+fi
 dirty=0
 if [[ "$snapshot_after" == ERROR || "$snapshot_before" != "$snapshot_after" || "$conditions_after" != "$context" \
-    || "$guard_after" == ERROR || "$guard_before" != "$guard_after" ]] || (( state_tampered )); then
+    || -n "$guard_changed" ]] || (( state_tampered )); then
   dirty=1; verdict="VERDICT: NEEDS_FIX"
   [[ "$gate" == STOP_P0P1 ]] || gate=FIX
   (( rc != 0 )) || rc=4
@@ -929,27 +944,27 @@ fi
 gate="$(rvd_escalate "$round" "$verdict" "$gate")"
 
 {
-  print -- "## Gemini レビュー証跡（$label）"
+  print -- "## Gemini レビュー証跡（${label}）"
   print -- "- $verdict"
   print -- "- 対象: $(lanes_git_summary "$wt")"
   print -- "- モード: $mode / base=$base / round=$round"
   lanes_model_effort_evidence gemini-review
   print -- "- 指摘: $sevsum / GATE: $gate"
   [[ "$gate" != ESCALATE ]] || print -- "- 周回の上限（LANES_REVIEW_MAX_ROUNDS=${LANES_REVIEW_MAX_ROUNDS:-5}）を超えた → ここで止めて人に判断を返す（続ける＝直して上限を上げる / 締める＝残りを .lanes/accepted-limitations.md か後回し票へ）"
-  print -- "- 必須検証の成功確認: $checks（仕組みがあると見た項目: ${checks_present:-なし}。その項目の「該当なし（未導入）」・NA は受け付けない）${checks_note:+ → $checks_note}"
+  print -- "- 必須検証の成功確認: ${checks}（仕組みがあると見た項目: ${checks_present:-なし}。その項目の「該当なし（未導入）」・NA は受け付けない）${checks_note:+ → $checks_note}"
   rvd_checks_evidence
   [[ -z "$followups" ]] || print -- "- 元の判定: $raw_verdict / P2/P3 の保存先: $followups"
-  print -- "- 読み取り専用: plan モード・端末サンドボックス・拒否の一覧 ${deny_n} 件（写し: $settings_copy）"
-  print -- "- 監査（実行の記録）: agy の結果 $gstatus（rc=$GEM_RC）/ 質問・承認の道具 ${asks_n} 回 / 禁止の道具 ${viol_n} 件${viol_names:+（$viol_names）} / 記録の形の誤り ${invalid_n} 件"
-  print -- "- 見張り: $stop_line / print-timeout $print_timeout（全体の上限。やり直しには残り時間だけを渡す）"
+  print -- "- 読み取り専用: plan モード・端末サンドボックス・拒否の一覧 ${deny_n} 件（写し: ${settings_copy}）"
+  print -- "- 監査（実行の記録）: agy の結果 ${gstatus}（rc=${GEM_RC}）/ 質問・承認の道具 ${asks_n} 回 / 禁止の道具 ${viol_n} 件${viol_names:+（${viol_names}）} / 記録の形の誤り ${invalid_n} 件"
+  print -- "- 見張り: $stop_line / print-timeout ${print_timeout}（全体の上限。やり直しには残り時間だけを渡す）"
   print -- "- 実行: $started 開始 / 約 ${elapsed} 分 / EXIT:$rc"
-  print -- "- HEAD: $head → $head_after / 内容・履歴・条件の変更検出 $dirty（0=なし、1=あり）"
+  print -- "- HEAD: $head → $head_after / 内容・履歴・条件の変更検出 ${dirty}（0=なし、1=あり）"
   if (( publish_ok )); then
-    print -- "- ログ: $log（本文）/ $json（生）/ $final（渡した全文）。どれも子の終了後に原本（$rec）から写した"
+    print -- "- ログ: ${log}（本文）/ ${json}（生）/ ${final}（渡した全文）。どれも子の終了後に原本（${rec}）から写した"
   else
-    print -- "- ログ: logs/ へ写せなかった → 合格を保存しない（EXIT:3）。原本は $rec にある（渡した全文: $pprompt）。この原本は同じ label で起動し直しても消さない"
+    print -- "- ログ: logs/ へ写せなかった → 合格を保存しない（EXIT:3）。原本は $rec にある（渡した全文: ${pprompt}）。この原本は同じ label で起動し直しても消さない"
   fi
-  print -- "- 作業場所（scratch）: $scratch（子が書けるのは $work だけ。${LANES_BASE_BRANCH:-develop} へのマージ後の cleanup で削除）"
+  print -- "- 作業場所（scratch）: ${scratch}（子が書けるのは $work だけ。${LANES_BASE_BRANCH:-develop} へのマージ後の cleanup で削除）"
 } > "$evidence"
 
 # 本文の後ろに証跡と終了の記録を足す（原本と、写せていれば logs/ の写しの両方）。再利用の記録には原本を保存する
@@ -959,5 +974,10 @@ cat "$evidence"
 final_rc=$rc
 (( rc == 0 )) && rvd_save_state "$logdir" "$series" "$round" "$(git -C "$wt" rev-parse HEAD)" "$verdict" "$gate" "$label" "$context" "$snapshot_after" "$review_base" "$plog" "$pending_note" "$blocking_previous" gemini "$(rvd_stable_ignore_case "$wt" "$ignore_case")"
 (( rc == 0 )) && [[ "$verdict" != "VERDICT: CLEAN" && "$verdict" != "VERDICT: NEEDS_FIX" ]] && final_rc=3   # 完走したのに VERDICT が無い
-lanes_mark_done "$final_rc" "$verdict" "gemini rc=$rc gate=$gate $sevsum"
+done_note="gemini rc=$rc gate=$gate $sevsum"
+if [[ -n "$guard_changed" ]]; then
+  ( print -u2 -- "→ Gemini レビューの実行中に git の管理フォルダ（${guard_changed}）が変わった。不合格（NEEDS_FIX・EXIT:${final_rc}）にする" ) || true
+  done_note+=" / git の管理フォルダの変更を検出（${guard_changed}）"
+fi
+lanes_mark_done "$final_rc" "$verdict" "$done_note"
 exit $final_rc
