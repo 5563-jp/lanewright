@@ -7,7 +7,10 @@
 #     2) 設定キー LANES_CHECK_CMD（例: pnpm lint && pnpm typecheck && pnpm build。bash -c で実行）
 #   確認コマンドには LANES_CHECK_PORT（<port>。画面確認用のサーバーを立てるならこの番号を使う）と
 #   LANES_CHECK_OUTDIR（<outdir>）を渡す。レーンと同じ名前の環境変数（固定の 15 個と LANES_STRIP_ENV_FILE の一覧の名前）は
-#   設定を読む時点で外し、その後に BASH_ENV と ENV も消すため、確認コマンドには渡らない（それらを使う確認は chk-run.sh の外で回す）。
+#   設定を読む時点で外し、その後に BASH_ENV と ENV も消すため、内部の bash と確認コマンドには渡らない
+#   （渡さないので確認の結果に関わらず BASH_ENV・ENV は指紋にも入れず、値が変わっても使い回す。それらを使う確認は chk-run.sh の外で回す。
+#   直接 bash で chk-run.sh を起動した最初の bash が外す前に呼び出し元の BASH_ENV を読む限界は .lanes/accepted-limitations.md）。
+#   確認コマンド自体は外した後の PATH で見つかる bash で実行する。
 #   出力の行は head= / check= / recorded= の形。通ったのに記録しないときは
 #   record=no reason=<uncommitted|unresolvable>（理由の説明）を出す（黙って記録しないままにしない）
 #   確認コマンドは共通監督役（_common.sh の LANES_PROCESS_GUARD）の下で起動し、裏で立てたサーバー等の孫まで回収する
@@ -28,34 +31,128 @@
 #   台帳に無い名前（確認コマンドが読む logs/input.json など）・logs/ の中のフォルダ・リンク・追跡ファイルは今までどおり入力
 #   生成物（dist/ など）の定義は _common.sh の LANES_GENERATED_DIRS / LANES_GENERATED_SUFFIXES / LANES_GENERATED_FILES（cleanup-after-merge.sh と同じもの）
 # 確認済みの記録: ${CHK_CACHE:-${LANES_RUNS_ROOT:-~/dev/_runs}/_chk-cache/passed.tsv}
-#   （tree<TAB>head<TAB>full<TAB>日時<TAB>worktree<TAB>input_fp<TAB>port<TAB>outdir<TAB>外した名前）。port・outdir・外した名前は同じ条件で照合し直すために残す
+#   （tree<TAB>head<TAB>full<TAB>日時<TAB>worktree<TAB>input_fp<TAB>port<TAB>outdir）。port と outdir は同じ条件で照合し直すために残す
 # 問い合わせ（--query）: 確認コマンドを一切実行せず、記録も出力先も作らない（fetch もしない）。skip=same-tree になる条件
 #   （tree・入力の指紋・確認コマンドの指紋）をそのまま使い、記録に残した port と outdir で指紋を計算し直して照合する。
 #   使い回せる: 1 行目 reuse=yes、続けて head= / recorded= / check=（.lanes/check.sh か LANES_CHECK_CMD）を出して exit 0
 #   使えない  : reuse=no reason=<理由> を出して exit 1（no-check / no-record / cache-link / uncommitted / unresolvable / input-changed /
 #               state-error）
 #   使い方の誤り（worktree が無い・git の作業ツリーでない・他の引数と組み合わせた）は exit 2。
-#   一覧（LANES_STRIP_ENV_FILE）の設定誤り・読取失敗・外す対象が readonly で外せないときは、回すときは理由を出して（値は出さず）exit 2、
-#   問い合わせのときは reuse=no reason=state-error（exit 1）で答える。
-#   指紋と記録には環境変数（外した名前と BASH_ENV・ENV を除く）と実際に外した名前の集合（値ではなく名前だけ）が入るので、
-#   親が chk-run.sh を回したのと同じ環境・同じ除外一覧から呼ぶ（レビューランチャも同じ名前を外し、引き継ぎ名も添えて呼ぶ）
+#   一覧（LANES_STRIP_ENV_FILE）の設定誤り・読取失敗・外す対象が readonly で外せないとき・除外集合の計算失敗・内部入口での未除外検出時は、
+#   回すときは理由を出して（値は出さず）exit 2、問い合わせのときは reuse=no reason=state-error（exit 1）で答える。
+#   指紋には環境変数（外した名前を除く。確認コマンドに渡さない BASH_ENV・ENV は指紋にも入れず、値が変わっても使い回す）と
+#   外す名前の集合（値ではなく名前だけ）が入るので、親が chk-run.sh を回したのと同じ環境・同じ除外一覧から呼ぶ
+#   （レビューランチャも同じ名前を外し、引き継いだ名前 LANES_STRIP_ENV_PINNED の集合が「固定の 15 個 ∪ 今の一覧」と違えば input-changed で使い回さない）
 set -u
 # 設定ファイル（LANES_CONF）の LANES_CHECK_CMD / LANES_RUNS_ROOT などを受け取り、あわせてレーンと同じ名前（固定の 15 個と
 # LANES_STRIP_ENV_PINNED・LANES_STRIP_ENV_FILE の一覧の名前）を外すため、公開の入口は毎回必ず /bin/zsh -f で _strip-env.zsh
-# （lanes.env も読む）を通し、除外の後に BASH_ENV・ENV を消してから /bin/bash の内部入口へ引数で移る（環境変数の印で除外を省かない）。
-# 外す前の場所解決はシェル組み込みだけで行い、PATH から補助コマンドを起動しない。呼び出し元の LANES_DIR は確認コマンドの環境に残す。
-# 問い合わせ（--query。下の引数の確かめと同じ形のときだけ）は、一覧の設定誤り・読取失敗・readonly 対象変数を
+# （lanes.env も読む）を通し、除外の後に BASH_ENV・ENV を消してから /bin/bash の内部入口（--_lanes-chk-internal）へ移る。
+# 内部の入口は引数を信用せず（部品の場所や集合を引数で受け取らず）、自分の BASH_SOURCE から置き場所の _strip-env.zsh を /bin/zsh -f で読んで
+# 外すべき名前の集合を求め直し、その名前のどれかまたは BASH_ENV・ENV が自分の環境に残っていれば止める。
+# 外す前と内部の場所解決はシェル組み込みだけで行い、PATH から補助コマンドを起動しない。呼び出し元の LANES_DIR は確認コマンドの環境に残す。
+# 問い合わせ（--query。下の引数の確かめと同じ形のときだけ）は、一覧の設定誤り・読取失敗・readonly 対象変数・集合計算失敗・未除外を
 # reuse=no reason=state-error（exit 1）にする（lanes.env 自体の失敗は exit 2）
 if [ "${1-}" = "--_lanes-chk-internal" ]; then
-  [ $# -ge 3 ] || exit 2
-  lanes_dir=$2
-  stripped_key=$3
-  shift 3
-  unset BASH_ENV ENV CHK_STRIPPED_NAMES
-  case "$lanes_dir" in
-    /*) [ -f "$lanes_dir/_strip-env.zsh" ] || exit 2 ;;
-    *) exit 2 ;;
+  shift
+  _lanes_chk_q=0
+  if [ $# -eq 2 ] && [ -n "$1" ] && [ "$2" = "--query" ]; then
+    _lanes_chk_q=1
+  fi
+  if [ -n "${BASH_ENV+x}" ] || [ -n "${ENV+x}" ]; then
+    if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
+    echo "ERROR: 内部の入口に起動設定（BASH_ENV・ENV）が残っている" >&2; exit 2
+  fi
+  if [ ! -x /bin/zsh ] || [ ! -x /bin/bash ]; then
+    if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
+    echo "共通部品（_strip-env.zsh）または /bin/zsh・/bin/bash が無い" >&2; exit 2
+  fi
+  case "${BASH_SOURCE[0]:-$0}" in
+    */*) _lanes_chk_self=${BASH_SOURCE[0]:-$0} ;;
+    *)   _lanes_chk_self=./${BASH_SOURCE[0]:-$0} ;;
   esac
+  _lanes_chk_rc=0
+  _lanes_chk_meta=$(
+    { compgen -e || true; } | /bin/zsh -fc '
+      typeset -A _in_env=()
+      while IFS= read -r _k; do [[ -n "$_k" ]] && _in_env[$_k]=1; done
+      exec < /dev/null
+      _self="${1:A}"; _q="$2"
+      _dir="${_self:h}"
+      if [[ ! -f "$_dir/_strip-env.zsh" ]]; then
+        [[ "$_q" == 1 ]] && exit 1
+        print -ru2 -- "共通部品（_strip-env.zsh）または /bin/zsh・/bin/bash が無い"; exit 2
+      fi
+      _has_pin="${+_in_env[LANES_STRIP_ENV_PINNED]}"
+      _pin_raw="${LANES_STRIP_ENV_PINNED-}"
+      unset LANES_DIR
+      typeset -g +x LANES_DIR="$_dir"
+      [[ "$_q" == 1 ]] && typeset -g +x LANES_STRIP_ENV_SKIP=1
+      source "$_dir/_strip-env.zsh" || exit 2
+      if [[ "$_q" == 1 ]]; then
+        lanes_strip_env_load 0 2>/dev/null || exit 1
+      fi
+      for _k in BASH_ENV ENV "${LANES_AUTH_ENV_NAMES[@]}"; do
+        if (( ${+_in_env[$_k]} )); then
+          [[ "$_q" == 1 ]] && exit 1
+          print -ru2 -- "ERROR: 外すべき環境変数が残っている（公開の入口を通っていない）: $_k"
+          exit 2
+        fi
+      done
+      _norm_set() {
+        (( $# )) || return 1
+        ( LC_ALL=C; print -r -- "${(j:,:)${(@ou)@}}" ) 2>/dev/null
+      }
+      _s_all="$(_norm_set "${LANES_AUTH_ENV_NAMES[@]}")" || _s_all=""
+      _s_cur="$(_norm_set "${(@)LANES_AUTH_ENV_NAMES[1,15]}" "${LANES_STRIP_ENV_EXTRA[@]}")" || _s_cur=""
+      if [[ -z "$_s_all" || -z "$_s_cur" ]]; then
+        [[ "$_q" == 1 ]] && exit 1
+        print -ru2 -- "ERROR: 外す名前の集合を計算できない"
+        exit 2
+      fi
+      _pin_ok=1
+      if [[ "$_has_pin" == 1 ]]; then
+        typeset -a _pin_names=()
+        for _k in ${(s: :)${_pin_raw//[$'\''\t\r\n'\'']/ }}; do
+          [[ -z "$_k" ]] && continue
+          _lanes_strip_name_ok "$_k" && _pin_names+=("$_k")
+        done
+        if (( ${#_pin_names} )); then
+          _s_pin="$(_norm_set "${_pin_names[@]}")" || {
+            [[ "$_q" == 1 ]] && exit 1
+            print -ru2 -- "ERROR: 外す名前の集合を計算できない"
+            exit 2
+          }
+        else
+          _s_pin=""
+        fi
+        [[ "$_s_pin" == "$_s_cur" ]] || _pin_ok=0
+      fi
+      print -r -- "$_pin_ok"
+      print -r -- "$_s_all"
+      print -r -- "$_dir/END"
+    ' chk-run "$_lanes_chk_self" "$_lanes_chk_q"
+  ) || _lanes_chk_rc=$?
+  if [ "$_lanes_chk_rc" != 0 ]; then
+    if [ "$_lanes_chk_q" = 1 ] && [ "$_lanes_chk_rc" = 1 ]; then
+      echo "reuse=no reason=state-error"; exit 1
+    fi
+    exit 2
+  fi
+  case "$_lanes_chk_meta" in
+    [01]$'\n'*$'\n'/*/END) ;;
+    *)
+      if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
+      echo "ERROR: 外す名前の集合を計算できない" >&2; exit 2 ;;
+  esac
+  _lanes_chk_pin_ok=${_lanes_chk_meta%%$'\n'*}
+  _lanes_chk_rest=${_lanes_chk_meta#*$'\n'}
+  _lanes_chk_stripped=${_lanes_chk_rest%%$'\n'*}
+  lanes_dir=${_lanes_chk_rest#*$'\n'}
+  lanes_dir=${lanes_dir%/END}
+  [ -n "$_lanes_chk_stripped" ] && [ -f "$lanes_dir/_strip-env.zsh" ] || {
+    if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
+    echo "ERROR: 外す名前の集合を計算できない" >&2; exit 2
+  }
 else
   case "${BASH_SOURCE[0]:-$0}" in
     */*) set -- "${BASH_SOURCE[0]:-$0}" "$@" ;;
@@ -73,7 +170,7 @@ else
     set -- "$1" 0 "${@:2}"
   fi
   exec /bin/zsh -fc '
-    set -- "${1:A}" "$2" "${+LANES_DIR}" "${LANES_DIR-}" "${@:3}"
+    set -- "${1:A}" "$2" "${+LANES_DIR}" "${LANES_DIR-}" "${+LANES_STRIP_ENV_PINNED}" "${LANES_STRIP_ENV_PINNED-}" "${@:3}"
     if [[ ! -f "${1:h}/_strip-env.zsh" ]]; then
       [[ "$2" == 1 ]] && { print -r -- "reuse=no reason=state-error"; exit 1; }
       print -u2 -- "共通部品（_strip-env.zsh）または /bin/zsh・/bin/bash が無い"; exit 2
@@ -85,13 +182,11 @@ else
     if [[ "$2" == 1 ]]; then
       lanes_strip_env_load 0 2>/dev/null || { print -r -- "reuse=no reason=state-error"; exit 1; }
     fi
-    set -- "${1:h}" \
-      "$(LC_ALL=C; _a="${(j:,:)${(@ou)LANES_AUTH_ENV_NAMES}}"; set -- "${LANES_AUTH_ENV_NAMES[1,15]}" "${LANES_STRIP_ENV_EXTRA[@]}"; _f="${(j:,:)${(@ou)@}}"; [[ "$_a" == "$_f" ]] && print -r -- "$_a" || print -r -- "$_a|$_f")" \
-      "$1" "$3" "$4" "${@:5}"
-    if [[ "$4" == 1 ]]; then export LANES_DIR="$5"; else unset LANES_DIR; fi
-    [[ "${parameters[BASH_ENV]-}" == *readonly* ]] && typeset -g +x BASH_ENV || unset BASH_ENV
-    [[ "${parameters[ENV]-}" == *readonly* ]] && typeset -g +x ENV || unset ENV
-    exec /bin/bash "$3" --_lanes-chk-internal "$1" "$2" "${@:6}"
+    if [[ "$3" == 1 ]]; then export LANES_DIR="$4"; else unset LANES_DIR; fi
+    if [[ "$5" == 1 ]]; then export LANES_STRIP_ENV_PINNED="$6"; else unset LANES_STRIP_ENV_PINNED; fi
+    if (( ${+BASH_ENV} )); then if [[ "${(t)BASH_ENV}" == *readonly* ]]; then typeset -g +x BASH_ENV; else unset BASH_ENV; fi; fi
+    if (( ${+ENV} )); then if [[ "${(t)ENV}" == *readonly* ]]; then typeset -g +x ENV; else unset ENV; fi; fi
+    exec /bin/bash "$1" --_lanes-chk-internal "${@:7}"
   ' chk-run "$@"
 fi
 usage="使い方: chk-run.sh <worktree> <port> <outdir> [--merge <ref>] [--force] / chk-run.sh <worktree> --query"
@@ -129,24 +224,24 @@ unset LANES_ENTRY_PREFLIGHT LANES_REVIEW_REUSE_CHECKS LANES_REVIEW_REQUIRE_CHECK
 py_fixed=${LANES_PY_FIXED:-}
 unset LANES_PY_FIXED
 cache=${CHK_CACHE:-${LANES_RUNS_ROOT:-$HOME/dev/_runs}/_chk-cache/passed.tsv}
-cache_trimmed=$cache
-while [ "${cache_trimmed%/}" != "$cache_trimmed" ] && [ -n "${cache_trimmed%/}" ]; do
-  cache_trimmed=${cache_trimmed%/}
+_lanes_chk_cache_trimmed=$cache
+while [ "${_lanes_chk_cache_trimmed%/}" != "$_lanes_chk_cache_trimmed" ] && [ -n "${_lanes_chk_cache_trimmed%/}" ]; do
+  _lanes_chk_cache_trimmed=${_lanes_chk_cache_trimmed%/}
 done
-case "$cache_trimmed" in
-  /) cache_parent=/; cache_base=/ ;;
-  */*) cache_parent=${cache_trimmed%/*}; [ -n "$cache_parent" ] || cache_parent=/; cache_base=${cache_trimmed##*/} ;;
-  *) cache_parent=.; cache_base=$cache_trimmed ;;
+case "$_lanes_chk_cache_trimmed" in
+  /) _lanes_chk_cache_parent=/; _lanes_chk_cache_base=/ ;;
+  */*) _lanes_chk_cache_parent=${_lanes_chk_cache_trimmed%/*}; [ -n "$_lanes_chk_cache_parent" ] || _lanes_chk_cache_parent=/; _lanes_chk_cache_base=${_lanes_chk_cache_trimmed##*/} ;;
+  *) _lanes_chk_cache_parent=.; _lanes_chk_cache_base=$_lanes_chk_cache_trimmed ;;
 esac
 if [ "$query" = 1 ]; then
   # 問い合わせは何も作らない。記録のフォルダが無ければ記録も無い（照合の段で no-record）
-  cache_dir=$(cd "$cache_parent" 2>/dev/null && pwd -P) || cache_dir=""
-  [ -z "$cache_dir" ] || cache="$cache_dir/$cache_base"
+  cache_dir=$(cd "$_lanes_chk_cache_parent" 2>/dev/null && pwd -P) || cache_dir=""
+  [ -z "$cache_dir" ] || cache="$cache_dir/$_lanes_chk_cache_base"
 else
-  mkdir -p "$o" "$cache_parent" && touch "$cache" || { echo "出力先またはキャッシュを作成できない" >&2; exit 2; }
+  mkdir -p "$o" "$_lanes_chk_cache_parent" && touch "$cache" || { echo "出力先またはキャッシュを作成できない" >&2; exit 2; }
   o=$(cd "$o" && pwd -P) || { echo "出力先を解決できない: $o" >&2; exit 2; }
-  cache_dir=$(cd "$cache_parent" && pwd -P) || { echo "キャッシュ先を解決できない: $cache" >&2; exit 2; }
-  cache="$cache_dir/$cache_base"
+  cache_dir=$(cd "$_lanes_chk_cache_parent" && pwd -P) || { echo "キャッシュ先を解決できない: $cache" >&2; exit 2; }
+  cache="$cache_dir/$_lanes_chk_cache_base"
 fi
 cd "$wt" || { echo "worktree が無い: $wt" >&2; exit 2; }
 wt=$(pwd -P) || exit 2
@@ -180,7 +275,7 @@ fi
 pick_check() {
   if [ -f "$wt/.lanes/check.sh" ] && [ ! -L "$wt/.lanes/check.sh" ]; then
     check_src=".lanes/check.sh"
-    check_cmd='exec /bin/bash ./.lanes/check.sh'
+    check_cmd='exec bash ./.lanes/check.sh'
   elif [ -n "${LANES_CHECK_CMD:-}" ]; then
     check_src="LANES_CHECK_CMD"
     check_cmd=$LANES_CHECK_CMD
@@ -265,12 +360,12 @@ tree=$(git rev-parse --verify 'HEAD^{tree}' 2>/dev/null) || { echo "tree の取�
 
 # 未追跡ファイルを含む作業ツリー状態と、実行環境・導入済み依存の同一性フィンガープリントを計算する
 read_state() {
-CHK_STRIPPED_NAMES="$stripped_key" "$py" -I - "$wt" "$o" "$cache" "$lanes_dir" "$port" "$generated_def" "${output_names[@]}" <<'PY'
+"$py" -I - "$wt" "$o" "$cache" "$lanes_dir" "$port" "$generated_def" "$_lanes_chk_stripped" "${output_names[@]}" <<'PY'
 import errno, hashlib, os, shutil, stat, subprocess, sys
 
 wt, outdir, cache_path = [os.path.realpath(x) for x in sys.argv[1:4]]
 top_tracked = set(subprocess.check_output(["git", "ls-files", "-z"], cwd=wt).split(b"\0")) - {b""}
-outputs = {os.path.join(outdir, name) for name in sys.argv[7:]} | {cache_path}
+outputs = {os.path.join(outdir, name) for name in sys.argv[8:]} | {cache_path}
 
 def is_internal_artifact(rel_path):
     return (os.fsencode(rel_path) not in top_tracked
@@ -338,13 +433,13 @@ h.update(f"port:{sys.argv[5]}\0".encode())
 h.update(b"outdir:" + os.fsencode(outdir) + b"\0")
 # 確認コマンドの出どころ（.lanes/check.sh か LANES_CHECK_CMD）。中身は作業ツリーと環境変数の照合に含まれる。
 h.update(f"check_src:{os.environ.get('CHK_CHECK_SRC', '')}\0".encode())
-# 実際に外した環境変数名の集合（値ではなく名前だけを正規化したもの）。一覧の変更で古い記録を使い回さない。
-h.update(f"stripped_env:{os.environ.get('CHK_STRIPPED_NAMES', '')}\0".encode())
+# 外す環境変数名の集合（値ではなく名前だけを正規化したもの）。一覧の変更で古い記録を使い回さない。
+h.update(f"stripped_env:{sys.argv[7]}\0".encode())
 # 判定処理が変わったとき、旧条件で作った成功記録を流用しない。
 for name in ("chk-run.sh", "_common.sh", "_strip-env.zsh"):
     with open(os.path.join(sys.argv[4], name), "rb") as source:
         h.update(source.read() + b"\0")
-IGNORE_ENV = {"PWD", "CHK_CHECK_SRC", "CHK_STRIPPED_NAMES", "OLDPWD", "SHLVL", "_", "RANDOM", "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME",
+IGNORE_ENV = {"PWD", "CHK_CHECK_SRC", "OLDPWD", "SHLVL", "_", "RANDOM", "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME",
               # 監督役が起動ごとに振る識別子と、端末・SSH の接続ごとに変わる値。確認結果には影響しない。
               "LANES_PROCESS_TOKEN", "TERM_SESSION_ID", "ITERM_SESSION_ID", "SECURITYSESSIONID",
               "SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "TMUX_PANE", "WINDOWID",
@@ -979,8 +1074,8 @@ export CHK_CHECK_SRC="$check_src"
 if [ "$query" = 1 ]; then
   [ -n "$cache_dir" ] && [ -f "$cache" ] || { echo "reuse=no reason=no-record"; exit 1; }
   [ ! -L "$cache" ] || { echo "reuse=no reason=cache-link"; exit 1; }
-  # 新しい記録から順に、port と outdir の組を重ねずに最大 5 組（旧形式の 6 列・8 列の記録は照合できないので使わない）
-  cands=$(awk -F'\t' -v t="$tree" '$1==t && $3=="full" && NF>=9 {r[++n]=$7 "\t" $8} END{for(i=n;i>=1;i--) if(!s[r[i]]++) print r[i]}' "$cache" | head -5)
+  # 新しい記録から順に、port と outdir の組を重ねずに最大 5 組（旧形式の 6 列の記録は照合できないので使わない）
+  cands=$(awk -F'\t' -v t="$tree" '$1==t && $3=="full" && NF>=8 {r[++n]=$7 "\t" $8} END{for(i=n;i>=1;i--) if(!s[r[i]]++) print r[i]}' "$cache" | head -5)
   [ -n "$cands" ] || { echo "reuse=no reason=no-record"; exit 1; }
   while IFS=$'\t' read -r port o; do
     case "$port" in ''|*[!0-9]*) continue ;; esac
@@ -989,7 +1084,8 @@ if [ "$query" = 1 ]; then
     [ "$(printf '%s\n' "$state_info" | sed -n 's/^dirty=//p' | head -1)" = 0 ] || { echo "reuse=no reason=uncommitted"; exit 1; }
     cache_fp=$(printf '%s\n' "$state_info" | sed -n 's/^cache_fp=//p' | head -1)
     [ -n "$cache_fp" ] || { echo "reuse=no reason=unresolvable"; exit 1; }
-    hit=$(awk -F'\t' -v t="$tree" -v fp="$cache_fp" -v p="$port" -v d="$o" -v sn="$stripped_key" '$1==t && $3=="full" && $6==fp && $7==p && $8==d && $9==sn {l=$0} END{print l}' "$cache")
+    [ "$_lanes_chk_pin_ok" = 1 ] || { echo "reuse=no reason=input-changed"; exit 1; }
+    hit=$(awk -F'\t' -v t="$tree" -v fp="$cache_fp" -v p="$port" -v d="$o" '$1==t && $3=="full" && $6==fp && $7==p && $8==d {l=$0} END{print l}' "$cache")
     if [ -n "$hit" ]; then
       [ "$(git rev-parse --verify HEAD 2>/dev/null)" = "$head" ] || { echo "reuse=no reason=input-changed"; exit 1; }
       # 答える直前に入力（未 commit の変更・依存・確認コマンドの指紋）を取り直し、最初に取ったものと同じかを確かめる
@@ -1026,7 +1122,7 @@ skipall() { echo "check=0 SKIP($1)"; }
 
 # ビルド入力の証明がない差分は、省略せず全検証する。
 if [ "$force" = 0 ] && [ -z "$dirty" ] && [ -n "$input_fp" ] && [ -n "$cache_fp" ]; then
-  hit=$(awk -F'\t' -v t="$tree" -v fp="$cache_fp" -v sn="$stripped_key" '$1==t && $3=="full" && $6==fp && $9==sn{l=$0} END{print l}' "$cache")
+  hit=$(awk -F'\t' -v t="$tree" -v fp="$cache_fp" '$1==t && $3=="full" && $6==fp{l=$0} END{print l}' "$cache")
   if [ -n "$hit" ]; then
     hh=$(printf '%s' "$hit" | cut -f2); hd=$(printf '%s' "$hit" | cut -f4)
     echo "skip=same-tree tree=${tree:0:12} は ${hh:0:7} で確認済み（${hd}）。回すなら --force"
@@ -1077,7 +1173,7 @@ write_out "$o/check-state.json" < /dev/null || exit 1
 # check.log は、監督役ごと書く部品で包む（部品は check.log を標準出力・標準エラーにして監督役を exec するので、$! は監督役の pid のまま。
 # シェルの関数（write_out）を & で呼ぶと $! がサブシェルの pid になり、stop_check が監督役を止められないので、ここだけ直に起動する）
 LANES_CHECK_PORT=$port LANES_CHECK_OUTDIR=$o \
-  "$py" -I -c "$regular_io" write "$o/check.log" "$py" -I -c "$guard" supervise-state "$o/check-state.json" /bin/bash -c "$check_cmd" < /dev/null & pp=$!
+  "$py" -I -c "$regular_io" write "$o/check.log" "$py" -I -c "$guard" supervise-state "$o/check-state.json" bash -c "$check_cmd" < /dev/null & pp=$!
 read_pp_start || true
 r=0
 wait "$pp" || r=$?
@@ -1101,7 +1197,7 @@ if [ $fail = 0 ]; then
 fi
 if [ $fail = 0 ] && [ -z "$dirty" ] && [ -n "$input_fp" ] && [ -n "$cache_fp" ]; then
   kind=full
-  if printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$tree" "$head" "$kind" "$(date '+%Y-%m-%d %H:%M %Z')" "$wt" "$cache_fp" "$port" "$o" "$stripped_key" >> "$cache"; then
+  if printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$tree" "$head" "$kind" "$(date '+%Y-%m-%d %H:%M %Z')" "$wt" "$cache_fp" "$port" "$o" >> "$cache"; then
     echo "recorded=tree ${tree:0:12}（${kind}）"
   else
     echo "確認済みの記録を書けない: $cache" >&2

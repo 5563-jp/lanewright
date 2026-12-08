@@ -608,7 +608,8 @@ rvd_mark_blocked() {   # <logdir> → 0 = logs/ の外の印は置けた（logs/
 # 残っていても、記録と合う。台帳に無い名前のファイル（確認コマンドが読む logs/input.json など）は入力のまま。
 # chk-run.sh も _strip-env.zsh で同じ名前を外すため、外した後の環境のまま問い合わせても親の記録と指紋が合う。
 # 入口（run-review.sh）やランチャが外した名前の集合（LANES_AUTH_ENV_NAMES）も LANES_STRIP_ENV_PINNED で引き継ぎ、
-# 入口が外した直後に一覧ファイルが空になっても集合のずれを検出できるようにする。
+# 引き継いだ集合が「固定の 15 個 ∪ 今の一覧」と違えば使い回さない。/bin/bash を起動する前のサブシェルで BASH_ENV・ENV も外し、
+# キットの問い合わせで起動設定を一度も読ませない。
 # ランチャが固定した python3 も LANES_PY_FIXED で渡す（chk-run.sh は補助処理の Python を選び直さず、環境の指紋からは外す）
 rvd_checks_query() {
   local lanes_dir="$1" wt="$2" out="" rc=0 line
@@ -621,6 +622,8 @@ rvd_checks_query() {
     if (( ${+LANES_AUTH_ENV_NAMES} )); then
       (( ${#LANES_AUTH_ENV_NAMES} )) && export LANES_STRIP_ENV_PINNED="${(j: :)LANES_AUTH_ENV_NAMES}"
     fi
+    if (( ${+BASH_ENV} )); then if [[ "${(t)BASH_ENV}" == *readonly* ]]; then typeset -g +x BASH_ENV; else unset BASH_ENV; fi; fi
+    if (( ${+ENV} )); then if [[ "${(t)ENV}" == *readonly* ]]; then typeset -g +x ENV; else unset ENV; fi; fi
     /bin/bash "$lanes_dir/chk-run.sh" "$wt" --query 2>/dev/null
   )" || rc=$?
   if (( rc == 0 )) && [[ "${${(f)out}[1]:-}" == reuse=yes ]]; then

@@ -253,7 +253,7 @@ zsh lanes/lanes-watch.sh --check
 レビューのたびに、親が同じ HEAD で回した確認（型検査・lint・単体テスト）をレビュアーがもう一度回さないための仕組みです（`LANES_REVIEW_REUSE_CHECKS`。既定 `1`、`0` で問い合わせない）。
 - 出どころは `chk-run.sh` の確認済みの記録（`passed.tsv`）だけです。ランチャが計算した記録で、AI の自己申告は使いません。
 - レビューランチャは子を起動する前に `chk-run.sh <worktree> --query` で問い合わせます。一致条件は `skip=same-tree` と同じ（tree・入力の指紋・確認コマンドの指紋）で、緩めません。
-  入力の指紋には作業ツリー（無視対象のファイルも含む）、環境変数（外した名前と `BASH_ENV`・`ENV` を除く）、および実際に外した名前の集合（値ではなく名前だけ）が入るので、ランチャは scratch や git の通信止めを export する前に、外した後の環境のまま（値を戻さずに、引き継いだ名前も添えて）問い合わせます（`chk-run.sh` も `_strip-env.zsh` で同じ名前を外し `BASH_ENV`・`ENV` を消すため指紋が合います）。**親は `chk-run.sh` とレビューを同じ環境（同じシェル・同じ除外一覧）から呼び、その間に作業ツリーや除外一覧を変えないでください。** 変えると使い回さず、今までどおりレビューの中で回させます（`BASH_ENV`・`ENV` がある環境でも、同じ環境から呼べばそのまま使い回せます）。
+  入力の指紋には作業ツリー（無視対象のファイルも含む）、環境変数（外した名前を除く。内部の `bash` と確認コマンドに渡さない `BASH_ENV`・`ENV` は確認の結果に関わらず指紋にも入れないため、値が変わっても使い回す）、および外す名前の集合（値ではなく名前だけ）が入るので、ランチャは scratch や git の通信止めを export する前に、外した後の環境のまま（値を戻さず、`/bin/bash` を起動する前のサブシェルで `BASH_ENV`・`ENV` も外し、引き継いだ名前も添えて）問い合わせます（`chk-run.sh` も `_strip-env.zsh` で同じ名前を外し `BASH_ENV`・`ENV` を消すため指紋が合い、引き継いだ名前の集合が「固定の 15 個 ∪ 今の一覧」と違えば `input-changed` で使い回しません）。**親は `chk-run.sh` とレビューを同じ環境（同じシェル・同じ除外一覧）から呼び、その間に作業ツリーや除外一覧を変えないでください。** 変えると使い回さず、今までどおりレビューの中で回させます（`BASH_ENV`・`ENV` がある環境でもそのまま使い回せます。直接 `bash` で `chk-run.sh` を起動した最初の `bash` が外す前に呼び出し元の `BASH_ENV` を読む限界は `.lanes/accepted-limitations.md`）。
   ランチャの記録（`logs/` の直下の `.pid`・`.done`・ログ・証跡・起動ログなどのうち、ランチャが台帳 `logs/.lanes-records` に載せた持ち主のもの。7 章の `chk-run.sh`）は指紋に入りません。`detach-run.sh` が起動ログ（`logs/launch.log`）を先に書いても、前のレーンの記録が残っていても、記録と合います。台帳に無い名前のファイル（確認コマンドが読む `logs/input.json` など）は、記録に似た名前でも入力のままです。
   `detach-run.sh` は呼び出し元の環境変数をそのまま起動するコマンドへ渡すので、`detach-run.sh` を挟んで起動しても「同じ環境」として合います（12 章）。
 - 使い回せるとき: 指示書に「必須検証（typecheck / lint / unit）は親が同じ中身で実施済み（chk-run の記録: head・日時・確認コマンドの種類）。回さないこと。確かめたい点は該当テスト 1 本か小さな再現だけ」と入れ、必須検証は済んだものとして判定します（Codex: 成功確認 `COMPLETE` と同じ扱い。Claude: テンプレの「検証 1 に未実施があれば CLEAN を出さない」を適用しない）。レビュアーが自分で回したテストの「失敗」の報告だけは不合格にします。証跡には `- 必須検証: 親の chk-run の記録を使用（head・日時・確認コマンド）` を出します。
@@ -312,7 +312,7 @@ zsh lanes/lanes-watch.sh --check
   1. 対象リポの `.lanes/check.sh`（優先。シンボリックリンクなら使わない。worktree を作業場所にして `bash` で実行）
   2. 設定キー `LANES_CHECK_CMD`（例 `pnpm lint && pnpm typecheck && pnpm build`。`bash -c` で実行）
 - `origin` があれば最初に `git fetch origin` します（失敗すると `fetch=FAIL` で exit 1）。`--merge <ref>` を付けると `<ref>` を取り込んでから確かめます（失敗すると `merge=FAIL` で exit 1）。取り込みで `.lanes/check.sh` が増減したら選び直します。
-- 確認コマンドには環境変数 `LANES_CHECK_PORT`（`<port>`）と `LANES_CHECK_OUTDIR`（`<outdir>`）を渡します。標準出力・標準エラーは `<outdir>/check.log` に残ります。`chk-run.sh` の確認コマンドには、レーンと同じ名前（固定の 15 個と `LANES_STRIP_ENV_FILE` の一覧の名前）の値、および `BASH_ENV`・`ENV` は渡りません（確認の中で要るなら、確認の外で回してください）。呼び出し元の `LANES_DIR` は確認コマンドの環境にそのまま残ります。
+- 確認コマンドには環境変数 `LANES_CHECK_PORT`（`<port>`）と `LANES_CHECK_OUTDIR`（`<outdir>`）を渡します。標準出力・標準エラーは `<outdir>/check.log` に残ります。`chk-run.sh` の確認コマンドには、レーンと同じ名前（固定の 15 個と `LANES_STRIP_ENV_FILE` の一覧の名前）の値、および `BASH_ENV`・`ENV` は渡りません（確認の中で要るなら、確認の外で回してください）。確認コマンド自体は外した後の `PATH` で見つかる `bash` で実行し、呼び出し元の `LANES_DIR` は確認コマンドの環境にそのまま残ります。
 - 出力（`<outdir>` の `fetch.log`・`merge.log`・`check.log`・`check-state.json`）に、普通のファイルでない物（FIFO（名前付きパイプ）・フォルダなど）かハードリンクが前からあれば、何も回さずに exit 2 で止まり、名前を出します。確認済みの記録（`passed.tsv`）が普通のファイルでないときも同じです。出力は待たずに開いて普通のファイルかを確かめてから書くので、確かめた後に FIFO へ差し替えられても止まらず、書かずに失敗で終わります（`fetch=FAIL`・`merge=FAIL`・`check=2` などで exit 1）。
 - **Preview サーバー（画面確認用のサーバー）の起動とポートの確認は `chk-run.sh` ではしません。** 画面の確認が要るなら `.lanes/check.sh` の中で `LANES_CHECK_PORT` を使って立ててください。確認コマンドは共通の監督役（`_common.sh` の `LANES_PROCESS_GUARD`）の下で起動するので、裏で立てたサーバーなどの孫プロセスも、開始時刻を照合して終了時に回収します（回収を確かめられないと非 0）。
 - 出力の行:
@@ -346,17 +346,17 @@ zsh lanes/lanes-watch.sh --check
   たとえば Cloudflare Workers + vinext の構成で、確認コマンドが型の生成（`.cloudflare/types/`・`next-env.d.ts`・`node_modules/.mf/`）・テスト（`node_modules/.vitest-cache/`）・ビルド（`.cloudflare/output/`・`.vinext/`）でこれらを書き直しても、git が無視していれば記録します。
 - 生成物の中のリンク（ビルドが出力の中に依存へのリンクを作る構成。例: `.next/node_modules/<名前>` → `../../node_modules/<名前>`）は、入力のリンクと同じ基準で扱います。作業ツリーの中を指すなら、向き先と行き先の中身を生成物の指紋に入れて記録します（向き先か行き先の中身が変われば使い回しません）。作業ツリーの外（か `.git` の中）を指すリンク・行き先の無いリンク・行き先が普通のファイルでもフォルダでもないリンク（名前付きパイプなど）があるときは、中身を追い切れないので記録しません（`record=no reason=unresolvable（…リンク: <パス>）` にどのリンクかが出ます）。
 - 指紋のためにファイルの中身を読むとき（入力のファイル・追跡ファイル・リンクの行き先・生成物・確認コマンドの実行ファイルとその `#!`・`.lanes/check.sh`）は、待たずに開いてから、開いたものが普通のファイルかを確かめます。普通のファイルかを確かめた直後に FIFO（名前付きパイプ）へ差し替えられても、確認コマンドが名前で呼ぶ実行ファイルが FIFO でも、書き手を待って止まりません。普通のファイルでなければ中身を証明できないので記録しません（`record=no reason=unresolvable（…）` の説明に `読めないファイル: <パス>`・`生成物を読めない`・`.lanes/check.sh を読めない` のどれかが出ます。問い合わせは `reuse=no reason=unresolvable`）。
-- 検証の前後で HEAD・tree・作業ツリー・`input_fp` を照合し、変化が無く通ったときだけ記録します。記録先は `CHK_CACHE`（既定 `$LANES_RUNS_ROOT/_chk-cache/passed.tsv`）。1 行は `tree・head・full・日時・worktree・input_fp・port・outdir・外した名前` のタブ区切りです（port・outdir・外した名前は同じ条件で照合し直すために残します）。
-- 終了コード: 0 = 通った・省略した / 1 = 確認コマンドの失敗・fetch / merge の失敗・検証中の入力の変化・確かめた後に出力が普通のファイルでなくなった / 2 = 使い方の誤り・確認コマンドが未設定・`LANES_STRIP_ENV_FILE` の設定誤りや読取失敗や外す対象の `readonly` 変数・出力先か記録に普通のファイルでない物がある。
+- 検証の前後で HEAD・tree・作業ツリー・`input_fp` を照合し、変化が無く通ったときだけ記録します。記録先は `CHK_CACHE`（既定 `$LANES_RUNS_ROOT/_chk-cache/passed.tsv`）。1 行は `tree・head・full・日時・worktree・input_fp・port・outdir` のタブ区切りです（port と outdir は同じ条件で照合し直すために残します）。
+- 終了コード: 0 = 通った・省略した / 1 = 確認コマンドの失敗・fetch / merge の失敗・検証中の入力の変化・確かめた後に出力が普通のファイルでなくなった / 2 = 使い方の誤り・確認コマンドが未設定・`LANES_STRIP_ENV_FILE` の設定誤りや読取失敗や外す対象の `readonly` 変数・除外集合の計算失敗・内部入口での未除外検出・出力先か記録に普通のファイルでない物がある。
 
 ### `chk-run.sh <worktree> --query`（回さずに、使い回せるかだけ答える）
 - 確認コマンドを一切実行せず、記録・出力先・記録のフォルダを作らず、fetch もしません。`--merge` / `--force` とは組み合わせられません（exit 2）。
 - 一致条件は `skip=same-tree` と同じです（tree・入力の指紋・確認コマンドの指紋）。同じ tree の記録ごとに、その記録の port と outdir で指紋を計算し直して照合します（port・outdir の無い旧形式の記録は使いません）。
 - 使い回せる: 1 行目 `reuse=yes`、続けて `head=<記録の head 12 桁>` / `recorded=<記録の日時>` / `check=<.lanes/check.sh か LANES_CHECK_CMD>` を出して exit 0。
-- 使えない: `reuse=no reason=<理由>` を出して exit 1。理由は `no-check`（確認コマンドが未設定）/ `no-record`（同じ tree の記録が無い。`chk-run.sh` をまだ通していないか、通ったが記録できなかった。後者は `chk-run.sh` が `record=no reason=…` の行に理由を出している）/ `cache-link`（記録がリンク）/ `uncommitted`（未 commit の変更・変更検知を省く設定）/ `unresolvable`（確認コマンドや依存を確実に解決できない）/ `input-changed`（確認コマンド・環境変数・外した名前の集合・依存・ランチャの記録でない無視対象のファイルなどが記録と違う）/ `state-error`（作業ツリーの状態を読めない・`LANES_STRIP_ENV_FILE` の設定誤りや読取失敗・外す対象の `readonly` 変数）。
+- 使えない: `reuse=no reason=<理由>` を出して exit 1。理由は `no-check`（確認コマンドが未設定）/ `no-record`（同じ tree の記録が無い。`chk-run.sh` をまだ通していないか、通ったが記録できなかった。後者は `chk-run.sh` が `record=no reason=…` の行に理由を出している）/ `cache-link`（記録がリンク）/ `uncommitted`（未 commit の変更・変更検知を省く設定）/ `unresolvable`（確認コマンドや依存を確実に解決できない）/ `input-changed`（確認コマンド・環境変数・外す名前の集合・引き継いだ集合と今の一覧の食い違い・依存・ランチャの記録でない無視対象のファイルなどが記録と違う）/ `state-error`（作業ツリーの状態を読めない・`LANES_STRIP_ENV_FILE` の設定誤りや読取失敗・外す対象の `readonly` 変数・除外集合の計算失敗・内部入口での未除外検出）。
 - 使い方の誤り（worktree が無い・git の作業ツリーでない・余計な引数）は exit 2。
-- 入力の指紋と記録には環境変数（外した名前と `BASH_ENV`・`ENV` を除く）と実際に外した名前の集合（値ではなく名前だけ）が入るので、`chk-run.sh` を回したのと同じ環境・同じ除外一覧から呼びます。レビューの入口・ランチャだけが持つ制御の値（`LANES_ENTRY_PREFLIGHT`・`LANES_REVIEW_REUSE_CHECKS`・`LANES_REVIEW_REQUIRE_CHECKS`）は指紋に入れません。
-- 回すときも照合も毎回先頭の `_strip-env.zsh` でレーンと同じ名前を外した後に `BASH_ENV`・`ENV` を消し、外す前の場所解決はシェル組み込みで行い、起動し直すシェルは固定の `/bin/zsh -f`・`/bin/bash` を使います。
+- 入力の指紋には環境変数（外した名前を除く。内部の `bash` と確認コマンドに渡さない `BASH_ENV`・`ENV` は確認の結果に関わらず指紋にも入れないため、値が変わっても使い回す）と外す名前の集合（値ではなく名前だけ）が入るので、`chk-run.sh` を回したのと同じ環境・同じ除外一覧から呼びます。レビューの入口・ランチャだけが持つ制御の値（`LANES_ENTRY_PREFLIGHT`・`LANES_REVIEW_REUSE_CHECKS`・`LANES_REVIEW_REQUIRE_CHECKS`）は指紋に入れません。
+- 回すときも照合も毎回公開入口の `_strip-env.zsh` でレーンと同じ名前を外した後に `BASH_ENV`・`ENV` を消して内部の入口へ移り、内部の入口でも自分の置き場所の `_strip-env.zsh` を読んで除外済みかを確かめます（外す前とキット内部の処理はシェル組み込みと固定の `/bin/zsh -f`・`/bin/bash` を使い、利用者の確認コマンド自体は外した後の `PATH` で見つかる `bash` で実行します）。
 
 ## 8. 全レーンで MCP を使わない
 

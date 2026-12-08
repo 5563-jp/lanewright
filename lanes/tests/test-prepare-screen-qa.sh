@@ -145,7 +145,7 @@ print("CHK_MODE_INVALIDATION_OK")
 #    定義の外（node_modules の中のパッケージ・下の階層の next-env.d.ts・パッケージ配下の node_modules/.vite）の変化は入力の指紋を変える
 with open(chk, "r", encoding="utf-8") as f:
     src = f.read()
-py_code = src.split("\"$py\" -I - \"$wt\" \"$o\" \"$cache\" \"$lanes_dir\" \"$port\" \"$generated_def\" \"${output_names[@]}\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+py_code = src.split("\"$py\" -I - \"$wt\" \"$o\" \"$cache\" \"$lanes_dir\" \"$port\" \"$generated_def\" \"$_lanes_chk_stripped\" \"${output_names[@]}\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
 # 生成物の定義は chk-run.sh と同じ取り方（_common.sh の lanes_generated_def）で受け取る（ここに写しを書かない）
 generated_def = subprocess.check_output(
     ["zsh", "-fc", 'source "$LANES_DIR/_common.sh"; lanes_generated_def'],
@@ -177,7 +177,7 @@ py_pinned = subprocess.check_output(
 assert py_pinned.startswith("/"), "chk-run.sh と同じ python3 を決められない"
 genv = {**env, "LANES_CHECK_CMD": "true", "CHK_CHECK_SRC": "LANES_CHECK_CMD"}
 def gstate():
-    r = subprocess.run([py_pinned, "-I", "-", gwt, out, cache, lanes_dir, "4173", generated_def, *output_names],
+    r = subprocess.run([py_pinned, "-I", "-", gwt, out, cache, lanes_dir, "4173", generated_def, "OPENAI_API_KEY", *output_names],
                        input=py_code, text=True, capture_output=True, env=genv, errors="replace")
     assert r.returncode == 0, r.stderr
     st = dict(line.split("=", 1) for line in r.stdout.strip().splitlines())
