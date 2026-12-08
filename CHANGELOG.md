@@ -6,6 +6,12 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 直したこと / Fixed
+- `lanes/run-gemini.sh`: Gemini の実装レーンの必須検証（`--verify`）が変更を index へ入れる前に回っていたため、レーンが削除したファイルが `git ls-files` に残って一覧を辿るテストが `ENOENT`（`EXIT:7`）になったり、追加した新規ファイルが一覧から漏れたりしていた不具合を直した（Issue #80）。
+  通常終了・異常終了からの救済検証とも、検証の前に保存時と同じ範囲検査と入れ方（`--literal-pathspecs`・NUL 区切りの `git add -A`）で許可範囲の変更を index へ入れてから `--verify` を実行し（検証前の時点で index に既に変更があれば前提崩れとして入れずに `EXIT:4` で停止）、検証成功後は従来どおり範囲と `HEAD` の再確認・最終ステージを経て commit するため、検証コマンドが許可範囲内を書き換えた差分も引き続き保存される。検証の失敗や検証後の範囲・`HEAD` 検査、`COMMIT_MSG.txt` 不備、commit 失敗などで commit しないときは、作業ツリーの変更はそのまま残し、ランチャが index に入れたパスだけを `--literal-pathspecs`・NUL 区切りで開始時の `HEAD` の状態へ戻す（戻しに失敗したときは中身を出さず、`note` と標準エラーにその事実を 1 行足す）。
+  / In `lanes/run-gemini.sh`, fixed a bug where mandatory verification (`--verify`) in Gemini implementation lanes ran before staging changes into the Git index, causing `git ls-files`-based tests to fail with `ENOENT` (`EXIT:7`) on deleted files and to miss newly added files (Issue #80).
+  Both normal runs and rescue verification after abnormal exits now stage allowed changes into the index before running `--verify` using the same scope check and `--literal-pathspecs` NUL-delimited `git add -A` as final staging (stopping with `EXIT:4` without staging if the index already has changes beforehand), and after verification passes still re-check scope and `HEAD` and re-stage before committing so allowed edits made by the verification command continue to be included. When not committing—on verification failure, post-verification scope or `HEAD` failure, missing/invalid `COMMIT_MSG.txt`, or commit failure—working tree changes are preserved and only the paths staged by the launcher are unstaged back to the starting `HEAD` via `--literal-pathspecs` and NUL-delimited pathspecs (if unstaging fails, a single fixed line is appended to `note` and stderr without printing paths or raw Git output).
+
 ## [0.1.20] - 外す環境変数を一覧のファイルで足せるようにし、レーンの AI が秘密を画面へ出しにくくし、指示書の名前のぶつかりで記録を壊さない / Strip extra environment variables listed in a file, keep lane AIs from printing secrets, and stop prompt-name collisions from clobbering records
 
 ### 足したこと / Added

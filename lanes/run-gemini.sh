@@ -7,7 +7,7 @@
 # --allow-path は必須・複数指定可。ファイルは完全一致、末尾 / は配下（フォルダへのリンク自体を変えるときは / を付けない。リンクを除く既存のフォルダに / が無ければ起動前に拒否）。開始時の未保存変更は拒否する。
 # agy には --sandbox / --settings / ANTIGRAVITY_HEADLESS=true を強制し、MCP・秘密を画面に出すコマンド・作業場所外の編集を拒否する。
 # MCP 設定自体の読み込み・接続開始を隔離するものではない。ツール呼び出しの拒否を強制する。
-# Git の書き込みはランチャが担当。今回の COMMIT_MSG.txt と許可範囲の差分だけを、検証成功後に保存する。
+# Git の書き込みはランチャが担当。許可範囲の差分を検証の前に index へ入れて検証し、成功後に今回の COMMIT_MSG.txt と合わせて保存する（未保存時は index を戻す）。
 # agy の書き込み先は worktree と scratch だけ。Git 管理領域（.git 本体・フック・設定）はサンドボックスへ渡さない。
 # 本体 checkout（.git がディレクトリで作業場所の中にある）では起動しない。専用の linked worktree が前提。
 # agy の終了後、ランチャが git を実行する前に worktree の .git ファイル（管理領域への入口）が変わっていないことを確かめる。
@@ -57,7 +57,7 @@ lanes_require_worktree "$wt"
 
 # 保存範囲は文章から推測しない。末尾 / はディレクトリ全体、それ以外は完全一致。
 # 起動前の変更、範囲外の変更、リンクで外へ向く変更は保存しない。Git のパスは NUL 区切りで扱う。
-gem_changes() {   # initial / check / stage。stage も保存直前に同じ検査を行う
+gem_changes() {   # initial / precheck / prestage / check / stage。stage 系も直前に同じ検査を行う
   python3 - "$wt" "$1" "${allowed_paths[@]}" <<'PY'
 import os, subprocess, sys
 from pathlib import Path
@@ -95,18 +95,50 @@ for entry in entries:
         continue
     if mode == 'initial':
         fail('開始時に未保存の変更がある → 起動禁止（変更はそのまま残す）')
+    if mode in ('precheck', 'prestage') and flag not in (' M', ' T', ' D', '??'):
+        fail('index に開始時以外の変更がある → commit しない')
     for p in names:
         if reserved(p) or not allowed(p):
             fail('許可範囲外の変更がある → commit しない')
         if not (root / p).resolve().is_relative_to(root):
             fail('変更ファイルが作業場所の外を指している → commit しない')
         paths.add(p)
-if mode == 'stage' and paths:
-    # パス指定の特殊構文を無効にし、確認した変更だけをステージする。
-    subprocess.run(['git', '-C', wt, '--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-',
-                    '--pathspec-file-nul'], input=b''.join(os.fsencode(p) + b'\0' for p in sorted(paths)), check=True)
-print(len(paths))
+if mode in ('prestage', 'stage'):
+    buf = b''.join(os.fsencode(p) + b'\0' for p in sorted(paths))
+    if buf:
+        indexed = {os.fsdecode(x) for x in subprocess.check_output(['git', '-C', wt, 'ls-files', '-z']).split(b'\0') if x}
+        to_add = [p for p in sorted(paths) if p in indexed or os.path.lexists(root / p)]
+        if to_add:
+            # パス指定の特殊構文を無効にし、確認した変更だけをステージする。
+            subprocess.run(['git', '-C', wt, '--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-',
+                            '--pathspec-file-nul'], input=b''.join(os.fsencode(p) + b'\0' for p in to_add), check=True)
+        sys.stdout.buffer.write(buf)
+else:
+    print(len(paths))
 PY
+}
+typeset -ga staged_paths
+staged_paths=()
+gem_stage() {   # prestage / stage。ランチャが index に入れたパスを staged_paths に控える
+  local raw=""
+  raw="$(gem_changes "$1")" || return 1
+  if [[ -n "$raw" ]]; then
+    staged_paths+=("${(@0)${raw%$'\0'}}")
+    staged_paths=("${(@u)staged_paths}")
+  fi
+  return 0
+}
+gem_unstage() {   # commit しないとき、ランチャが index に入れたパスだけを開始時の HEAD へ戻す（作業ツリーは変えない）
+  (( ${#staged_paths} )) || return 0
+  if printf '%s\0' "${staged_paths[@]}" \
+     | git -C "$wt" --literal-pathspecs reset -q "$head_full_before" --pathspec-from-file=- --pathspec-file-nul >/dev/null 2>&1; then
+    staged_paths=()
+    return 0
+  fi
+  staged_paths=()
+  note="${note:+$note / }検証前の状態へ index を戻せなかった"
+  ( print -u2 -- "[run-gemini] 検証前の状態へ index を戻せなかった（作業ツリーはそのまま）" ) || true
+  return 0
 }
 
 print_timeout="${GEMINI_PRINT_TIMEOUT:-75m}"
@@ -222,7 +254,7 @@ if (( dry )); then
   print -- "[dry-run] cd ${(q)wt} && ANTIGRAVITY_HEADLESS=true TMPDIR=${(q)scratch}/ LANES_SCRATCH=${(q)scratch} GIT_DIR=${(q)gitdir} GIT_WORK_TREE=${(q)wt} GIT_CONFIG_GLOBAL=${(q)scratch}/gitconfig lanes_start_child ${(q)cmd[@]} -p \"\$(<${(q)final})\" < /dev/null > ${(q)json} 2> ${(q)err}"
   print -- "[dry-run] 見張り: idle（root agent idle）の後 子が無く json が ${idle_grace} 秒動かなければ異常終了 / 出力 ${noout_sec} 秒なしで EXIT:8 / --print-timeout $print_timeout / 確認間隔 ${poll} 秒"
   print -- "[dry-run] 必須検証（サンドボックス外・commit 前）: $verify"
-  print -- "[dry-run] 終了後: 子孫を停止 → 書き込み・保存範囲検査 → 必須検証 → 今回の COMMIT_MSG.txt と許可範囲の変更だけを commit（異常終了の救済は EXIT:3・push なし）"
+  print -- "[dry-run] 終了後: 子孫を停止 → 書き込み・保存範囲検査 → 許可範囲の変更を index に入れる → 必須検証（未保存時は index を戻す） → 今回の COMMIT_MSG.txt と許可範囲の変更だけを commit（異常終了の救済は EXIT:3・push なし）"
   exit 0
 fi
 
@@ -517,7 +549,7 @@ run_agy_once "$json" "$err"
 gem_gitlink_check
 run_audit "$json"
 gstatus="$(audit_get status)"; [[ -n "$gstatus" ]] || gstatus="NONE"
-scope_ok=1; changes="$(gem_changes check)" || { scope_ok=0; changes=0; }
+scope_ok=1; changes="$(gem_changes precheck)" || { scope_ok=0; changes=0; }
 # 1 回だけの自動再実行: 見張りで止めていない・差分なし・外への書き込みなし・時間切れではない・一時的なエラー（503 / UNAVAILABLE / stream interrupted）
 if (( ! GEM_IDLE_KILLED && ! GEM_NOOUT && scope_ok && changes == 0 )) && [[ "$gstatus" != "SUCCESS" && "$(audit_get audit_ok)" == 1 ]] \
    && ! grep -q -E '^(outside|suspect)=' "$audit" 2>/dev/null && (( GEM_SECS < 70 * 60 )) \
@@ -531,7 +563,7 @@ if (( ! GEM_IDLE_KILLED && ! GEM_NOOUT && scope_ok && changes == 0 )) && [[ "$gs
   gem_gitlink_check
   run_audit "$json1" "$json"
   gstatus="$(audit_get status)"; [[ -n "$gstatus" ]] || gstatus="NONE"
-  scope_ok=1; changes="$(gem_changes check)" || { scope_ok=0; changes=0; }
+  scope_ok=1; changes="$(gem_changes precheck)" || { scope_ok=0; changes=0; }
 fi
 { print -- ""; print -- "----"; cat "$body_file" 2>/dev/null || print -- "(応答なし)"; print -- ""; } >> "$log"
 
@@ -568,25 +600,29 @@ else
   rc=3; agy_err=1; note="agy が正常完了していない（$gstatus / rc=$GEM_RC / idle=$GEM_IDLE_KILLED）"
 fi
 
-# 検証（サンドボックスの外・commit 前）。Gemini の自己申告は信じない
+# 検証（サンドボックスの外・commit 前）。許可範囲の変更を先に index へ入れてから回し、Gemini の自己申告は信じない
 verify_line="未実施（前段で失敗）"; verified=0
 vlog="$logdir/$label.verify.log"
 if (( rc == 0 || (rc == 3 && changes > 0) )); then
-  lanes_rotate_log "$vlog"
-  vt0=$(date +%s); vrc=0
-  ( cd "$wt" && zsh -c "$verify" ) > "$vlog" 2>&1 || vrc=$?
-  lanes_logdir_check
-  verify_line="EXIT:$vrc（$(( $(date +%s) - vt0 )) 秒）: $verify → $vlog"
-  if (( vrc != 0 )); then
-    if (( agy_err )); then rc=3; note="agy が SUCCESS でない（$gstatus）うえ、検証も失敗（EXIT:$vrc）→ commit していない。$vlog"
-    else rc=7; note="検証が失敗（EXIT:$vrc）→ commit / push していない。$vlog"; fi
+  if (( changes > 0 )) && ! gem_stage prestage; then
+    rc=4; verify_line="未実施（検証前のステージに失敗）"; note="検証前のステージに失敗 → commit しない"
   else
-    verified=1
+    lanes_rotate_log "$vlog"
+    vt0=$(date +%s); vrc=0
+    ( cd "$wt" && zsh -c "$verify" ) > "$vlog" 2>&1 || vrc=$?
+    lanes_logdir_check
+    verify_line="EXIT:$vrc（$(( $(date +%s) - vt0 )) 秒）: $verify → $vlog"
+    if (( vrc != 0 )); then
+      if (( agy_err )); then rc=3; note="agy が SUCCESS でない（$gstatus）うえ、検証も失敗（EXIT:$vrc）→ commit していない。$vlog"
+      else rc=7; note="検証が失敗（EXIT:$vrc）→ commit / push していない。$vlog"; fi
+    else
+      verified=1
+    fi
   fi
 fi
 
 # commit / push（ランチャが行う。Gemini のサンドボックスには Git 管理領域を渡していない）
-commit_line="なし"; push_line="なし"
+commit_line="なし"; push_line="なし"; committed=0
 if (( verified )); then
   # 検証コマンド自身による範囲外の編集も見逃さない。
   changes="$(gem_changes check)" || { rc=4; verified=0; changes=0; note="検証後に許可範囲外の変更を検出 → commit しない"; }
@@ -596,11 +632,13 @@ if (( verified )); then
 fi
 if (( verified && changes > 0 )); then
   if [[ -f "$msgfile" && ! -L "$msgfile" && -s "$msgfile" ]]; then
-    if ! gem_changes stage >/dev/null; then
+    if ! gem_stage stage; then
       rc=4; note="保存対象の最終確認に失敗 → commit しない"
-    elif git diff --cached --quiet; then commit_line="ステージ後に差分なし"
+    elif git diff --cached --quiet; then
+      staged_paths=(); commit_line="ステージ後に差分なし"
     else
       if git commit -q -F "$msgfile"; then
+        committed=1; staged_paths=()
         commit_line="$(git log --format='%h %s' -1)"
         if (( agy_err )); then note+="。検証成功の差分を救済 commit（EXIT:3・push なし）"; fi
       else rc=5; note="git commit に失敗"; fi
@@ -619,6 +657,7 @@ if (( verified && changes > 0 )); then
 elif (( rc == 0 )); then
   note="${note:-変更なし}"
 fi
+if (( ! committed )); then gem_unstage; fi
 
 elapsed=$(( ($(date +%s) - t0) / 60 )); elapsed_s=$(( $(date +%s) - t0 ))
 head_after="$(git rev-parse --short=12 HEAD)"

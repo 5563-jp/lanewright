@@ -19,6 +19,10 @@ export GEM_TEST_GIT="$(command -v git)"
 cat > "$T/bin/git" <<'SH'
 #!/bin/zsh -f
 if [[ "$1" == push ]]; then print -r -- push >> "$GEM_TEST_PUSH"; exit 99; fi
+if [[ "${GEM_TEST_CASE:-}" == unstage_fail && " $* " == *" reset "* ]]; then
+  print -u2 -- 'fatal: secret-unstage-detail owned.txt'
+  exit 128
+fi
 exec "$GEM_TEST_GIT" "$@"
 SH
 chmod +x "$T/bin/git"
@@ -125,13 +129,31 @@ if case == 'active_test':
     os.utime(2, (t, t))
     assert child.wait() == 0
     Path(os.environ['GEM_TEST_CHILD']).write_text('completed')
-elif case in ('change', 'verify_fail', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout', 'denied_with_change', 'denied_change_empty'):
+elif case in ('change', 'verify_fail', 'unstage_fail', 'verify_outside_unstage', 'verify_staged_outside_only', 'verify_head_changed_unstage', 'verify_edits_allowed', 'idle_change', 'idle_stale', 'error_change', 'nonzero_success', 'message_symlink', 'bad_json_change', 'noout', 'denied_with_change', 'denied_change_empty'):
     change()
     if case != 'idle_stale':
         message()
     if case == 'message_symlink':
         (scr/'COMMIT_MSG.txt').unlink()
         (scr/'COMMIT_MSG.txt').symlink_to(Path(os.environ['GEM_TEST_MSG']))
+elif case in ('delete_ls_files', 'idle_delete_ls_files'):
+    Path('owned.txt').unlink(); message()
+elif case == 'add_ls_files':
+    Path('added.txt').write_text('新規追加\n'); message()
+elif case in ('verify_fail_unstage', 'error_verify_fail_unstage'):
+    Path('owned.txt').unlink()
+    Path(':literal.txt').write_text('特殊パス更新\n')
+    Path('space new.txt').write_text('空白入り新規\n')
+    message()
+elif case == 'staged_inside':
+    Path('owned.txt').write_text('既にステージ済み\n')
+    subprocess.run(['git', 'add', 'owned.txt'], check=True)
+    Path('owned.txt').write_text('作業ツリー側\n')
+    message()
+elif case == 'ita_inside':
+    Path('added.txt').write_text('ita\n')
+    subprocess.run(['git', 'add', '-N', 'added.txt'], check=True)
+    message()
 elif case in ('outside_scope', 'staged_outside'):
     change(); Path('other.txt').write_text('範囲外\n'); message()
     if case == 'staged_outside': subprocess.run(['git','add','other.txt'],check=True)
@@ -204,14 +226,14 @@ elif case == 'retry':
     # 再試行前に退避されたメッセージを利用せず、書かないまま終了する。
 if case in ('noout', 'noout_links'):
     time.sleep(15); sys.exit(0)
-result('ERROR' if case in ('idle_nochange', 'idle_change', 'idle_stale', 'error_change', 'log_link_idle') else 'SUCCESS')
+result('ERROR' if case in ('idle_nochange', 'idle_change', 'idle_delete_ls_files', 'idle_stale', 'error_change', 'error_verify_fail_unstage', 'log_link_idle') else 'SUCCESS')
 if case == 'active_test': os.utime(1, (t, t))
-if case in ('idle_nochange', 'idle_change', 'idle_stale', 'log_link_idle'):
+if case in ('idle_nochange', 'idle_change', 'idle_delete_ls_files', 'idle_stale', 'log_link_idle'):
     print('root agent idle', file=sys.stderr, flush=True); time.sleep(8)
 if case in ('bad_json','bad_json_change'): print('{broken',flush=True)
 if case == 'blank': print('',flush=True)
 if case == 'missing_log': Path('logs/test.json').unlink()
-if case in ('error_change','nonzero_success'): sys.exit(1)
+if case in ('error_change','error_verify_fail_unstage','nonzero_success'): sys.exit(1)
 PY
 chmod +x "$GEMINI_BIN"
 print -r -- '担当の修正だけを行う。' > "$T/prompt.md"
@@ -274,7 +296,7 @@ run() {
   local -a push_args
   push_args=(--no-push)
   # 異常終了からの救済は、既定の push 有効状態でもローカル保存だけに留まる。
-  case "$GEM_TEST_CASE" in idle_change|error_change|nonzero_success|denied_change_empty) push_args=() ;; esac
+  case "$GEM_TEST_CASE" in idle_change|idle_delete_ls_files|error_change|error_verify_fail_unstage|nonzero_success|denied_change_empty) push_args=() ;; esac
   actual=0
   rm -f -- "$GEM_TEST_STARTED" "$GEM_TEST_STARTED.tmp"
   zsh "$LANES_DIR/run-gemini.sh" "$repo" "$T/prompt.md" test --verify "$verify_cmd" "${scope[@]}" "${push_args[@]}" "$@" > "$T/$GEM_TEST_CASE.log" 2>&1 || actual=$?
@@ -369,6 +391,8 @@ setup nochange_verify_fail; verify_cmd='exit 9'; run 7; unchanged
 setup change; run 0; committed
 [[ "$(git -C "$repo" show --pretty= --name-only HEAD)" == owned.txt ]] || fail '無関係な変更を保存'
 setup verify_fail; verify_cmd='exit 9'; run 7; unchanged
+git -C "$repo" diff --cached --quiet || fail 'verify_fail で index が検証前の状態に戻っていない'
+[[ "$(< "$repo/owned.txt")" == '更新' ]] || fail 'verify_fail で作業ツリーの変更が失われた'
 setup outside_scope; run 4; unchanged
 setup staged_outside; run 4; unchanged
 setup verify_outside; verify_cmd='printf changed > other.txt'; run 4; unchanged
@@ -410,6 +434,7 @@ archived=("$scratch"/COMMIT_MSG.prev-*.txt(N))
 setup error_change; run 3; committed
 setup nonzero_success; run 3; committed
 setup message_symlink; run 5; unchanged
+git -C "$repo" diff --cached --quiet || fail 'message_symlink で index が検証前の状態に戻っていない'
 setup retry; run 5; unchanged
 [[ -f "$repo/logs/test.try1.json" && ! -e "$scratch/COMMIT_MSG.txt" ]] || fail '再試行の古いメッセージを再利用'
 # 時計と両ログの更新時刻を同じ固定基準にそろえ、子が生きたまま idle 猶予（10 秒）超過の停止判定を 1 回通してから解放する
@@ -460,6 +485,77 @@ run 2; unchanged
 [[ ! -e "$GEM_TEST_DEPS" ]] || { cat "$GEM_TEST_DEPS" >&2; fail '外向きの packages/ で依存の導入を動かした'; }
 grep -q '依存の導入先が worktree の外' "$T/deps_outside.log" || fail '止めた理由が出ていない'
 unset GEM_TEST_DEPS
+# Issue #80: 必須検証の前に許可範囲の変更を index に入れ、未 commit 時は入れた分だけを index から戻す
+setup dry_run_order
+actual=0
+zsh "$LANES_DIR/run-gemini.sh" "$repo" "$T/prompt.md" test --verify 'true' --allow-path owned.txt --no-push --dry-run > "$T/dry_run_order.log" 2>&1 || actual=$?
+[[ "$actual" == 0 && ! -e "$GEM_TEST_STARTED" ]] || fail "dry_run_order: EXIT:$actual"
+grep -q '\[dry-run\] 終了後: .*許可範囲の変更を index に入れる → 必須検証.*commit' "$T/dry_run_order.log" \
+  || fail 'dry-run の終了後手順が新しい順番（index に入れる → 必須検証 → commit）になっていない'
+count=$((count + 1)); print -r -- "ok $count dry_run_order EXIT:$actual"
+
+ls_files_open_all='python3 -I -c "import os, subprocess; [open(os.fsdecode(p), \"rb\").close() for p in subprocess.check_output([\"git\", \"ls-files\", \"-z\"]).split(b\"\\0\") if p]"'
+setup delete_ls_files; verify_cmd="$ls_files_open_all"; run 0; committed
+[[ ! -e "$repo/owned.txt" ]] && ! git -C "$repo" ls-tree -r --name-only HEAD | grep -qx 'owned.txt' \
+  || fail '削除したファイルが commit で消えていない'
+setup idle_delete_ls_files; verify_cmd="$ls_files_open_all"; run 3; committed
+! git -C "$repo" ls-tree -r --name-only HEAD | grep -qx 'owned.txt' \
+  || fail '救済保存で削除したファイルが commit で消えていない'
+
+setup add_ls_files; scope=(--allow-path added.txt); verify_cmd='git ls-files --error-unmatch added.txt >/dev/null'; run 0; committed
+[[ "$(git -C "$repo" show --pretty= --name-only HEAD)" == added.txt ]] || fail '新規ファイルが commit に入っていない'
+
+verify_check_staged_then_fail='
+  ! git ls-files --error-unmatch owned.txt >/dev/null 2>&1 || exit 21
+  git ls-files --error-unmatch "space new.txt" >/dev/null 2>&1 || exit 22
+  ! git --literal-pathspecs diff --cached --quiet -- :literal.txt || exit 23
+  : > "$LANES_SCRATCH/saw_staged"
+  exit 9
+'
+for uf_case in verify_fail_unstage error_verify_fail_unstage; do
+  setup "$uf_case"
+  scope=(--allow-path owned.txt --allow-path :literal.txt --allow-path 'space new.txt')
+  verify_cmd="$verify_check_staged_then_fail"
+  want_rc=7; [[ "$uf_case" == error_verify_fail_unstage ]] && want_rc=3
+  run "$want_rc"; unchanged
+  [[ -f "$scratch/saw_staged" ]] || fail "$uf_case: 検証中に変更が index に入っていなかった"
+  git -C "$repo" diff --cached --quiet || fail "$uf_case: 検証失敗後に index が検証前の状態へ戻っていない"
+  [[ -z "$(git -C "$repo" --literal-pathspecs ls-files -- 'space new.txt')" ]] || fail "$uf_case: 新規ファイルが index に残っている"
+  [[ ! -e "$repo/owned.txt" && "$(< "$repo/:literal.txt")" == '特殊パス更新' && "$(< "$repo/space new.txt")" == '空白入り新規' ]] \
+    || fail "$uf_case: 作業ツリーの変更が保たれていない"
+done
+
+setup verify_outside_unstage; verify_cmd='! git diff --cached --quiet -- owned.txt && printf changed > other.txt'; run 4; unchanged
+git -C "$repo" diff --cached --quiet || fail 'verify_outside_unstage: 検証後の範囲外停止で index が戻っていない'
+[[ "$(< "$repo/owned.txt")" == '更新' ]] || fail 'verify_outside_unstage: 作業ツリーの変更が消えた'
+
+setup verify_staged_outside_only; verify_cmd='printf changed > other.txt && git add other.txt'; run 4; unchanged
+git -C "$repo" diff --cached --quiet -- owned.txt || fail 'verify_staged_outside_only: ランチャが入れた owned.txt が index から戻っていない'
+! git -C "$repo" diff --cached --quiet -- other.txt || fail 'verify_staged_outside_only: ランチャが入れていない other.txt の index まで戻した'
+
+setup verify_head_changed_unstage; verify_cmd='git commit --only --allow-empty -qm "test: 検証中の HEAD 変更"'; run 4
+[[ "$(git -C "$repo" rev-list --count HEAD)" == 3 ]] || fail 'verify_head_changed_unstage: HEAD 変更後に保存した'
+git -C "$repo" diff --cached "$before" --quiet && git -C "$repo" diff --cached --quiet \
+  || fail 'verify_head_changed_unstage: HEAD 変更停止で index が戻っていない'
+[[ "$(< "$repo/owned.txt")" == '更新' ]] || fail 'verify_head_changed_unstage: 作業ツリーの変更が消えた'
+
+setup verify_edits_allowed; verify_cmd='! git diff --cached --quiet -- owned.txt && printf "整形済み\n" > owned.txt'; run 0; committed
+[[ "$(git -C "$repo" show HEAD:owned.txt)" == '整形済み' ]] || fail '検証コマンドが許可範囲内を書き換えた差分が commit に入っていない'
+
+setup staged_inside; run 4; unchanged
+[[ ! -e "$scratch/verified" ]] || fail '検証前の index に変更がある前提崩れで検証へ進んだ'
+[[ "$(git -C "$repo" show :owned.txt)" == '既にステージ済み' && "$(< "$repo/owned.txt")" == '作業ツリー側' ]] \
+  || fail '前提崩れ時に既存の index または作業ツリーを書き換えた'
+
+setup ita_inside; scope=(--allow-path added.txt); run 4; unchanged
+[[ ! -e "$scratch/verified" ]] || fail '検証前の intent-to-add を検出せず検証へ進んだ'
+
+setup unstage_fail; verify_cmd='exit 9'; run 7; unchanged
+grep -q '検証前の状態へ index を戻せなかった' "$repo/logs/test.done" \
+  && grep -q '検証前の状態へ index を戻せなかった' "$T/unstage_fail.log" \
+  || fail 'index の戻し失敗が note と標準エラーに記録されていない'
+! grep -q 'secret-unstage-detail' "$repo/logs/test.done" "$T/unstage_fail.log" "$repo/logs/test.evidence.md" \
+  || fail 'index の戻し失敗時に生のエラー中身を出力した'
 # 読むだけの許可（lanes_gemini_read_allow）: 作り物のホームで、スキルの形をした実体のフォルダだけが入る
 H="$T/home"; SK="$H/.gemini/antigravity-cli/skills"; RL="$T/real"
 mkdir -p "$SK" "$RL/good" "$RL/nofile" "$RL/a(b)" "$H/.gemini" "$T/wtparent/wt"
