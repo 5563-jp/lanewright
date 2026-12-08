@@ -1098,7 +1098,8 @@ if mode == "followups":
 # 同じ宣言の NO が 1 行でもある場合や、コードの囲みが閉じていない場合は解消扱いにしない。
 if mode in ("resolved", "resolved_blocking"):
     tag = "RESOLVED_PREVIOUS_FINDINGS" if mode == "resolved" else "RESOLVED_PREVIOUS_BLOCKING"
-    decls = [m[1] for line in lines if (m := re.fullmatch(rf"{tag}:\s*(YES|NO)", line))]
+    matches = [re.fullmatch(rf"{tag}:[ \t]*(YES|NO)", line) for line in lines]
+    decls = [m[1] for m in matches if m]
     print("YES" if decls and all(v == "YES" for v in decls) and fence is None else "NO")
     sys.exit(0)
 text = "\n".join(lines)

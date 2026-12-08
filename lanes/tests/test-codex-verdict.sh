@@ -226,6 +226,9 @@ parse_case resolved_blocking NO  "RESOLVED_PREVIOUS_FINDINGS: YES${nl}VERDICT: C
 parse_case resolved_blocking NO  "VERDICT: CLEAN"
 # 両方の宣言で、VERDICT の位置や説明中の名前への言及に左右されず独立行を読み、同一行の飾り・囲み・独立した NO は解消扱いにしない（Issue #116）。
 decl_tab=$'\t'
+decl_u3000="$(printf '\xe3\x80\x80')"
+decl_u00a0="$(printf '\xc2\xa0')"
+decl_u2028="$(printf '\xe2\x80\xa8')"
 for decl_mode decl_tag in resolved RESOLVED_PREVIOUS_FINDINGS resolved_blocking RESOLVED_PREVIOUS_BLOCKING; do
   # 明示 VERDICT 行を出さない Codex の応答（No issues found.）や、VERDICT の前の任意位置にある独立行の宣言は YES
   parse_case "$decl_mode" YES "全件の解消を確認${nl}${decl_tag}: YES${nl}No issues found."
@@ -247,6 +250,16 @@ for decl_mode decl_tag in resolved RESOLVED_PREVIOUS_FINDINGS resolved_blocking 
   parse_case "$decl_mode" NO  "${decl_tab}${decl_tag}: YES${nl}VERDICT: CLEAN"
   parse_case "$decl_mode" NO  "  ${decl_tab}${decl_tag}: YES${nl}VERDICT: CLEAN"
   parse_case "$decl_mode" NO  "${decl_tag}: YES（全件確認済み）${nl}VERDICT: CLEAN"
+  # コロンの後の空白は半角空白・タブ・空白なしだけを受理し、全角空白（U+3000）・改行しない空白（U+00A0）・行区切り（U+2028）は拒否する
+  parse_case "$decl_mode" YES "${decl_tag}: YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "${decl_tag}:${decl_tab}YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" YES "${decl_tag}:YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}${decl_tag}:${decl_tab}NO${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}: YES${nl}${decl_tag}:NO${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}:${decl_u3000}YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}:${decl_u00a0}YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}:${decl_u2028}YES${nl}VERDICT: CLEAN"
+  parse_case "$decl_mode" NO  "${decl_tag}: ${decl_u3000}YES${nl}VERDICT: CLEAN"
 done
 # 両方の宣言が同じ本文にあるときは、順序にかかわらずそれぞれの宣言を別々に確かめる（Issue #116）。
 for both_body in \
@@ -1322,6 +1335,43 @@ if (( issue103_rc == 0 )); then
   pass=$(( pass + 1 )); print -- "ok   issue103-codex-warning-and-reasons"
 else
   fail=$(( fail + 1 )); print -- "FAIL issue103-codex-warning-and-reasons"
+fi
+# Issue #116: lanes_parse_review の埋め込み Python（PYREVIEW）が Python 3.7 で構文エラーにならないこと（:= を戻すと赤になること）
+py37_rc=0
+"$LANES_PY" -I - "$LANES_DIR/_common.sh" <<'PY_PARSE_REVIEW_PY37' || py37_rc=$?
+import ast, pathlib, re, sys
+
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+matches = re.findall(r"(?ms)<<'PYREVIEW'\n(.*?)\nPYREVIEW$", text)
+assert len(matches) == 1 and "RESOLVED_PREVIOUS_BLOCKING" in matches[0], len(matches)
+py_src = matches[0]
+
+def is_py37_syntax(src):
+    kw = {"feature_version": (3, 7)} if sys.version_info >= (3, 8) else {}
+    try:
+        tree = ast.parse(src, **kw)
+    except SyntaxError:
+        return False
+    # Python 3.9 の ast.parse(..., feature_version=(3, 7)) は NamedExpr（:=）・位置専用引数・緩和デコレータを
+    # SyntaxError にしない（3.10 以降では ast.parse 自体が拒否する）ため、AST ノードでも併せて拒否する。
+    named_expr = getattr(ast, "NamedExpr", ())
+    for node in ast.walk(tree):
+        if named_expr and isinstance(node, named_expr):
+            return False
+        if isinstance(node, ast.arguments) and getattr(node, "posonlyargs", ()):
+            return False
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if any(not isinstance(d, (ast.Name, ast.Attribute, ast.Call)) for d in node.decorator_list):
+                return False
+    return True
+
+assert is_py37_syntax(py_src), "PYREVIEW に Python 3.8 以上の構文がある"
+assert not is_py37_syntax(py_src + "\n_probe = [m for line in lines if (m := line)]\n"), ":= を検出できていない"
+PY_PARSE_REVIEW_PY37
+if (( py37_rc == 0 )); then
+  pass=$(( pass + 1 )); print -- "ok   pyreview-py37-syntax"
+else
+  fail=$(( fail + 1 )); print -- "FAIL pyreview-py37-syntax"
 fi
 print -- "---- $pass passed, $fail failed"
 (( fail == 0 ))
