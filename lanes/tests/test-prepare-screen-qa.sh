@@ -105,14 +105,6 @@ import os, subprocess, sys
 
 lanes_dir, root = sys.argv[1:3]
 chk = os.path.join(lanes_dir, "chk-run.sh")
-with open(chk, "r", encoding="utf-8") as f:
-    src = f.read()
-py_code = src.split("\"$py\" -I - \"$wt\" \"$o\" \"$cache\" \"$lanes_dir\" \"$port\" \"$generated_def\" \"${output_names[@]}\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-# 生成物の定義は chk-run.sh と同じ取り方（_common.sh の lanes_generated_def）で受け取る（ここに写しを書かない）
-generated_def = subprocess.check_output(
-    ["zsh", "-fc", 'source "$LANES_DIR/_common.sh"; lanes_generated_def'],
-    env={**os.environ, "LANES_DIR": lanes_dir}, text=True, stderr=subprocess.DEVNULL).rstrip("\n")
-assert generated_def.split("\n")[0].split(), "生成物の定義を _common.sh から読めない"
 
 wt = os.path.join(root, "chk-wt")
 out = os.path.join(root, "chk-out")
@@ -135,29 +127,14 @@ with open(tool, "w") as f:
 os.chmod(tool, 0o755)
 subprocess.run(["git", "add", ".gitignore", "package.json"], cwd=wt, check=True)
 subprocess.run(["git", "commit", "-qm", "init"], cwd=wt, check=True)
-head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=wt, text=True).strip()
-tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=wt, text=True).strip()
 
-# LANES_CHK_ENV_LOADED=1: chk-run.sh が lanes.env を読み直さないようにし、指紋を先に計算したときと同じ環境で動かす
-env = {**os.environ, "CHK_CACHE": cache, "LANES_CHECK_CMD": "./node_modules/.bin/cli", "CHK_CHECK_SRC": "LANES_CHECK_CMD", "LANES_CHK_ENV_LOADED": "1"}
-output_names = ["fetch.log", "merge.log", "check.log", "check-state.json"]
-# 指紋は chk-run.sh と同じ python3（_common.sh の lanes_python_pin が固定する実体）で計算する。
-# PATH の python3 をそのまま呼ぶと、入口のプログラム（macOS の /usr/bin/python3 など）が環境変数を足して、指紋が chk-run.sh の計算と食い違う
-py_pinned = subprocess.check_output(
-    ["zsh", "-fc", 'source "$LANES_DIR/_common.sh" && lanes_python_pin "$1" && print -r -- "$LANES_PY"', "chk-run", wt],
-    env={**os.environ, "LANES_DIR": lanes_dir}, text=True, stderr=subprocess.DEVNULL).strip()
-assert py_pinned.startswith("/"), "chk-run.sh と同じ python3 を決められない"
-r_fp = subprocess.run(
-    [py_pinned, "-I", "-", wt, out, cache, lanes_dir, "4173", generated_def, *output_names],
-    input=py_code, text=True, capture_output=True, env=env, errors="replace"
-)
-assert r_fp.returncode == 0, r_fp.stderr
-info = dict(line.split("=", 1) for line in r_fp.stdout.strip().splitlines())
-with open(cache, "w") as f:
-    f.write(f"{tree}\t{head}\tfull\t2026-11-06 05:59 JST\t{wt}\t{info['cache_fp']}\n")
+# 1 回目は本物の chk-run.sh で成功させて記録を作り、2 回目で skip=same-tree、3 回目で chmod -x 後の再実行失敗（check=126）を確かめる
+env = {**os.environ, "CHK_CACHE": cache, "LANES_CHECK_CMD": "./node_modules/.bin/cli"}
+r_rec = subprocess.run(["bash", chk, wt, "4173", out], env=env, text=True, capture_output=True, errors="replace")
+assert r_rec.returncode == 0 and "skip=same-tree" not in r_rec.stdout and "check=0（LANES_CHECK_CMD）" in r_rec.stdout and "recorded=tree " in r_rec.stdout, f"expected record: {r_rec.stdout} {r_rec.stderr}"
 
 r_skip = subprocess.run(["bash", chk, wt, "4173", out], env=env, text=True, capture_output=True, errors="replace")
-assert r_skip.returncode == 0 and "skip=same-tree" in r_skip.stdout, f"expected skip: {r_skip.stdout}"
+assert r_skip.returncode == 0 and "skip=same-tree" in r_skip.stdout, f"expected skip: {r_skip.stdout} {r_skip.stderr}"
 
 os.chmod(tool, 0o644)
 r_noskip = subprocess.run(["bash", chk, wt, "4173", out], env=env, text=True, capture_output=True, errors="replace")
@@ -166,6 +143,15 @@ print("CHK_MODE_INVALIDATION_OK")
 
 # 3. 生成物の定義（_common.sh）の分け方: 生成物の中身の変化は生成物の指紋（cache_fp の後半）だけを変え、入力の指紋（fp）は変えない。
 #    定義の外（node_modules の中のパッケージ・下の階層の next-env.d.ts・パッケージ配下の node_modules/.vite）の変化は入力の指紋を変える
+with open(chk, "r", encoding="utf-8") as f:
+    src = f.read()
+py_code = src.split("\"$py\" -I - \"$wt\" \"$o\" \"$cache\" \"$lanes_dir\" \"$port\" \"$generated_def\" \"$_lanes_chk_stripped\" \"${output_names[@]}\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+# 生成物の定義は chk-run.sh と同じ取り方（_common.sh の lanes_generated_def）で受け取る（ここに写しを書かない）
+generated_def = subprocess.check_output(
+    ["zsh", "-fc", 'source "$LANES_DIR/_common.sh"; lanes_generated_def'],
+    env={**os.environ, "LANES_DIR": lanes_dir}, text=True, stderr=subprocess.DEVNULL).rstrip("\n")
+assert generated_def.split("\n")[0].split(), "生成物の定義を _common.sh から読めない"
+output_names = ["fetch.log", "merge.log", "check.log", "check-state.json"]
 gwt = os.path.join(root, "gen-wt")
 os.makedirs(gwt)
 subprocess.run(["git", "init", "-q"], cwd=gwt, check=True)
@@ -184,9 +170,14 @@ for rel in generated + inputs:
     os.makedirs(os.path.dirname(os.path.join(gwt, rel)), exist_ok=True)
     with open(os.path.join(gwt, rel), "w") as f:
         f.write("v1\n")
-genv = {**env, "LANES_CHECK_CMD": "true"}
+# 指紋は chk-run.sh と同じ python3（_common.sh の lanes_python_pin が固定する実体）で計算する
+py_pinned = subprocess.check_output(
+    ["zsh", "-fc", 'source "$LANES_DIR/_common.sh" && lanes_python_pin "$1" && print -r -- "$LANES_PY"', "chk-run", gwt],
+    env={**os.environ, "LANES_DIR": lanes_dir}, text=True, stderr=subprocess.DEVNULL).strip()
+assert py_pinned.startswith("/"), "chk-run.sh と同じ python3 を決められない"
+genv = {**env, "LANES_CHECK_CMD": "true", "CHK_CHECK_SRC": "LANES_CHECK_CMD"}
 def gstate():
-    r = subprocess.run([py_pinned, "-I", "-", gwt, out, cache, lanes_dir, "4173", generated_def, *output_names],
+    r = subprocess.run([py_pinned, "-I", "-", gwt, out, cache, lanes_dir, "4173", generated_def, "OPENAI_API_KEY", *output_names],
                        input=py_code, text=True, capture_output=True, env=genv, errors="replace")
     assert r.returncode == 0, r.stderr
     st = dict(line.split("=", 1) for line in r.stdout.strip().splitlines())

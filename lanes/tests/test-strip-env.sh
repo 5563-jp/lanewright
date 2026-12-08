@@ -1,5 +1,5 @@
 #!/bin/zsh -f
-# LANES_STRIP_ENV_FILE（起動時に外す環境変数名の一覧ファイル）のテスト（Issue #105）。
+# LANES_STRIP_ENV_FILE（起動時に外す環境変数名の一覧ファイル）と chk-run.sh 共通除外・非復元のテスト（Issue #105・#114）。
 # env -i の隔離環境の下で、ダミーの名前と作り物の値だけを使って確かめる（本物の CLI・ネットワークには触らない）。
 set -euo pipefail
 source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
@@ -302,8 +302,8 @@ done
 chmod 600 "$unreadable" 2>/dev/null || true
 pass "64 KiB 以下（リンク含む）は読め、不在・フォルダ・FIFO・64 KiB 超過・権限なしは待たずに CLI 未起動で EXIT:2 を残し固定 15 個は外す"
 
-# ---- 5. lanes_restore_caller_auth_env での復元と、レビューにおける親の chk-run 記録の使い回し ----
-restore_out="$(run_clean 15 \
+# ---- 5. 復元関数・控えを持たず（値を戻さない）、レビューにおける親の chk-run 記録の使い回し ----
+no_restore_out="$(run_clean 15 \
   LANES_STRIP_ENV_FILE="$list1" \
   DUMMY_STRIP_A="restore-val-a" \
   _DUMMY_STRIP_2="" \
@@ -313,27 +313,27 @@ restore_out="$(run_clean 15 \
     LANES_DIR="$1"
     DUMMY_STRIP_LAST="not-exported"
     source "$LANES_DIR/_common.sh"
-    [[ -z "${parameters[DUMMY_STRIP_A]-}" && -z "${parameters[_DUMMY_STRIP_2]-}" && -z "${parameters[DUMMY_STRIP_LAST]-}" ]] || exit 1
-    out="$(lanes_with_caller_auth_env python3 -I -c "import json, os; print(json.dumps({k: os.environ.get(k) for k in (\"DUMMY_STRIP_A\",\"_DUMMY_STRIP_2\",\"OPENAI_API_KEY\",\"DUMMY_STRIP_LAST\")}))")"
-    # 今のシェル自身では消えたまま
-    [[ -z "${parameters[DUMMY_STRIP_A]-}" ]] || exit 1
-    print -r -- "$out"
+    [[ -z "${parameters[DUMMY_STRIP_A]-}" && -z "${parameters[_DUMMY_STRIP_2]-}" && -z "${parameters[DUMMY_STRIP_LAST]-}" && -z "${parameters[OPENAI_API_KEY]-}" ]] || exit 1
+    (( ! ${+functions[lanes_restore_caller_auth_env]} && ! ${+functions[lanes_with_caller_auth_env]} )) || exit 1
+    [[ -z "${parameters[LANES_SAVED_AUTH_ENV]-}" ]] || exit 1
+    print -r -- "OK"
   ' _ "$LANES_DIR")"
-"$PY_BIN" -I -c 'import json, sys; d = json.loads(sys.argv[1]); assert d == {"DUMMY_STRIP_A": "restore-val-a", "_DUMMY_STRIP_2": "", "OPENAI_API_KEY": "restore-openai", "DUMMY_STRIP_LAST": None}, d' "$restore_out" \
-  || fail "lanes_restore_caller_auth_env の復元結果が期待と違う: $restore_out"
-pass "足した名前（空文字の export を含む）も LANES_SAVED_AUTH_ENV に控えられ、lanes_restore_caller_auth_env で戻る（非 export は戻さない）"
+[[ "$no_restore_out" == "OK" ]] || fail "外した値の控えまたは復元関数が残っている: $no_restore_out"
+pass "外した名前は LANES_SAVED_AUTH_ENV に控えられず、復元関数（lanes_restore_caller_auth_env / lanes_with_caller_auth_env）も無い"
 
-# test-review-reuse-launch.sh と同じ形で、足した名前がある環境で chk-run.sh → detach-run.sh → run-review.sh が記録を使い回す
+# test-review-reuse-launch.sh と同じ形で、足した名前がある環境で chk-run.sh → detach-run.sh → run-review.sh が値を戻さずに記録を使い回す
 mkrepo wt-reuse; wt_r="$REPLY"
 write_strip_default_conf "$T/reuse.conf" "$list1"
 chk_cache="$T/chk-cache/passed.tsv"
 rev_child_env="$T/rev-child-env.txt"
-rev_stub_cmd='python3 -I -c '\''import os; open(os.environ["STUB_ENV_OUT"],"w",encoding="utf-8").write("present" if "DUMMY_STRIP_A" in os.environ else "absent")'\'''
+rev_stub_cmd='python3 -I -c '\''import os; open(os.environ["STUB_ENV_OUT"],"w",encoding="utf-8").write("present" if ("DUMMY_STRIP_A" in os.environ or "OPENAI_API_KEY" in os.environ) else "absent")'\'''
 chk_out="$(run_clean 30 \
   LANES_CONF="$T/reuse.conf" \
   CHK_CACHE="$chk_cache" \
   LANES_CHECK_CMD="/usr/bin/true" \
+  OPENAI_API_KEY="caller-fixed-secret" \
   DUMMY_STRIP_A="caller-custom-secret" \
+  DUMMY_UNLISTED="caller-unlisted-1" \
   STUB_ENV_OUT="$rev_child_env" \
   STUB_RUN="$rev_stub_cmd" \
   -- bash "$LANES_DIR/chk-run.sh" "$wt_r" 49997 "$T/chk-out" 2>&1)"
@@ -343,7 +343,9 @@ run_clean 60 \
   LANES_CONF="$T/reuse.conf" \
   CHK_CACHE="$chk_cache" \
   LANES_CHECK_CMD="/usr/bin/true" \
+  OPENAI_API_KEY="caller-fixed-secret" \
   DUMMY_STRIP_A="caller-custom-secret" \
+  DUMMY_UNLISTED="caller-unlisted-1" \
   STUB_ENV_OUT="$rev_child_env" \
   STUB_RUN="$rev_stub_cmd" \
   -- zsh -fc '
@@ -360,19 +362,32 @@ run_clean 60 \
 grep -qx 'EXIT:0' "$wt_r/logs/rev-strip-r1.done" || fail "run-review.sh が EXIT:0 で終わっていない: $(< "$wt_r/logs/rev-strip-r1.done")"
 grep -q '^- 必須検証: 親の chk-run の記録を使用（head ' "$wt_r/logs/rev-strip-r1.evidence.md" \
   || fail "足した環境変数があるときに親の chk-run の記録を使い回せない: $(grep '必須検証' "$wt_r/logs/rev-strip-r1.evidence.md" || true)"
-[[ "$(< "$rev_child_env")" == "absent" ]] || fail "レビューの CLI スタブに DUMMY_STRIP_A が漏れている"
+[[ "$(< "$rev_child_env")" == "absent" ]] || fail "レビューの CLI スタブに DUMMY_STRIP_A または OPENAI_API_KEY が漏れている"
 
-# 対照: レビュー起動時だけ DUMMY_STRIP_A を外すと input-changed で使い回さない
+# レビュー起動時に外す対象の変数（OPENAI_API_KEY・DUMMY_STRIP_A）を外して呼んでも、chk-run.sh 側も外して記録しているため reuse=yes のまま合う
 run_clean 60 \
   LANES_CONF="$T/reuse.conf" \
   CHK_CACHE="$chk_cache" \
   LANES_CHECK_CMD="/usr/bin/true" \
+  DUMMY_UNLISTED="caller-unlisted-1" \
   STUB_ENV_OUT="$rev_child_env" \
   STUB_RUN="$rev_stub_cmd" \
   -- zsh -f "$LANES_DIR/run-review.sh" "$wt_r" "$T/prompt.md" rev-strip-r2 --base origin/develop --round 2 --force >/dev/null 2>&1
-grep -q '親の chk-run の記録は使わない: input-changed' "$wt_r/logs/rev-strip-r2.evidence.md" \
-  || fail "起動時だけ足した変数を外したのに input-changed にならない"
-pass "足した名前がある環境でも、CLI の子からは消しつつ run-review.sh は親の chk-run.sh の記録を使い回す"
+grep -q '^- 必須検証: 親の chk-run の記録を使用（head ' "$wt_r/logs/rev-strip-r2.evidence.md" \
+  || fail "外す対象の変数を外した環境から run-review.sh を呼んだのに親の記録を使い回せない: $(grep '必須検証' "$wt_r/logs/rev-strip-r2.evidence.md" || true)"
+
+# 対照: 外す対象でない環境変数（DUMMY_UNLISTED）の値を変えると input-changed で使い回さない
+run_clean 60 \
+  LANES_CONF="$T/reuse.conf" \
+  CHK_CACHE="$chk_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  DUMMY_UNLISTED="caller-unlisted-changed" \
+  STUB_ENV_OUT="$rev_child_env" \
+  STUB_RUN="$rev_stub_cmd" \
+  -- zsh -f "$LANES_DIR/run-review.sh" "$wt_r" "$T/prompt.md" rev-strip-r3 --base origin/develop --round 3 --force >/dev/null 2>&1
+grep -q '親の chk-run の記録は使わない: input-changed' "$wt_r/logs/rev-strip-r3.evidence.md" \
+  || fail "外す対象でない変数を変えたのに input-changed にならない"
+pass "chk-run.sh と run-review.sh の双方が同じ名前を外し、値を戻さずに親の chk-run.sh の記録を使い回す"
 
 # ---- 6. lanes-doctor.sh の表示（件数・無視行番号・値や無視行の中身を出さない・誤設定は NG）----
 doc0="$(run_clean 15 -- zsh -f "$LANES_DIR/lanes-doctor.sh" 2>&1)"
@@ -439,13 +454,12 @@ early_chk="$(run_clean 15 \
   -- zsh -fc '
     set -euo pipefail
     LANES_DIR="$1"; source "$LANES_DIR/_common.sh"
-    restored="$(lanes_with_caller_auth_env python3 -I -c "import json, os; print(json.dumps([os.environ.get(\"OPENAI_API_KEY\"), os.environ.get(\"DUMMY_PIN_EARLY\")]))")"
-    print -r -- "$restored"
+    [[ -z "${parameters[OPENAI_API_KEY]-}" && -z "${parameters[ANTHROPIC_BASE_URL]-}" && -z "${parameters[DUMMY_PIN_EARLY]-}" ]] && print -r -- "OK"
   ' _ "$LANES_DIR")"
 [[ "$(< "$order_out")" == "unset:unset:unset" ]] \
   || fail "lanes.env（lanes.conf）を読む時点で固定 15 個または LANES_STRIP_ENV_PINNED が外れていない: $(< "$order_out")"
-[[ "$early_chk" == '["dummy-early-oa", "dummy-early-pin"]' ]] \
-  || fail "先行除外した変数が lanes_with_caller_auth_env で戻らない: $early_chk"
+[[ "$early_chk" == "OK" ]] \
+  || fail "先行除外した変数が _common.sh 読み込み後に残っている: $early_chk"
 
 # 一覧の読み取りが python3 を起動しないこと（env -i でも印を残せるよう、スクリプト自身の場所へ書く固定コードで確かめる）
 # あわせて、sys.executable に自身を返し read に対して空出力で exit 0 する偽 python3 が PATH 先頭にあっても、同じ名前が確実に外れることを確かめる
@@ -713,8 +727,10 @@ pin_chk_cache="$T/pin-chk-cache/passed.tsv"
 pin_child_env="$T/pin-child-env.json"
 pin_stub_cmd='python3 -I -c '\''import json, os; open(os.environ["STUB_ENV_OUT"],"w",encoding="utf-8").write(json.dumps({"secret": ("DUMMY_PIN_ONCE" in os.environ), "pinned_var": ("LANES_STRIP_ENV_PINNED" in os.environ)}))'\'''
 
+print -r -- 'DUMMY_PIN_ONCE' > "$pin_list"
 pin_chk_out="$(run_clean 30 \
   PATH="$pin_py_bin:$clean_path" \
+  LANES_STRIP_ENV_FILE="$pin_list" \
   CHK_CACHE="$pin_chk_cache" \
   LANES_CHECK_CMD="/usr/bin/true" \
   DUMMY_PIN_ONCE="secret-value-across-exec" \
@@ -722,8 +738,22 @@ pin_chk_out="$(run_clean 30 \
   STUB_RUN="$pin_stub_cmd" \
   -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/pin-chk-out" 2>&1)"
 [[ "$pin_chk_out" == *'recorded=tree '* ]] || fail "引き継ぎ検証用の chk-run.sh が記録しない: $pin_chk_out"
+[[ "$(awk -F'\t' 'END{print NF}' "$pin_chk_cache")" == "8" ]] || fail "passed.tsv の列数が 8 でない: $(awk -F'\t' 'END{print NF}' "$pin_chk_cache")"
 
-print -r -- 'DUMMY_PIN_ONCE' > "$pin_list"
+# 対照: 一覧が変わらなければ、まったく同じ環境から呼んだ run-review.sh は親の chk-run の記録を使用（reuse=yes）する
+run_clean 60 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_STRIP_ENV_FILE="$pin_list" \
+  CHK_CACHE="$pin_chk_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  DUMMY_PIN_ONCE="secret-value-across-exec" \
+  STUB_ENV_OUT="$pin_child_env" \
+  STUB_RUN="$pin_stub_cmd" \
+  -- zsh -f "$LANES_DIR/run-review.sh" "$wt_pin" "$T/prompt.md" rev-pin-ctl-r1 --base origin/develop --round 1 >/dev/null 2>&1
+grep -qx 'EXIT:0' "$wt_pin/logs/rev-pin-ctl-r1.done" || fail "引き継ぎ対照の run-review.sh が EXIT:0 でない"
+grep -q '^- 必須検証: 親の chk-run の記録を使用（head ' "$wt_pin/logs/rev-pin-ctl-r1.evidence.md" \
+  || fail "一覧が変わらない対照で親の chk-run 記録を使い回せない: $(grep '必須検証' "$wt_pin/logs/rev-pin-ctl-r1.evidence.md" || true)"
+
 ln -s "$pin_list" "$pin_py_bin/target-list"
 
 run_clean 60 \
@@ -738,11 +768,175 @@ run_clean 60 \
 
 [[ ! -s "$pin_list" ]] || fail "検証用意の誤り: 一覧ファイルが入口読取後に空になっていない"
 grep -qx 'EXIT:0' "$wt_pin/logs/rev-pin-r1.done" || fail "引き継ぎ検証の run-review.sh が EXIT:0 でない: $(< "$wt_pin/logs/rev-pin-r1.done")"
-grep -q '^- 必須検証: 親の chk-run の記録を使用（head ' "$wt_pin/logs/rev-pin-r1.evidence.md" \
-  || fail "LANES_STRIP_ENV_PINNED 引き継ぎ時に親の chk-run 記録を使い回せない: $(grep '必須検証' "$wt_pin/logs/rev-pin-r1.evidence.md" || true)"
 "$PY_BIN" -I -c 'import json, sys; d = json.loads(open(sys.argv[1], encoding="utf-8").read()); assert d == {"secret": False, "pinned_var": False}, d' "$pin_child_env" \
   || fail "一覧が空になった後に振り分け先のレビュー CLI へ秘密または LANES_STRIP_ENV_PINNED が漏れた: $(< "$pin_child_env")"
-pass "レビュー入口（run-review.sh）の後で一覧ファイルが空になっても、外した名前は振り分け先の CLI へ渡らず chk-run 記録も使い回せる"
+
+# 動いていない間に一覧を書き換えた後に呼ぶ照合では（指紋から除いている SSH_AUTH_SOCK でも）違いが分かり、
+# 固定の名前を一覧に重ねて書いても同じ集合として reuse=yes になること
+rm -f "$pin_py_bin/target-list"
+pin_restore_cache="$T/pin-restore-cache/passed.tsv"
+print -r -- 'SSH_AUTH_SOCK' > "$pin_list"
+pin_restore_rec="$(run_clean 30 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_STRIP_ENV_FILE="$pin_list" \
+  CHK_CACHE="$pin_restore_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/fake-ssh-agent.sock" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/pin-restore-out" 2>&1)"
+[[ "$pin_restore_rec" == *'recorded=tree '* ]] || fail "SSH_AUTH_SOCK 付き基準記録に失敗: $pin_restore_rec"
+: > "$pin_list"
+pin_after_edit_q="$(run_clean 15 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_STRIP_ENV_FILE="$pin_list" \
+  CHK_CACHE="$pin_restore_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/fake-ssh-agent.sock" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+    rvd_checks_query "$1" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$pin_after_edit_q" == "no:input-changed" ]] \
+  || fail "一覧を書き換えた後の問い合わせで input-changed にならない: $pin_after_edit_q"
+print -r -- $'SSH_AUTH_SOCK\nOPENAI_API_KEY\nOPENAI_BASE_URL' > "$pin_list"
+pin_dup_q="$(run_clean 15 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_STRIP_ENV_FILE="$pin_list" \
+  CHK_CACHE="$pin_restore_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/fake-ssh-agent.sock" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+    rvd_checks_query "$1" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$pin_dup_q" == "yes:" ]] \
+  || fail "固定の名前を一覧に重ねて書いたら同じ集合として使い回せない: $pin_dup_q"
+
+# 一覧ファイルを一度も書き換えなくても、接続先（SSH_AUTH_SOCK）の条件で一覧を選ぶ lanes.conf において、
+# 接続先を外さずに作った記録を、接続先を外して LANES_STRIP_ENV_PINNED で引き継いだレビューが使い回さないこと（Issue #114）
+ssh_cond_list="$T/ssh-cond.list"
+ssh_cond_conf="$T/ssh-cond.conf"
+ssh_cond_cache="$T/ssh-cond-cache/passed.tsv"
+print -r -- 'SSH_AUTH_SOCK' > "$ssh_cond_list"
+print -r -- "[[ \"\${SSH_AUTH_SOCK:-}\" != */strip-* ]] || LANES_STRIP_ENV_FILE=${(qq)ssh_cond_list}" > "$ssh_cond_conf"
+ssh_keep_rec="$(run_clean 30 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_CONF="$ssh_cond_conf" \
+  CHK_CACHE="$ssh_cond_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/keep-ssh-agent.sock" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/ssh-cond-out" 2>&1)"
+[[ "$ssh_keep_rec" == *'recorded=tree '* ]] || fail "条件付き lanes.conf（SSH_AUTH_SOCK 保持側）の記録に失敗: $ssh_keep_rec"
+ssh_strip_q="$(run_clean 15 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_CONF="$ssh_cond_conf" \
+  CHK_CACHE="$ssh_cond_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/strip-ssh-agent.sock" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+    rvd_checks_query "$1" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$ssh_strip_q" == "no:input-changed" ]] \
+  || fail "一覧未編集の条件付き lanes.conf で SSH_AUTH_SOCK を外したレビュー照合が保持側の記録を使い回した: $ssh_strip_q"
+# 同じ条件付き lanes.conf で公開入口が SSH_AUTH_SOCK を外して記録した場合は、同じ条件のレビュー照合で reuse=yes になり、条件が違う側は input-changed になること
+ssh_stripped_cache="$T/ssh-stripped-cache/passed.tsv"
+ssh_stripped_rec="$(run_clean 30 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_CONF="$ssh_cond_conf" \
+  CHK_CACHE="$ssh_stripped_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/strip-ssh-agent.sock" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/ssh-stripped-out" 2>&1)"
+[[ "$ssh_stripped_rec" == *'recorded=tree '* ]] || fail "条件付き lanes.conf（SSH_AUTH_SOCK 除外側）の記録に失敗: $ssh_stripped_rec"
+ssh_stripped_same_q="$(run_clean 15 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_CONF="$ssh_cond_conf" \
+  CHK_CACHE="$ssh_stripped_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/strip-ssh-agent.sock" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+    rvd_checks_query "$1" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$ssh_stripped_same_q" == "yes:" ]] \
+  || fail "条件付き lanes.conf で同じく SSH_AUTH_SOCK を外したレビュー照合が reuse=yes にならない: $ssh_stripped_same_q"
+ssh_stripped_keep_q="$(run_clean 15 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_CONF="$ssh_cond_conf" \
+  CHK_CACHE="$ssh_stripped_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/keep-ssh-agent.sock" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+    rvd_checks_query "$1" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$ssh_stripped_keep_q" == "no:input-changed" ]] \
+  || fail "SSH_AUTH_SOCK 除外側の記録を保持側の照合が使い回した: $ssh_stripped_keep_q"
+
+# /bin/bash が非 export で作り直す HOSTNAME を一覧に書いても chk-run.sh と rvd_checks_query が exit 0 / reuse=yes で動くこと
+host_list="$T/host-strip.list"
+host_cache="$T/host-strip-cache/passed.tsv"
+print -r -- 'HOSTNAME' > "$host_list"
+host_rc=0
+host_rec="$(run_clean 30 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_STRIP_ENV_FILE="$host_list" \
+  CHK_CACHE="$host_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  HOSTNAME="caller-host-should-not-leak" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/host-strip-out" 2>&1)" || host_rc=$?
+(( host_rc == 0 )) && [[ "$host_rec" == *'recorded=tree '* ]] || fail "HOSTNAME を一覧に書いた chk-run.sh が記録できない (rc=${host_rc}): ${host_rec}"
+host_q="$(run_clean 15 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_STRIP_ENV_FILE="$host_list" \
+  CHK_CACHE="$host_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  HOSTNAME="caller-host-should-not-leak" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+    rvd_checks_query "$1" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$host_q" == "yes:" ]] || fail "HOSTNAME を一覧に書いた記録への rvd_checks_query が reuse=yes にならない: $host_q"
+
+# run-review.sh から振り分け先へ exec された直後の環境（振り分け先の _common.sh が走る前）にも、外した名前の値が一切戻っていないこと（Issue #114）
+entry_kit="$T/entry-env-kit"; mkdir -p "$entry_kit"
+cp "$LANES_DIR"/{_common.sh,_strip-env.zsh,lanes.env,lanes-roles.sh,review-dedup.zsh,run-review.sh} "$entry_kit/"
+cat > "$entry_kit/run-codex-review.sh" <<'EOF'
+#!/bin/zsh -f
+python3 -I -c 'import json, os; keys=("OPENAI_API_KEY","DUMMY_ENTRY_SECRET","DUMMY_ENTRY_KEEP","LANES_STRIP_ENV_PINNED"); open(os.environ["TEST_ENTRY_ENV_OUT"],"w",encoding="utf-8").write(json.dumps({k: os.environ.get(k) for k in keys}))'
+EOF
+chmod +x "$entry_kit/run-codex-review.sh"
+entry_list="$T/entry-strip.list"
+print -r -- 'DUMMY_ENTRY_SECRET' > "$entry_list"
+entry_env_out="$T/entry-env-out.json"
+run_clean 20 \
+  TEST_ENTRY_ENV_OUT="$entry_env_out" \
+  LANES_STRIP_ENV_FILE="$entry_list" \
+  OPENAI_API_KEY="entry-fixed-secret" \
+  DUMMY_ENTRY_SECRET="entry-listed-secret" \
+  DUMMY_ENTRY_KEEP="entry-keep-val" \
+  -- zsh -f "$entry_kit/run-review.sh" "$wt_pin" "$T/prompt.md" rev-entry-spy --base origin/develop --round 1 >/dev/null 2>&1
+"$PY_BIN" -I - "$entry_env_out" <<'PY' || fail "run-review.sh から振り分け先へ外した名前の値が戻っている: $(< "$entry_env_out")"
+import json, sys
+d = json.loads(open(sys.argv[1], encoding="utf-8").read())
+assert d["OPENAI_API_KEY"] is None, d
+assert d["DUMMY_ENTRY_SECRET"] is None, d
+assert d["DUMMY_ENTRY_KEEP"] == "entry-keep-val", d
+assert "DUMMY_ENTRY_SECRET" in (d["LANES_STRIP_ENV_PINNED"] or "").split(), d
+PY
+pass "レビュー入口（run-review.sh）から振り分け先へ外した名前の値は戻らず、途中で一覧ファイルが空になっても CLI へ渡らない"
 
 # ---- 10. lanes-doctor.sh は作業ツリー指定時も一覧を 1 回だけ読み（python3 の read や作業ツリー内 python3 を呼ばない）、読めないときは CLI 未起動 ----
 doc_cli_log="$T/doc-bad-cli.jsonl"
@@ -818,66 +1012,171 @@ doc_once="$(run_clean 15 \
 rm -rf "$wt/.venv"
 pass "lanes-doctor.sh は作業ツリー指定時も zsh で 1 回だけ読み（再読込も python3 読取もしない）、読めないときは CLI を呼ばず exit 2 で終わる"
 
-# ---- 11. chk-run.sh は一覧を扱わず、lanes.env の読込失敗（監督役が非空のときを含む）および監督役空で止まる ----
+# ---- 11. chk-run.sh も _strip-env.zsh で同じ名前を外し、一覧の誤りは本実行 exit 2・問い合わせ state-error で止まり、lanes.env 失敗・監督役空でも止まる（Issue #114）----
 mkrepo wt-chk-skip; wt_cs="$REPLY"
 cs_cache="$T/cs-cache/passed.tsv"
 cs_env_check="$T/cs-check-env.txt"
+cs_check_cmd='python3 -I -c '\''import json, os; keys=("OPENAI_API_KEY","DUMMY_CLEAN_1","DUMMY_CS_KEEP","LANES_STRIP_ENV_FILE","LANES_DIR"); open(os.environ["TEST_CS_ENV_OUT"],"w",encoding="utf-8").write(json.dumps({k: os.environ.get(k) for k in keys}))'\'''
 cs_out="$(run_clean 30 \
+  LANES_CHK_ENV_LOADED=1 \
+  LANES_DIR="$T/caller-cs-lanes-dir" \
+  TEST_CS_ENV_OUT="$cs_env_check" \
+  LANES_STRIP_ENV_FILE="$clean_list" \
+  CHK_CACHE="$cs_cache" \
+  LANES_CHECK_CMD="$cs_check_cmd" \
+  OPENAI_API_KEY="fixed-in-chk" \
+  DUMMY_CLEAN_1="listed-in-chk" \
+  DUMMY_CS_KEEP="keep-in-chk" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-out" 2>&1)"
+[[ "$cs_out" == *'check=0（LANES_CHECK_CMD）'* ]] || fail "chk-run.sh LANES_CHECK_CMD 実行に失敗: $cs_out"
+"$PY_BIN" -I - "$cs_env_check" "$T/caller-cs-lanes-dir" <<'PY' || fail "chk-run.sh 確認コマンドの環境変数が期待と違う: $(< "$cs_env_check")"
+import json, sys
+d = json.loads(open(sys.argv[1], encoding="utf-8").read())
+assert d == {"OPENAI_API_KEY": None, "DUMMY_CLEAN_1": None, "DUMMY_CS_KEEP": "keep-in-chk", "LANES_STRIP_ENV_FILE": None, "LANES_DIR": sys.argv[2]}, d
+PY
+
+# 記録と外した環境からの --query（同じ除外一覧なら reuse=yes、一覧を外したり SSH_AUTH_SOCK を足したり LANES_DIR を変えると input-changed）
+cs_mut_list="$T/cs-mut.list"
+cp "$clean_list" "$cs_mut_list"
+cs_rec="$(run_clean 30 \
+  LANES_DIR="$T/caller-cs-lanes-dir" \
+  LANES_STRIP_ENV_FILE="$cs_mut_list" \
   CHK_CACHE="$cs_cache" \
   LANES_CHECK_CMD="/usr/bin/true" \
-  DUMMY_STRIP_A="present-in-chk" \
-  -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-out" 2>&1)"
-[[ "$cs_out" == *'recorded=tree '* ]] || fail "chk-run.sh 基準記録に失敗: $cs_out"
+  OPENAI_API_KEY="fixed-in-chk" \
+  DUMMY_CLEAN_1="listed-in-chk" \
+  DUMMY_CS_KEEP="keep-in-chk" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-out2" 2>&1)"
+[[ "$cs_rec" == *'recorded=tree '* ]] || fail "chk-run.sh 基準記録に失敗: $cs_rec"
+for q_mode in "with-secrets" "stripped"; do
+  typeset -a q_extra=(LANES_STRIP_ENV_FILE="$cs_mut_list" LANES_DIR="$T/caller-cs-lanes-dir")
+  if [[ "$q_mode" == "with-secrets" ]]; then
+    q_extra+=(OPENAI_API_KEY="other-fixed" DUMMY_CLEAN_1="other-listed")
+  fi
+  q_out="$(run_clean 15 \
+    "${q_extra[@]}" \
+    CHK_CACHE="$cs_cache" \
+    LANES_CHECK_CMD="/usr/bin/true" \
+    DUMMY_CS_KEEP="keep-in-chk" \
+    -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" --query 2>&1)" || fail "chk-run.sh --query ($q_mode) が失敗: $q_out"
+  [[ "$q_out" == reuse=yes* ]] || fail "chk-run.sh --query ($q_mode) が reuse=yes にならない: $q_out"
+done
+# 呼び出し元の LANES_DIR を変えると input-changed
+q_ld_rc=0
+q_ld_out="$(run_clean 15 \
+  LANES_DIR="$T/caller-cs-lanes-dir-other" \
+  LANES_STRIP_ENV_FILE="$cs_mut_list" \
+  CHK_CACHE="$cs_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  DUMMY_CS_KEEP="keep-in-chk" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" --query 2>&1)" || q_ld_rc=$?
+(( q_ld_rc == 1 )) && [[ "$q_ld_out" == "reuse=no reason=input-changed" ]] \
+  || fail "LANES_DIR を変えたのに chk-run.sh --query が input-changed にならない（rc=$q_ld_rc）: $q_ld_out"
+# 一覧へ SSH_AUTH_SOCK を足すと --query は reuse=no、本実行は skip=same-tree にならない
+print -r -- 'SSH_AUTH_SOCK' >> "$cs_mut_list"
+q_ssh_rc=0
+q_ssh_out="$(run_clean 15 \
+  LANES_DIR="$T/caller-cs-lanes-dir" \
+  LANES_STRIP_ENV_FILE="$cs_mut_list" \
+  CHK_CACHE="$cs_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  DUMMY_CS_KEEP="keep-in-chk" \
+  SSH_AUTH_SOCK="/tmp/cs-ssh.sock" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" --query 2>&1)" || q_ssh_rc=$?
+(( q_ssh_rc == 1 )) && [[ "$q_ssh_out" == "reuse=no reason=input-changed" ]] \
+  || fail "一覧へ SSH_AUTH_SOCK を足したのに --query が input-changed にならない（rc=$q_ssh_rc）: $q_ssh_out"
+cs_rerun="$(run_clean 30 \
+  LANES_DIR="$T/caller-cs-lanes-dir" \
+  LANES_STRIP_ENV_FILE="$cs_mut_list" \
+  CHK_CACHE="$cs_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  DUMMY_CS_KEEP="keep-in-chk" \
+  SSH_AUTH_SOCK="/tmp/cs-ssh.sock" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-out2" 2>&1)"
+[[ "$cs_rerun" != *'skip=same-tree'* && "$cs_rerun" == *'recorded=tree '* ]] \
+  || fail "一覧へ SSH_AUTH_SOCK を足したのに chk-run.sh 本実行が古い記録を使い回した: $cs_rerun"
 
+# 一覧の設定誤り（相対パス・不在・FIFO・非スカラー）・readonly 対象変数・readonly LC_ALL（集合計算失敗）・内部引数直呼び出し:
+# 本実行は exit 2（理由あり・値非表示・確認コマンド未実行）、--query は state-error（exit 1）
 write_strip_fixed_conf "$T/cs-rel.conf" "rel-in-conf.list"
 write_strip_fixed_conf "$T/cs-missing.conf" "$T/no-such-in-conf.list"
 write_strip_fixed_conf "$T/cs-fifo.conf" "$T/strip.fifo"
-
-for q_env in \
-  "LANES_STRIP_ENV_FILE=$clean_list" \
+cat > "$T/cs-ro-target.conf" <<EOF
+readonly DUMMY_CLEAN_1="cs-ro-secret-never-print"
+LANES_STRIP_ENV_FILE=${(qq)clean_list}
+EOF
+print -r -- 'readonly LC_ALL=C' > "$T/cs-ro-lcall.conf"
+cs_bad_ran="$T/cs-bad-check-ran"
+for cs_bad in \
   "LANES_STRIP_ENV_FILE=relative-strip.list" \
-  "LANES_STRIP_ENV_FILE=$T/no-such-strip.list"; do
-  q_out="$(run_clean 15 \
-    "$q_env" \
+  "LANES_STRIP_ENV_FILE=$T/no-such-strip.list" \
+  "LANES_CONF=$T/cs-rel.conf" \
+  "LANES_CONF=$T/cs-missing.conf" \
+  "LANES_CONF=$T/cs-fifo.conf" \
+  "LANES_CONF=$T/type-empty-arr.conf" \
+  "LANES_CONF=$T/cs-ro-target.conf" \
+  "LANES_CONF=$T/cs-ro-lcall.conf"; do
+  # type-empty-arr.conf は後の節で作る前にここでも用意する
+  [[ -f "$T/type-empty-arr.conf" ]] || print -r -- 'LANES_STRIP_ENV_FILE=()' > "$T/type-empty-arr.conf"
+  rm -f "$cs_bad_ran"
+  b_rc=0
+  b_err="$(run_clean 15 \
+    "$cs_bad" \
+    OPENAI_API_KEY="cs-fixed-never-print" \
+    DUMMY_CLEAN_1="cs-listed-never-print" \
+    CHK_CACHE="$cs_cache" \
+    LANES_CHECK_CMD="/usr/bin/touch ${(qq)cs_bad_ran}" \
+    -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-bad-out" --force 2>&1)" || b_rc=$?
+  (( b_rc == 2 )) || fail "chk-run.sh 本実行が $cs_bad で exit 2 にならない（rc=$b_rc）: $b_err"
+  [[ ! -e "$cs_bad_ran" ]] || fail "chk-run.sh 本実行が $cs_bad なのに確認コマンドを実行した"
+  [[ -n "$b_err" && "$b_err" != *"cs-ro-secret-never-print"* && "$b_err" != *"cs-fixed-never-print"* && "$b_err" != *"cs-listed-never-print"* ]] \
+    || fail "chk-run.sh 本実行のエラー出力が空か秘密値を含んでいる ($cs_bad): $b_err"
+
+  q_rc=0
+  q_err="$(run_clean 15 \
+    "$cs_bad" \
+    OPENAI_API_KEY="cs-fixed-never-print" \
+    DUMMY_CLEAN_1="cs-listed-never-print" \
     CHK_CACHE="$cs_cache" \
     LANES_CHECK_CMD="/usr/bin/true" \
-    DUMMY_STRIP_A="present-in-chk" \
-    -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" --query 2>&1)" || fail "chk-run.sh --query が $q_env で失敗: $q_out"
-  [[ "$q_out" == reuse=yes* ]] || fail "chk-run.sh --query が $q_env で reuse=yes にならない: $q_out"
+    -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" --query 2>&1)" || q_rc=$?
+  (( q_rc == 1 )) && [[ "$q_err" == "reuse=no reason=state-error" ]] \
+    || fail "chk-run.sh --query が $cs_bad で reuse=no reason=state-error (exit 1) にならない（rc=$q_rc）: $q_err"
 done
 
-# LANES_CONF は確認の指紋に入るので、同じ LANES_CONF で先に記録を取ってから --query で reuse=yes を確かめる
-for cs_conf in "$T/cs-rel.conf" "$T/cs-missing.conf" "$T/cs-fifo.conf"; do
-  cs_conf_out="$(run_clean 30 \
-    LANES_CONF="$cs_conf" \
-    CHK_CACHE="$cs_cache" \
-    LANES_CHECK_CMD="/usr/bin/true" \
-    DUMMY_STRIP_A="present-in-chk" \
-    -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-out" 2>&1)" \
-    || fail "chk-run.sh 記録が LANES_CONF=$cs_conf で失敗: $cs_conf_out"
-  [[ "$cs_conf_out" == *'recorded=tree '* ]] || fail "chk-run.sh が LANES_CONF=$cs_conf で記録しない: $cs_conf_out"
-  q_out="$(run_clean 15 \
-    LANES_CONF="$cs_conf" \
-    CHK_CACHE="$cs_cache" \
-    LANES_CHECK_CMD="/usr/bin/true" \
-    DUMMY_STRIP_A="present-in-chk" \
-    -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" --query 2>&1)" \
-    || fail "chk-run.sh --query が LANES_CONF=$cs_conf で失敗: $q_out"
-  [[ "$q_out" == reuse=yes* ]] || fail "chk-run.sh --query が LANES_CONF=$cs_conf で reuse=yes にならない: $q_out"
-done
-
-# 本実行でも相対パス設定で止まらず、確認コマンドに DUMMY_STRIP_A は残り LANES_STRIP_ENV_FILE は渡らない（コード固定・パスは環境変数）
-cs_check_cmd='python3 -I -c '\''import json, os; open(os.environ["TEST_CS_ENV_OUT"],"w",encoding="utf-8").write(json.dumps(["DUMMY_STRIP_A" in os.environ, "LANES_STRIP_ENV_FILE" in os.environ]))'\'''
-run_clean 30 \
-  TEST_CS_ENV_OUT="$cs_env_check" \
-  LANES_CONF="$T/cs-rel.conf" \
-  LANES_STRIP_ENV_FILE="relative-strip.list" \
+# 内部の入口（--_lanes-chk-internal）を直接呼んでも除外を飛ばせないこと
+rm -f "$cs_bad_ran"
+int_rc=0
+int_err="$(run_clean 15 \
+  LANES_STRIP_ENV_FILE="$clean_list" \
+  OPENAI_API_KEY="cs-int-fixed-never-print" \
+  DUMMY_CLEAN_1="cs-int-listed-never-print" \
   CHK_CACHE="$cs_cache" \
-  LANES_CHECK_CMD="$cs_check_cmd" \
-  DUMMY_STRIP_A="present-in-chk" \
-  -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-out2" --force >/dev/null 2>&1 \
-  || fail "chk-run.sh 本実行が相対パス LANES_STRIP_ENV_FILE で失敗した"
-[[ "$(< "$cs_env_check")" == "[true, false]" ]] || fail "chk-run.sh 確認コマンドの環境変数が期待と違う: $(< "$cs_env_check")"
+  LANES_CHECK_CMD="/usr/bin/touch ${(qq)cs_bad_ran}" \
+  -- bash "$LANES_DIR/chk-run.sh" --_lanes-chk-internal "$wt_cs" 49997 "$T/cs-int-out" 2>&1)" || int_rc=$?
+(( int_rc == 2 )) && [[ ! -e "$cs_bad_ran" && -n "$int_err" && "$int_err" != *"never-print"* ]] \
+  || fail "chk-run.sh --_lanes-chk-internal 本実行が未除外で exit 2 にならない（rc=$int_rc）: $int_err"
+int_qrc=0
+int_qout="$(run_clean 15 \
+  LANES_STRIP_ENV_FILE="$clean_list" \
+  DUMMY_CLEAN_1="cs-int-listed-never-print" \
+  CHK_CACHE="$cs_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  -- bash "$LANES_DIR/chk-run.sh" --_lanes-chk-internal "$wt_cs" --query 2>&1)" || int_qrc=$?
+(( int_qrc == 1 )) && [[ "$int_qout" == "reuse=no reason=state-error" ]] \
+  || fail "chk-run.sh --_lanes-chk-internal --query が未除外で state-error (exit 1) にならない（rc=$int_qrc）: $int_qout"
+
+# 環境変数 LANES_STRIP_ENV_FILE が有効なら、設定ファイル内の不在既定パス（${LANES_STRIP_ENV_FILE:-/missing}）を上書きして後段の _common.sh 読込でも失敗しないこと
+write_strip_default_conf "$T/cs-fallback-missing.conf" "$T/no-such-default.list"
+fb_out="$(run_clean 30 \
+  LANES_CONF="$T/cs-fallback-missing.conf" \
+  LANES_STRIP_ENV_FILE="$clean_list" \
+  CHK_CACHE="$cs_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  DUMMY_CLEAN_1="fb-listed-secret" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_cs" 49997 "$T/cs-fb-out" --force 2>&1)" \
+  || fail "環境変数 LANES_STRIP_ENV_FILE 上書き時に chk-run.sh 後段の補助シェルが失敗した: $fb_out"
+[[ "$fb_out" == *'check=0（LANES_CHECK_CMD）'* ]] || fail "環境変数上書き時の chk-run.sh 出力が期待外: $fb_out"
 
 # 外部から export された LANES_STRIP_ENV_SKIP=1 は _common.sh で効かないこと
 skip_spoof_rc=0
@@ -920,7 +1219,7 @@ env_fail_out="$(run_clean 15 \
 (( env_fail_rc == 2 )) || fail "lanes.env の失敗時に _common.sh が exit 2 を返さない（rc=$env_fail_rc, out=$env_fail_out）"
 [[ -z "$env_fail_out" ]] || fail "lanes.env が失敗したのに LANES_PROCESS_GUARD が出力された"
 
-# chk-run.sh が _common.sh を読む 4 か所（100・110・181・977 行目＝lanes.env の 2〜5 回目の読み込み）のどれで lanes.env が失敗しても、
+# chk-run.sh が内部入口と _common.sh を読む 5 か所（lanes.env の 2〜6 回目の読み込み）のどれで lanes.env が失敗しても、
 # LANES_PROCESS_GUARD 自体が非空であっても素通りせず確認コマンド実行前に exit 2 で止まること
 nth_fail_conf="$T/nth-fail.conf"
 nth_count_file="$T/nth-count.txt"
@@ -936,7 +1235,7 @@ unset _c
 EOF
 guard_touch_cmd='python3 -I -c '\''import os; open(os.environ["TEST_GUARD_RAN"],"w",encoding="utf-8").close()'\'''
 guard_ran_envfail="$T/guard-ran-envfail"
-for fail_at in 2 3 4 5; do
+for fail_at in 2 3 4 5 6; do
   rm -f "$nth_count_file" "$guard_ran_envfail"
   ef_rc=0
   ef_err="$(run_clean 20 \
@@ -1009,7 +1308,7 @@ fp_out2="$(run_clean 30 \
 rvd_ctx_after="$(run_clean 15 -- zsh -fc 'set -euo pipefail; LANES_DIR="$1"; source "$1/_common.sh"; source "$1/review-dedup.zsh"; rvd_context "$1" "$2" "$3" auto early "" "" "$4" none codex ""' _ "$fp_lanes" "$T/prompt.md" "$wt_cs_head" "$wt_cs")"
 [[ -n "$rvd_ctx_before" && "$rvd_ctx_before" != "$rvd_ctx_after" ]] \
   || fail "_strip-env.zsh を変えたのに review-dedup.zsh の rvd_context が変わらない: $rvd_ctx_before == $rvd_ctx_after"
-pass "chk-run.sh は一覧に左右されず、外部 export の SKIP 印は無効で、lanes.env 失敗時・監督役空で停止し、_strip-env.zsh 変更時は記録を使い回さない"
+pass "chk-run.sh も同じ名前を外し、一覧誤り・readonly で本実行 exit 2・問い合わせ state-error になり、外部 export の SKIP 印は無効で、_strip-env.zsh 変更時は記録を使い回さない"
 
 # ---- 12. キットの設定キー（lanes.env の既定値キー）は一覧に書いても外さず、doctor に行番号を出す ----
 cfg_list="$T/cfg-keys.list"
@@ -1135,7 +1434,7 @@ run_clean 15 LANES_DIR="$T/no-such-lanes-dir" -- zsh -fc 'set -e; source "$1/_st
 (( bad_strip_rc != 0 )) || fail "存在しない LANES_DIR で _strip-env.zsh が止まらない"
 pass "LANES_DIR 未設定・空では _common.sh / _strip-env.zsh 自身の置き場所から設定と一覧を読み、不正な LANES_DIR 指定時は非 0 で止まる"
 
-# ---- 14. r3b 指摘 5 件の回帰確認（設定読込失敗時の doctor・REPLY 除外・復元直後シェル固定・空配列等の型検査・readonly 変数）----
+# ---- 14. r3b 指摘 5 件の回帰確認（設定読込失敗時の doctor・REPLY 除外・起動と照合のシェル固定・空配列等の型検査・readonly 変数）----
 # 14-1. 設定ファイル自体を読み切れなかったとき（環境変数に有効な一覧がある場合を含む）、doctor は CLI・python3(pin)・git を起動しない
 cf_cli_log="$T/cf-doc-cli.jsonl"
 cf_py_bin="$T/cf-py-bin"; mkdir -p "$cf_py_bin"
@@ -1198,7 +1497,7 @@ done
 chmod 600 "$cf_noperm" 2>/dev/null || true
 pass "設定ファイルを読み切れなかった doctor は CLI・python3・git を起動せず静的な点検だけを続けて exit 2 になる"
 
-# 14-2. REPLY などの名前を一覧に書いて親が export したとき、内部 local に隠されず本当に消え、控えと復元にも乗る
+# 14-2. REPLY などの名前を一覧に書いて親が export したとき、内部 local に隠されず本当に消える
 reply_list="$T/reply-names.list"
 printf '%s\n' REPLY RAW LINE DEFER LINES > "$reply_list"
 reply_chk="$(run_clean 15 \
@@ -1214,23 +1513,19 @@ reply_chk="$(run_clean 15 \
       [[ -z "${parameters[$v]-}" ]] || { print -r -- "STILL_IN_SHELL:$v=${parameters[$v]}"; exit 1; }
     done
     child_env="$(python3 -I -c "import json, os; print(json.dumps({k: (k in os.environ) for k in (\"REPLY\",\"RAW\",\"LINE\",\"DEFER\")}))")"
-    restored="$(lanes_with_caller_auth_env python3 -I -c "import json, os; print(json.dumps({k: os.environ.get(k) for k in (\"REPLY\",\"RAW\",\"LINE\",\"DEFER\")}))")"
-    [[ -z "${parameters[REPLY]-}" ]] || { print -r -- "LEAKED_AFTER_RESTORE"; exit 1; }
-    print -r -- "$child_env|$restored"
+    print -r -- "$child_env"
   ' _ "$LANES_DIR")"
 "$PY_BIN" -I -c '
 import json, sys
-c_str, r_str = sys.argv[1].split("|", 1)
-assert json.loads(c_str) == {"REPLY": False, "RAW": False, "LINE": False, "DEFER": False}, c_str
-assert json.loads(r_str) == {"REPLY": "secret-reply-value", "RAW": "secret-raw-value", "LINE": "secret-line-value", "DEFER": "secret-defer-value"}, r_str
-' "$reply_chk" || fail "一覧の REPLY 等が消えていないか控えに入っていない: $reply_chk"
+assert json.loads(sys.argv[1]) == {"REPLY": False, "RAW": False, "LINE": False, "DEFER": False}, sys.argv[1]
+' "$reply_chk" || fail "一覧の REPLY 等が消えていない: $reply_chk"
 
 doc_reply="$(run_clean 15 LANES_TOOLS="claude codex" LANES_STRIP_ENV_FILE="$reply_list" REPLY="secret-reply-value" -- zsh -f "$LANES_DIR/lanes-doctor.sh" 2>&1)"
 [[ "$doc_reply" == *"ok   外す名前の一覧: $reply_list（5 件）"* && "$doc_reply" != *"secret-reply-value"* ]] \
   || fail "REPLY を含む一覧に対する doctor の出力が期待と違う: $doc_reply"
-pass "一覧の REPLY 等は内部変数と衝突せず子のシェル・環境から消え、LANES_SAVED_AUTH_ENV と復元にも正しく乗る"
+pass "一覧の REPLY 等は内部変数と衝突せず子のシェル・環境から消える"
 
-# 14-3. レビューで値を戻した直後に起動するシェルは、PATH やラッパーを探し直さず固定の /bin/zsh -f・/bin/bash を使う
+# 14-3. レビューの振り分け・点検・照合で起動するシェルは、値を戻さず、PATH やラッパーを探し直さず固定の /bin/zsh -f・/bin/bash を使う
 rel_sh_root="$T/rel-sh-cwd"; mkdir -p "$rel_sh_root/rel-bin" "$wt/.venv/bin"
 sym_sh_bin="$T/sym-to-wt-bin"; mkdir -p "$sym_sh_bin"
 outside_wrap_bin="$T/outside-wrap-bin"; mkdir -p "$outside_wrap_bin"
@@ -1328,7 +1623,7 @@ for trap_f in "$rel_sh_root/rel-bin/fake-zsh-called" "$wt/.venv/bin/fake-zsh-cal
   [[ ! -e "$trap_f" ]] || fail "run-review.sh または lanes_entry_preflight が偽 zsh・外ラッパーを起動した: $trap_f"
 done
 
-# review-dedup.zsh（rvd_checks_query）で偽 bash・外ラッパーを起動せず（PATH に外の bash が無くても）固定の /bin/bash で chk-run.sh に到達し、PATH 自体は変えず秘密値を復元して渡すこと
+# review-dedup.zsh（rvd_checks_query）で偽 bash・外ラッパーを起動せず（PATH に外の bash が無くても）固定の /bin/bash で chk-run.sh に到達し、PATH 自体は変えず外した後の環境のまま（値を戻さず）渡すこと
 s3_kit="$T/s3-kit"; mkdir -p "$s3_kit"
 cp "$LANES_DIR"/{_common.sh,_strip-env.zsh,lanes.env,review-dedup.zsh} "$s3_kit/"
 wt_head_short="$("$GIT_BIN" -C "$wt" rev-parse --short=12 HEAD)"
@@ -1342,6 +1637,8 @@ s3_seen="$T/s3-chk-seen.txt"
 
 for mode_s3 in "with-common" "dedup-only" "no-outside-bash"; do
   rm -f "$s3_seen" "$rel_sh_root/rel-bin/fake-bash-called" "$wt/.venv/bin/fake-bash-called" "$outside_wrap_bin/wrap-bash-called"
+  want_s3="UNSET"
+  [[ "$mode_s3" == "dedup-only" ]] && want_s3="s3-restored-for-chk"
   q_res="$(run_clean 15 \
     TEST_S3_CHK_SEEN="$s3_seen" \
     TEST_S3_HEAD="$wt_head_short" \
@@ -1369,17 +1666,17 @@ for mode_s3 in "with-common" "dedup-only" "no-outside-bash"; do
   for trap_b in "$rel_sh_root/rel-bin/fake-bash-called" "$wt/.venv/bin/fake-bash-called" "$outside_wrap_bin/wrap-bash-called"; do
     [[ ! -e "$trap_b" ]] || fail "[$mode_s3] rvd_checks_query が偽 bash または外ラッパーを起動した: $trap_b"
   done
-  "$PY_BIN" -I - "$s3_seen" <<'PY' || fail "[$mode_s3] chk-run.sh が受け取った bash パスまたは環境が期待と違う: $(< "$s3_seen")"
+  "$PY_BIN" -I - "$s3_seen" "$want_s3" <<'PY' || fail "[$mode_s3] chk-run.sh が受け取った bash パスまたは環境が期待と違う: $(< "$s3_seen")"
 import sys
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
 bash_used, secret_val, path_val = lines[0], lines[1], lines[2]
 assert bash_used == "/bin/bash", bash_used
-assert secret_val == "s3-restored-for-chk", secret_val
+assert secret_val == sys.argv[2], (secret_val, sys.argv[2])
 assert path_val.startswith(":rel-bin:"), path_val
 PY
 done
 rm -rf "$wt/.venv"
-pass "run-review.sh・lanes_entry_preflight・review-dedup.zsh は PATH を変えずに固定の /bin/zsh -f・/bin/bash だけを起動し、偽シェルやラッパーを起動しない"
+pass "run-review.sh・lanes_entry_preflight・review-dedup.zsh は値を戻さず PATH も変えずに固定の /bin/zsh -f・/bin/bash だけを起動し、偽シェルやラッパーを起動しない"
 
 # 14-4. LANES_STRIP_ENV_FILE の型検査（空配列・非空配列・未代入配列・連想配列・整数型はすべて設定の誤り、未定義・空文字列は正常）
 cat > "$T/type-empty-arr.conf" <<'EOF'
@@ -1499,7 +1796,7 @@ for ro_v_spec in "listed:$T/ro-listed-var.conf:" "fixed:$T/ro-fixed-var.conf:" "
 done
 pass "readonly の正しい一覧パスはそのまま動き、誤ったパスや外せない readonly 変数は 126 で落ちず CLI 未起動で EXIT:2 を記録する"
 
-# ---- 15. r4 指摘 4 件の回帰確認（readonly 秘密の export 除去・照合時の BASH_ENV/ENV 除外・探索変数による環境汚染解消）----
+# ---- 15. r4 指摘 4 件の回帰確認（readonly 秘密の export 除去・BASH_ENV/ENV 環境での照合再利用と起動し直しシェル固定・探索変数による環境汚染解消）----
 # 15-1. 先に外す道と一覧で外す道の両方で、readonly 変数の export 属性が記録前に外れ、python3 や date 等の子プロセスへ値が渡らない
 ro_early_conf_seen="$T/ro-early-conf-seen.json"
 cat > "$T/ro-early-check.conf" <<'EOF'
@@ -1581,220 +1878,182 @@ grep -q '^date:CLEAN$' "$ro_spy_bin/spy.log" || fail ".done 記録の date に r
 if grep -q 'LEAK=' "$ro_spy_bin/spy.log"; then fail "失敗記録の子プロセスへ readonly の秘密値が漏れた: $(< "$ro_spy_bin/spy.log")"; fi
 pass "先行除外と一覧除外の両方で readonly 変数は typeset -g +x で export が外れ、python3 や date 等の子へ値が渡らない"
 
-# 15-2. 起動時に読む設定（BASH_ENV・ENV）が環境・控え・設定ファイルにあれば、値を戻す前に（設定の読み直しで足されたときは
-#       chk-run.sh が bash を起動し直す前に）照合をやめ startup-env で断る（chk-run.sh 本実行の環境は不変）。
-#       起動時の設定以外の入力（作業ツリーのファイル・目印の変数・一覧・設定ファイルのパス）は記録の前にそろえ、同じ条件で
-#       reuse=yes になることを先に確かめてから、BASH_ENV・ENV を 1 つずつ足す（別の入力の違いで断られて通るのを防ぐ）
+# 15-2. 除外の後に BASH_ENV・ENV を消すため、直接呼んだ形では内部の bash と確認コマンドが BASH_ENV を読まず秘密も BASH_ENV・ENV も届かない。
+#       キットの呼び出し（rvd_checks_query・run-review.sh）では /bin/bash 起動前に BASH_ENV・ENV を外すため起動設定ファイルが一度も読まれず、
+#       かつ reuse=yes で親の記録を使い回せる（Issue #114）。
+#       また外す前と内部処理はシェル組み込みと固定の /bin/zsh -f・/bin/bash を使い、確認コマンド自体は外した後の PATH の bash で回る
 mkrepo wt-bashenv; wt_be="$REPLY"
-print -r -- $'logs/\nevil-*.sh' > "$wt_be/.gitignore"
-"$GIT_BIN" -C "$wt_be" add .gitignore
-"$GIT_BIN" -C "$wt_be" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit -qm 'test: ignore evil startup scripts'
-
 be_mark="$T/bashenv-executed.log"
-env_mark="$T/env-executed.log"
-be_evil_be="$wt_be/evil-bashenv.sh"
-be_evil_env="$wt_be/evil-env.sh"
-cat > "$be_evil_be" <<'EOF'
-printf '%s\n' "${DUMMY_BE_SECRET:-UNSET}" >> "$TEST_BE_MARK"
-EOF
-cat > "$be_evil_env" <<'EOF'
-printf '%s\n' "${DUMMY_BE_SECRET:-UNSET}" >> "$TEST_ENV_MARK"
+be_post_mark="$T/bashenv-post-strip.log"
+safe_be_file="$T/safe-bashenv.sh"
+cat > "$safe_be_file" <<'EOF'
+[[ -z "${TEST_BE_MARK:-}" ]] || printf 'called\n' >> "$TEST_BE_MARK"
+if [[ -z "${OPENAI_API_KEY+x}" && -n "${TEST_BE_POST_MARK:-}" ]]; then
+  printf 'post-strip-called\n' >> "$TEST_BE_POST_MARK"
+fi
+export OPENAI_API_KEY="revived-fixed-from-bashenv"
+export DUMMY_BE_SECRET="revived-listed-from-bashenv"
 EOF
 be_list="$T/be-strip.list"
-printf '%s\n' BASH_ENV ENV DUMMY_BE_SECRET > "$be_list"
-# 設定ファイルは同じパスのまま中身だけを書き換える（指紋に入るのは export された値で、設定ファイルの中身ではない）
+printf '%s\n' DUMMY_BE_SECRET > "$be_list"
 be_conf="$T/be.conf"
-be_conf_base='# 起動時に読む設定なし（対照）'
-print -r -- "$be_conf_base" > "$be_conf"
+print -r -- "LANES_STRIP_ENV_FILE=${(qq)be_list}" > "$be_conf"
 be_cache="$T/be-cache/passed.tsv"
+be_normal_seen="$T/be-normal-seen.txt"
+be_normal_cmd='python3 -I -c '\''import json, os; open(os.environ["TEST_BE_NORMAL_SEEN"],"w",encoding="utf-8").write(json.dumps([os.environ.get("BASH_ENV"), os.environ.get("ENV"), "OPENAI_API_KEY" in os.environ, "DUMMY_BE_SECRET" in os.environ]))'\'''
 typeset -a be_envs=(
   TEST_BE_MARK="$be_mark"
-  TEST_ENV_MARK="$env_mark"
+  TEST_BE_POST_MARK="$be_post_mark"
+  TEST_BE_NORMAL_SEEN="$be_normal_seen"
   CHK_CACHE="$be_cache"
-  LANES_CHECK_CMD="/usr/bin/true"
+  LANES_CHECK_CMD="$be_normal_cmd"
   LANES_CONF="$be_conf"
-  LANES_STRIP_ENV_FILE="$be_list"
-  DUMMY_BE_SECRET="be-secret-value"
+  BASH_ENV="$safe_be_file"
+  ENV="$safe_be_file"
+  OPENAI_API_KEY="be-fixed-secret"
+  DUMMY_BE_SECRET="be-listed-secret"
 )
-# POSIXLY_CORRECT は置かない（置くと bash が POSIX モードで BASH_ENV を読まなくなり、目印の確かめが効かなくなる）。
-# ENV は非対話の bash が読まないので、ENV の守りは d) の「照合を呼ばない」で確かめる
+rm -f "$be_mark" "$be_post_mark" "$be_normal_seen"
 be_chk0="$(run_clean 30 "${be_envs[@]}" -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_be" 49997 "$T/be-out0" 2>&1)"
-[[ "$be_chk0" == *'recorded=tree '* ]] || fail "BASH_ENV 検証の基準 chk-run.sh が記録しない: $be_chk0"
+[[ "$be_chk0" == *'recorded=tree '* ]] || fail "BASH_ENV 付き chk-run.sh が記録しない: $be_chk0"
+# 除外後の内部 bash と確認コマンドは BASH_ENV を一度も読まないこと（初回の除外前読込を成功条件にはしない）
+[[ ! -e "$be_post_mark" ]] \
+  || fail "通常実行で除外後の内部 bash または確認コマンドが BASH_ENV を読んだ: $(< "$be_post_mark")"
+"$PY_BIN" -I - "$be_normal_seen" <<'PY' || fail "BASH_ENV 付き chk-run.sh の確認コマンド環境が期待外: $(< "$be_normal_seen")"
+import json, sys
+assert json.loads(open(sys.argv[1], encoding="utf-8").read()) == [None, None, False, False]
+PY
 
-# <with-common|dedup-only> <照合に使うキットのフォルダ> [足す環境 KEY=VAL ...] → "<RVD_CHECKS_REUSE>:<RVD_CHECKS_REASON>"
-# with-common = _common.sh を読んだランチャと同じ（一覧の BASH_ENV・ENV は外されて控えに入る）/ dedup-only = 設定を読まない呼び出し元
-be_query() {
-  local mode="$1" qdir="$2"; shift 2
-  run_clean 15 "${be_envs[@]}" "$@" -- /bin/zsh -fc '
-    set -euo pipefail
-    if [[ "$3" == "with-common" ]]; then
-      LANES_DIR="$1"; source "$1/_common.sh"
-      lanes_python_pin "$4"
-    fi
-    source "$1/review-dedup.zsh"
-    rvd_checks_query "$2" "$4"
-    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
-  ' _ "$LANES_DIR" "$qdir" "$mode" "$wt_be"
-}
-be_marks_clear() { rm -f "$be_mark" "$env_mark"; }
-be_marks_none() { [[ ! -e "$be_mark" && ! -e "$env_mark" ]]; }
+# 同じ BASH_ENV / ENV 付き環境から rvd_checks_query と run-review.sh（LANES_REVIEW_REQUIRE_CHECKS=1 付き）を呼ぶと、
+# /bin/bash を起動する前のサブシェルで BASH_ENV・ENV を外すため起動設定ファイルが一度も読まれず（印が作られず）、かつ reuse=yes で使い回せる
+rm -f "$be_mark" "$be_post_mark"
+be_q_res="$(run_clean 15 "${be_envs[@]}" -- /bin/zsh -fc '
+  set -euo pipefail
+  LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+  rvd_checks_query "$1" "$2"
+  print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+' _ "$LANES_DIR" "$wt_be")" || fail "BASH_ENV 付き rvd_checks_query が失敗した"
+[[ "$be_q_res" == "yes:" ]] || fail "BASH_ENV 付き rvd_checks_query が reuse=yes にならない: $be_q_res"
+[[ ! -e "$be_mark" && ! -e "$be_post_mark" ]] \
+  || fail "rvd_checks_query の照合で BASH_ENV が読まれた: $(cat "$be_mark" "$be_post_mark" 2>/dev/null || true)"
 
-# a) 対照: 起動時に読む設定が無ければ、同じ条件で記録を使い回せる
-for be_mode in with-common dedup-only; do
-  be_marks_clear
-  be_q="$(be_query "$be_mode" "$LANES_DIR")" || fail "[$be_mode] 対照の照合が失敗した"
-  [[ "$be_q" == "yes:" ]] || fail "[$be_mode] 起動時の設定が無くほかの入力が記録と同じなのに使い回せない（検証の用意の誤り）: $be_q"
-  be_marks_none || fail "[$be_mode] 対照で起動時の設定のファイルが動いた（検証の用意の誤り）"
-done
+rm -f "$be_mark" "$be_post_mark"
+run_clean 60 "${be_envs[@]}" LANES_REVIEW_REQUIRE_CHECKS=1 \
+  -- /bin/zsh -f "$LANES_DIR/run-review.sh" "$wt_be" "$T/prompt.md" rev-be-r1 --base origin/develop --round 1 >/dev/null 2>&1
+[[ ! -e "$be_mark" && ! -e "$be_post_mark" ]] \
+  || fail "run-review.sh の照合で BASH_ENV が読まれた: $(cat "$be_mark" "$be_post_mark" 2>/dev/null || true)"
+grep -qx 'EXIT:0' "$wt_be/logs/rev-be-r1.done" || fail "BASH_ENV + LANES_REVIEW_REQUIRE_CHECKS=1 の run-review.sh が EXIT:0 で終わらない: $(< "$wt_be/logs/rev-be-r1.done")"
+grep -q '^- 必須検証: 親の chk-run の記録を使用（head ' "$wt_be/logs/rev-be-r1.evidence.md" \
+  || fail "BASH_ENV 付き run-review.sh が親の chk-run 記録を使い回せない: $(grep '必須検証' "$wt_be/logs/rev-be-r1.evidence.md" || true)"
 
-# b) 環境に BASH_ENV だけ・ENV だけを足す（with-common は控えの道、dedup-only は今の環境の道）
-for be_mode in with-common dedup-only; do
-  for be_add in "BASH_ENV=$be_evil_be" "ENV=$be_evil_env"; do
-    be_marks_clear
-    be_q="$(be_query "$be_mode" "$LANES_DIR" "$be_add")" || fail "[$be_mode ${be_add%%=*}] 照合が失敗した"
-    be_marks_none || fail "[$be_mode ${be_add%%=*}] 照合の bash が作業ツリー内の起動時の設定を実行した"
-    [[ "$be_q" == "no:startup-env" ]] || fail "[$be_mode ${be_add%%=*}] 環境に起動時の設定があるのに startup-env で断らない: $be_q"
-  done
-done
-
-# c) 設定ファイル（lanes.conf）で BASH_ENV だけ・ENV だけを export する（dedup-only は chk-run.sh が読み直した後の道、
-#    with-common はランチャ自身が読んだ設定が控えに入る道）
-for be_line in "export BASH_ENV=${(qq)be_evil_be}" "export ENV=${(qq)be_evil_env}"; do
-  print -r -- "$be_line" > "$be_conf"
-  for be_mode in with-common dedup-only; do
-    be_marks_clear
-    be_q="$(be_query "$be_mode" "$LANES_DIR")" || fail "[$be_mode 設定 ${${be_line#export }%%=*}] 照合が失敗した"
-    be_marks_none || fail "[$be_mode 設定 ${${be_line#export }%%=*}] chk-run.sh が起動し直した bash が作業ツリー内の起動時の設定を実行した"
-    [[ "$be_q" == "no:startup-env" ]] || fail "[$be_mode 設定 ${${be_line#export }%%=*}] 設定ファイルに起動時の設定があるのに startup-env で断らない: $be_q"
-  done
-done
-# 読み直しのときだけ足す設定（ランチャが読んだときには無く、chk-run.sh が読み直したときだけ BASH_ENV を export する）
-print -r -- "if [[ -n \"\${LANES_CHK_ENV_LOADED:-}\" ]]; then export BASH_ENV=${(qq)be_evil_be}; fi" > "$be_conf"
-be_marks_clear
-be_q="$(be_query with-common "$LANES_DIR")" || fail "[読み直しで足す設定] 照合が失敗した"
-be_marks_none || fail "[読み直しで足す設定] chk-run.sh が起動し直した bash が作業ツリー内の BASH_ENV を実行した"
-[[ "$be_q" == "no:startup-env" ]] || fail "[読み直しで足す設定] 設定の読み直しで BASH_ENV が足されたのに startup-env で断らない: $be_q"
-print -r -- "$be_conf_base" > "$be_conf"
-
-# d) 照合を呼ばない（値も戻さない）こと: 呼ばれたら印を残す偽の chk-run.sh を置いたフォルダを渡す。
-#    ENV は非対話の bash が読まないため、本物の chk-run.sh では「呼ばれたか」が目印に出ず、chk-run.sh 側の守りが同じ理由を返して隠す
-be_spy_dir="$T/be-spy-lanes"; mkdir -p "$be_spy_dir"
-be_spy_mark="$T/be-spy-called.log"
-cat > "$be_spy_dir/chk-run.sh" <<'EOF'
-printf 'called\n' >> "$TEST_BE_SPY_MARK"
-echo "reuse=no reason=spy-called"
-exit 1
-EOF
-rm -f "$be_spy_mark"
-be_q="$(be_query dedup-only "$be_spy_dir" TEST_BE_SPY_MARK="$be_spy_mark")" || fail "[偽の chk-run.sh] 対照の照合が失敗した"
-[[ -e "$be_spy_mark" && "$be_q" == "no:spy-called" ]] || fail "[偽の chk-run.sh] 起動時の設定が無いのに呼ばれない（検証の用意の誤り）: $be_q"
-for be_mode in with-common dedup-only; do
-  for be_add in "BASH_ENV=$be_evil_be" "ENV=$be_evil_env"; do
-    rm -f "$be_spy_mark"
-    be_q="$(be_query "$be_mode" "$be_spy_dir" "$be_add" TEST_BE_SPY_MARK="$be_spy_mark")" || fail "[偽の chk-run.sh $be_mode ${be_add%%=*}] 照合が失敗した"
-    [[ ! -e "$be_spy_mark" ]] || fail "[$be_mode ${be_add%%=*}] 起動時の設定があるのに照合（chk-run.sh --query）を呼んだ"
-    [[ "$be_q" == "no:startup-env" ]] || fail "[偽の chk-run.sh $be_mode ${be_add%%=*}] startup-env で断らない: $be_q"
-  done
-done
-
-# e) chk-run.sh の問い合わせでの起動し直しは、PATH の zsh・bash ではなく固定の /bin/zsh -f・/bin/bash を使う
-#    （普通に回すときは今までどおり PATH の zsh・bash）。呼ばれたら印を残して本物へつなぐ zsh・bash を PATH の先頭に置き、
-#    同じ PATH で記録してから照合する（PATH とその bash は指紋に入るため）。
-#    印は起動し直しそのものを見分ける: zsh は 4 番目の引数が lanes.env（zsh -fc '…' chk-run <lanes.env> …）、
-#    bash は最初の引数が chk-run.sh（bash <chk-run.sh> …）なら reexec、それ以外（確認コマンドの bash -c など）は other
-be_shbin="$T/be-shell-spy"; mkdir -p "$be_shbin"
-for sh_name in zsh bash; do
-  cat > "$be_shbin/$sh_name" <<'EOF'
+# chk-run.sh は通常実行でも問い合わせでも、場所解決をシェル組み込みで行い、起動し直しも補助シェルも固定の /bin/zsh -f・/bin/bash を使う。
+# 作業ツリーの中の偽の dirname・zsh・bash を PATH の先頭に置いて（/ を含まない起動も含め）、どれも一切起動されない（印が残らない）こと
+be_shbin="$wt_be/.venv/bin"; mkdir -p "$be_shbin"
+be_exclude="$("$GIT_BIN" -C "$wt_be" rev-parse --git-path info/exclude)"
+mkdir -p "${be_exclude:h}"
+print -r -- '.venv/' >> "$be_exclude"
+be_spy_marks="$T/be-spy-marks"; mkdir -p "$be_spy_marks"
+for tool_name in dirname zsh bash; do
+  cat > "$be_shbin/$tool_name" <<'EOF'
 #!/usr/bin/perl
 use strict;
 use warnings;
-use File::Basename qw(basename dirname);
-my $me = basename($0);
-my $reexec = $me eq 'bash'
-  ? (defined $ARGV[0] && $ARGV[0] =~ m{/chk-run\.sh\z})
-  : (defined $ARGV[3] && $ARGV[3] =~ m{/lanes\.env\z});
-if (open(my $fh, '>>', dirname($0) . "/$me-called.log")) {
-  print $fh ($reexec ? "reexec" : "other"), "\n";
+use File::Basename qw(basename);
+my $d = $ENV{TEST_BE_SPY_MARKS};
+if (defined $d && open(my $fh, '>>', "$d/" . basename($0) . "-called.log")) {
+  print $fh "called\n";
   close($fh);
 }
-exec "/bin/$me", @ARGV;
-exit 98;
+exit 99;
 EOF
-  chmod +x "$be_shbin/$sh_name"
+  chmod +x "$be_shbin/$tool_name"
+  TEST_BE_SPY_MARKS="$be_spy_marks" "$be_shbin/$tool_name" >/dev/null 2>&1 || true
+  [[ -f "$be_spy_marks/$tool_name-called.log" ]] || fail "偽 $tool_name の事前動作確認で印が付かない（シングルクォート入りパス耐性の欠陥）"
 done
-typeset -a be_spy_envs=("${be_envs[@]}" CHK_CACHE="$T/be-cache3/passed.tsv" PATH="$be_shbin:$clean_path")
-rm -f "$be_shbin/zsh-called.log" "$be_shbin/bash-called.log"
-be_chk3="$(run_clean 30 "${be_spy_envs[@]}" -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_be" 49997 "$T/be-out3" 2>&1)"
-[[ "$be_chk3" == *'recorded=tree '* ]] || fail "PATH に印付きの zsh・bash を置いた chk-run.sh が記録しない: $be_chk3"
-grep -qx 'reexec' "$be_shbin/bash-called.log" && grep -qx 'reexec' "$be_shbin/zsh-called.log" \
-  || fail "普通に回す chk-run.sh が今までどおり PATH の zsh・bash で起動し直していない"
-rm -f "$be_shbin/zsh-called.log" "$be_shbin/bash-called.log"
+rm -f "$be_spy_marks"/*.log(N)
+# 問い合わせ（--query）では偽 dirname・zsh・bash のどれも一度も起動されないこと
+be_q_fake_rc=0
+be_q_fake="$(run_clean 15 \
+  TEST_BE_SPY_MARKS="$be_spy_marks" \
+  CHK_CACHE="$T/be-cache3/passed.tsv" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  LANES_CONF="$be_conf" \
+  DUMMY_BE_SECRET="be-spy-secret" \
+  PATH="$be_shbin:$clean_path" \
+  -- /bin/zsh -fc 'cd "$1" && exec /bin/bash chk-run.sh "$2" --query' _ "$LANES_DIR" "$wt_be" 2>&1)" || be_q_fake_rc=$?
+(( be_q_fake_rc == 1 )) && [[ "$be_q_fake" == "reuse=no reason=no-record" ]] || fail "偽ツール PATH での未記録 --query が期待外 (rc=$be_q_fake_rc): $be_q_fake"
+for tool_name in dirname zsh bash; do
+  [[ ! -e "$be_spy_marks/$tool_name-called.log" ]] || fail "chk-run.sh --query が PATH 先頭の偽 $tool_name を起動した"
+done
+# 本実行では偽 bash を「除外済みかを確かめて /bin/bash へつなぐラッパー」に置き換え、dirname・zsh は未起動、確認コマンドはラッパー bash で回り、
+# 続く rvd_checks_query ではラッパー bash も dirname・zsh も一切起動されず reuse=yes になること
+be_wrap_bash="$T/be-wrap-bash"; mkdir -p "$be_wrap_bash"
+cat > "$be_wrap_bash/bash" <<'EOF'
+#!/usr/bin/perl
+use strict;
+use warnings;
+my $d = $ENV{TEST_BE_SPY_MARKS};
+if (defined $d && open(my $fh, '>>', "$d/wrap-bash-called.log")) {
+  my $st = (exists $ENV{OPENAI_API_KEY} || exists $ENV{DUMMY_BE_SECRET}) ? "LEAK" : "CLEAN";
+  print $fh "$st\n";
+  close($fh);
+}
+exec '/bin/bash', @ARGV;
+die "exec failed: $!";
+EOF
+chmod +x "$be_wrap_bash/bash"
+rm -f "$be_shbin/bash"
+typeset -a be_spy_envs=(
+  TEST_BE_SPY_MARKS="$be_spy_marks"
+  CHK_CACHE="$T/be-cache3/passed.tsv"
+  LANES_CHECK_CMD="/usr/bin/true"
+  LANES_CONF="$be_conf"
+  OPENAI_API_KEY="be-spy-fixed-secret"
+  DUMMY_BE_SECRET="be-spy-secret"
+  PATH="$be_wrap_bash:$be_shbin:$clean_path"
+)
+rm -f "$be_spy_marks"/*.log(N)
+be_chk3="$(run_clean 30 "${be_spy_envs[@]}" -- /bin/zsh -fc 'cd "$1" && exec /bin/bash chk-run.sh "$2" 49997 "$3"' _ "$LANES_DIR" "$wt_be" "$T/be-out3" 2>&1)"
+[[ "$be_chk3" == *'recorded=tree '* ]] || fail "PATH 先頭にラッパー bash・偽 dirname・zsh を置いた chk-run.sh（/ 無し起動）が記録しない: $be_chk3"
+for tool_name in dirname zsh; do
+  [[ ! -e "$be_spy_marks/$tool_name-called.log" ]] || fail "chk-run.sh 本実行が PATH 先頭の偽 $tool_name を起動した"
+done
+[[ -f "$be_spy_marks/wrap-bash-called.log" && "$(< "$be_spy_marks/wrap-bash-called.log")" == "CLEAN" ]] \
+  || fail "確認コマンドが PATH 先頭の bash で回っていないか除外前の鍵が漏れた: $(cat "$be_spy_marks/wrap-bash-called.log" 2>/dev/null || true)"
+rm -f "$be_spy_marks"/*.log(N)
 be_q="$(run_clean 15 "${be_spy_envs[@]}" -- /bin/zsh -fc '
   set -euo pipefail
-  source "$1/review-dedup.zsh"
+  LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
   rvd_checks_query "$1" "$2"
   print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
 ' _ "$LANES_DIR" "$wt_be")" || fail "[固定シェル] 照合が失敗した"
-[[ "$be_q" == "yes:" ]] || fail "[固定シェル] 同じ PATH で記録したのに使い回せない（検証の用意の誤り）: $be_q"
-[[ ! -e "$be_shbin/bash-called.log" ]] || fail "chk-run.sh の問い合わせが PATH の bash で起動し直した"
-# 補助処理（生成物の定義・python3 の固定）の PATH の zsh（other）は許す: 照合が PATH から道具を探すのは受け入れ済みの限界（#114）
-if [[ -e "$be_shbin/zsh-called.log" ]] && grep -qx 'reexec' "$be_shbin/zsh-called.log"; then
-  fail "chk-run.sh の問い合わせが PATH の zsh で設定を読み直した"
-fi
+[[ "$be_q" == "yes:" ]] || fail "[固定シェル] 同じ PATH で記録したのに使い回せない: $be_q"
+for tool_name in dirname zsh; do
+  [[ ! -e "$be_spy_marks/$tool_name-called.log" ]] || fail "chk-run.sh の問い合わせが PATH 先頭の偽 $tool_name を起動した"
+done
+[[ ! -e "$be_spy_marks/wrap-bash-called.log" ]] || fail "rvd_checks_query の問い合わせが PATH 先頭の bash を起動した"
+rm -rf "$wt_be/.venv"
+# lanes.conf.example に旧仕様の「chk-run.sh には効かない」が残っておらず、chk-run.sh にも効く案内があること
+example_conf_path="${LANES_DIR:h}/lanes.conf.example"
+[[ -f "$example_conf_path" ]] || fail "lanes.conf.example が無い: $example_conf_path"
+! grep -q 'chk-run\.sh には効かない' "$example_conf_path" || fail "lanes.conf.example に旧仕様「chk-run.sh には効かない」が残っている"
+grep -q 'chk-run\.sh' "$example_conf_path" || fail "lanes.conf.example に chk-run.sh への言及が無い"
+pass "キットの問い合わせでは起動設定を一度も読まず、直接実行でも除外後に再読込せず、内部処理は PATH の偽ツールを起動せず確認コマンドは PATH の bash で回る"
 
-# run-review.sh でも作業ツリー内の BASH_ENV / ENV を一切動かさず、startup-env として使い回さないこと
-be_marks_clear
-run_clean 60 "${be_envs[@]}" BASH_ENV="$be_evil_be" ENV="$be_evil_env" \
-  -- /bin/zsh -f "$LANES_DIR/run-review.sh" "$wt_be" "$T/prompt.md" rev-be-r1 --base origin/develop --round 1 >/dev/null 2>&1
-be_marks_none || fail "run-review.sh の照合で作業ツリー内の BASH_ENV / ENV が実行された"
-grep -qx 'EXIT:0' "$wt_be/logs/rev-be-r1.done" || fail "BASH_ENV 付き run-review.sh が EXIT:0 で終わらない"
-grep -q '親の chk-run の記録は使わない: startup-env' "$wt_be/logs/rev-be-r1.evidence.md" \
-  || fail "BASH_ENV export 時に run-review.sh が startup-env にならない: $(grep '必須検証' "$wt_be/logs/rev-be-r1.evidence.md" || true)"
-
-# 2) chk-run.sh を普通に回すときは BASH_ENV を変えず確認コマンドの環境にそのまま残し、同じ BASH_ENV でレビューを呼ぶと照合では動かさず startup-env で断ること
-safe_be_file="$T/safe-bashenv.sh"
-safe_be_mark="$T/safe-bashenv-mark"
-cat > "$safe_be_file" <<'EOF'
-[[ -z "${TEST_SAFE_BE_MARK:-}" ]] || : >> "$TEST_SAFE_BE_MARK"
-EOF
-be_normal_seen="$T/be-normal-seen.txt"
-be_normal_cmd='python3 -I -c '\''import os; open(os.environ["TEST_BE_NORMAL_SEEN"],"w",encoding="utf-8").write(os.environ.get("BASH_ENV","UNSET"))'\'''
-be_cache2="$T/be-cache2/passed.tsv"
-rm -f "$safe_be_mark"
-be_chk_norm="$(run_clean 30 \
-  TEST_SAFE_BE_MARK="$safe_be_mark" \
-  TEST_BE_NORMAL_SEEN="$be_normal_seen" \
-  CHK_CACHE="$be_cache2" \
-  LANES_CHECK_CMD="$be_normal_cmd" \
-  BASH_ENV="$safe_be_file" \
-  -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_be" 49997 "$T/be-out2" 2>&1)"
-[[ "$be_chk_norm" == *'recorded=tree '* ]] || fail "BASH_ENV 付き chk-run.sh 本実行が記録しない: $be_chk_norm"
-[[ -f "$safe_be_mark" ]] || fail "chk-run.sh 本実行で BASH_ENV が従来のとおり有効になっていない"
-[[ "$(< "$be_normal_seen")" == "$safe_be_file" ]] || fail "chk-run.sh 本実行の確認コマンド環境で BASH_ENV が変わった: $(< "$be_normal_seen")"
-
-rm -f "$safe_be_mark"
-run_clean 60 \
-  TEST_SAFE_BE_MARK="$safe_be_mark" \
-  TEST_BE_NORMAL_SEEN="$be_normal_seen" \
-  CHK_CACHE="$be_cache2" \
-  LANES_CHECK_CMD="$be_normal_cmd" \
-  BASH_ENV="$safe_be_file" \
-  -- /bin/zsh -f "$LANES_DIR/run-review.sh" "$wt_be" "$T/prompt.md" rev-be-r2 --base origin/develop --round 2 --force >/dev/null 2>&1
-[[ ! -e "$safe_be_mark" ]] || fail "run-review.sh の照合中に BASH_ENV のファイルが読まれた"
-grep -q '親の chk-run の記録は使わない: startup-env' "$wt_be/logs/rev-be-r2.evidence.md" \
-  || fail "同じ BASH_ENV を export した run-review.sh が startup-env で断らない"
-pass "起動時に読む設定（BASH_ENV・ENV）が環境・控え・設定ファイルにあれば、値を戻す前・bash を起動し直す前に照合をやめ startup-env で断り、chk-run.sh 本実行の環境は変えない"
-
-# 15-3. 呼び出し元が dir・root・cand・real・bash_bin・target_zsh・_lanes_pinned_shell を export していても、照合の環境と振り分け先へ渡す環境が変わらない
+# 15-3. 呼び出し元が dir・root・cand・real・bash_bin・target_zsh・_lanes_pinned_shell・cache_base・CHK_STRIPPED_NAMES 等を export していても、
+#       chk-run.sh の確認コマンド環境・照合の環境・振り分け先へ渡す環境が変わらない
 mkrepo wt-noshadow; wt_ns="$REPLY"
 ns_cache="$T/ns-cache/passed.tsv"
+ns_chk_seen="$T/ns-chk-seen.json"
 ns_child_seen="$T/ns-child-seen.json"
-ns_stub_cmd='python3 -I -c '\''import json, os; keys=("dir","root","cand","real","bash_bin","target_zsh","_lanes_pinned_shell","DUMMY_STRIP_A"); open(os.environ["STUB_ENV_OUT"],"w",encoding="utf-8").write(json.dumps({k: os.environ.get(k) for k in keys}))'\'''
+ns_chk_cmd='python3 -I -c '\''import json, os; keys=("cache_base","cache_parent","cache_trimmed","stripped_key","CHK_STRIPPED_NAMES","dir","DUMMY_STRIP_A"); open(os.environ["TEST_NS_CHK_OUT"],"w",encoding="utf-8").write(json.dumps({k: os.environ.get(k) for k in keys}))'\'''
+ns_stub_cmd='python3 -I -c '\''import json, os; keys=("dir","root","cand","real","bash_bin","target_zsh","_lanes_pinned_shell","cache_base","CHK_STRIPPED_NAMES","DUMMY_STRIP_A"); open(os.environ["STUB_ENV_OUT"],"w",encoding="utf-8").write(json.dumps({k: os.environ.get(k) for k in keys}))'\'''
 
 typeset -a ns_caller_envs=(
   LANES_CONF="$T/reuse.conf"
   CHK_CACHE="$ns_cache"
-  LANES_CHECK_CMD="/usr/bin/true"
+  LANES_CHECK_CMD="$ns_chk_cmd"
+  TEST_NS_CHK_OUT="$ns_chk_seen"
   DUMMY_STRIP_A="ns-caller-secret"
   dir="caller-dir-val"
   root="caller-root-val"
@@ -1803,18 +2062,43 @@ typeset -a ns_caller_envs=(
   bash_bin="caller-bash-bin-val"
   target_zsh="caller-target-zsh-val"
   _lanes_pinned_shell="caller-pinned-shell-val"
+  cache_base="X"
+  cache_parent="P"
+  cache_trimmed="T"
+  stripped_key="S"
+  CHK_STRIPPED_NAMES="Y"
   STUB_ENV_OUT="$ns_child_seen"
   STUB_RUN="$ns_stub_cmd"
 )
 
 ns_chk_out="$(run_clean 30 "${ns_caller_envs[@]}" -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_ns" 49997 "$T/ns-out" 2>&1)"
 [[ "$ns_chk_out" == *'recorded=tree '* ]] || fail "環境非汚染検証の chk-run.sh が記録しない: $ns_chk_out"
+"$PY_BIN" -I - "$ns_chk_seen" <<'PY' || fail "chk-run.sh の確認コマンドへ渡された環境変数が内部変数で上書きされたか消えた: $(< "$ns_chk_seen")"
+import json, sys
+got = json.loads(open(sys.argv[1], encoding="utf-8").read())
+assert got == {
+    "cache_base": "X",
+    "cache_parent": "P",
+    "cache_trimmed": "T",
+    "stripped_key": "S",
+    "CHK_STRIPPED_NAMES": "Y",
+    "dir": "caller-dir-val",
+    "DUMMY_STRIP_A": None,
+}, got
+PY
+# cache_base や CHK_STRIPPED_NAMES の値を変えると照合で input-changed になること
+for changed_var in "cache_base=X2" "CHK_STRIPPED_NAMES=Y2"; do
+  ns_chg_rc=0
+  ns_chg_out="$(run_clean 15 "${ns_caller_envs[@]}" "$changed_var" -- /bin/bash "$LANES_DIR/chk-run.sh" "$wt_ns" --query 2>&1)" || ns_chg_rc=$?
+  (( ns_chg_rc == 1 )) && [[ "$ns_chg_out" == "reuse=no reason=input-changed" ]] \
+    || fail "$changed_var の変更が chk-run.sh --query で検出されない (rc=$ns_chg_rc): $ns_chg_out"
+done
 
 run_clean 60 "${ns_caller_envs[@]}" \
   -- /bin/zsh -f "$LANES_DIR/run-review.sh" "$wt_ns" "$T/prompt.md" rev-ns-r1 --base origin/develop --round 1 >/dev/null 2>&1
 grep -qx 'EXIT:0' "$wt_ns/logs/rev-ns-r1.done" || fail "環境非汚染検証の run-review.sh が EXIT:0 でない: $(< "$wt_ns/logs/rev-ns-r1.done")"
 grep -q '^- 必須検証: 親の chk-run の記録を使用（head ' "$wt_ns/logs/rev-ns-r1.evidence.md" \
-  || fail "dir や target_zsh 等を export していると親の chk-run 記録を使い回せない: $(grep '必須検証' "$wt_ns/logs/rev-ns-r1.evidence.md" || true)"
+  || fail "dir や cache_base 等を export していると親の chk-run 記録を使い回せない: $(grep '必須検証' "$wt_ns/logs/rev-ns-r1.evidence.md" || true)"
 "$PY_BIN" -I - "$ns_child_seen" <<'PY' || fail "振り分け先へ渡された環境変数が書き換わったか消えた: $(< "$ns_child_seen")"
 import json, sys
 got = json.loads(open(sys.argv[1], encoding="utf-8").read())
@@ -1826,6 +2110,8 @@ assert got == {
     "bash_bin": "caller-bash-bin-val",
     "target_zsh": "caller-target-zsh-val",
     "_lanes_pinned_shell": "caller-pinned-shell-val",
+    "cache_base": "X",
+    "CHK_STRIPPED_NAMES": "Y",
     "DUMMY_STRIP_A": None,
 }, got
 PY

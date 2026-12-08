@@ -114,7 +114,7 @@ o=$(LANES_ENTRY_PREFLIGHT=1 LANES_REVIEW_REUSE_CHECKS=1 LANES_REVIEW_REQUIRE_CHE
 has  "問い合わせ: 照合した入力の指紋を出す" "$o" '^fp=.+'
 # 指紋から外す制御の値は、確認コマンドにも届かない（届くと、値で結果を変えられるのに「同じ」と扱ってしまう）
 o=$(LANES_REVIEW_REUSE_CHECKS=1 LANES_REVIEW_REQUIRE_CHECKS=1 LANES_ENTRY_PREFLIGHT=1 LANES_CHECK_CMD='test -z "${LANES_REVIEW_REUSE_CHECKS:-}${LANES_REVIEW_REQUIRE_CHECKS:-}${LANES_ENTRY_PREFLIGHT:-}"' run --force); rc=$?
-[ $rc = 0 ] && ok "制御の値（LANES_REVIEW_REUSE_CHECKS・LANES_REVIEW_REQUIRE_CHECKS・LANES_ENTRY_PREFLIGHT）は確認コマンドに渡さない" || ng "制御の値が確認コマンドに届いた（exit $rc）"
+[ $rc = 0 ] && ok "制御の値（LANES_REVIEW_REUSE_CHECKS・LANES_REVIEW_REQUIRE_CHECKS・LANES_ENTRY_PREFLIGHT）は確認コマンドに渡さない" || ng "制御の値が確認コマンドに届いた（exit ${rc}）"
 o=$(LANES_CHECK_CMD="touch $qmark.b" q); rc=$?
 has  "問い合わせ: 確認コマンドの変更で no" "$o" '^reuse=no reason=input-changed$'; [ $rc = 1 ] && ok "問い合わせ: no は exit 1" || ng "問い合わせ: no なのに exit $rc"
 o=$(EXTRA_FOR_TEST=1 q); has "問い合わせ: 環境変数の違いで no" "$o" '^reuse=no reason=input-changed$'
@@ -126,65 +126,558 @@ o=$(q);              has  "問い合わせ: tree が違えば no" "$o" '^reuse=n
 o=$(CHK_CACHE="$real_root/nocache/sub/passed.tsv" q)
 has  "問い合わせ: 記録が無ければ no" "$o" '^reuse=no reason=no-record$'
 [ ! -e "$real_root/nocache" ] && ok "問い合わせ: 記録のフォルダを作らない" || ng "問い合わせ: 記録のフォルダを作った"
+[ "$(awk -F'\t' 'END{print NF}' "$CHK_CACHE")" = "8" ] && ok "成功の記録（passed.tsv）は 8 列を維持する" || ng "成功の記録の列数が 8 でない: $(awk -F'\t' 'END{print NF}' "$CHK_CACHE")"
 printf '%s\tx\tfull\tx\tx\tx\n' "$(git rev-parse 'HEAD^{tree}')" > "$real_root/old.tsv"
 o=$(CHK_CACHE="$real_root/old.tsv" q); has "問い合わせ: 旧形式（port・outdir の無い）記録は使わない" "$o" '^reuse=no reason=no-record$'
 o=$(LANES_CONF="$real_root/none.conf" LANES_CHECK_CMD='' q); has "問い合わせ: 確認コマンドが無ければ no" "$o" '^reuse=no reason=no-check$'
 q extra >/dev/null 2>&1; rc=$?; [ $rc = 2 ] && ok "問い合わせ: 余計な引数は exit 2" || ng "問い合わせ: 余計な引数で exit $rc"
 bash "$L/chk-run.sh" "$real_root/no-such-wt" --query >/dev/null 2>&1; rc=$?; [ $rc = 2 ] && ok "問い合わせ: worktree が無ければ exit 2" || ng "問い合わせ: worktree が無いのに exit $rc"
-# 起動時に読む設定（BASH_ENV・ENV）があって startup-env で答えるときも、worktree が無ければ照合の不一致（exit 1）ではなく exit 2。
-# その分かれ道では子のプロセスを起動しないので、git の作業ツリーかは確かめずに startup-env（exit 1）で答える（使い回しはしない）
-# （BASH_ENV は外側の bash も読むので /dev/null にする。ENV は空でも export されていれば startup-env の分かれ道に入る）
+# Issue #114: BASH_ENV・ENV が環境にあっても startup-env で断らず、親が同じ環境で記録していれば問い合わせは reuse=yes になる。
+# worktree が無い・git の作業ツリーでないフォルダは今までどおり exit 2
 mkdir -p "$real_root/not-git"
-o=$(env ENV= bash "$L/chk-run.sh" "$real_root/r" --query 2>/dev/null); rc=$?
-has "問い合わせ: 起動時の設定があれば startup-env（対照）" "$o" '^reuse=no reason=startup-env$'
-[ $rc = 1 ] && ok "問い合わせ: startup-env は exit 1（対照）" || ng "問い合わせ: startup-env なのに exit $rc"
+se_real_git=$(command -v git) || { echo "git が PATH に無い" >&2; exit 1; }
 o=$(bash "$L/chk-run.sh" "$real_root/not-git" --query 2>&1); rc=$?
 { [ $rc = 2 ] && printf '%s\n' "$o" | grep -qF "git 作業ツリーではない: $real_root/not-git" && ! printf '%s\n' "$o" | grep -q '^reuse='; } \
-  && ok "問い合わせ: 起動時の設定が無ければ、git でないフォルダは exit 2（対照）" || ng "問い合わせ: git でないのに exit $rc: $o"
-for se in ENV= BASH_ENV=/dev/null; do
+  && ok "問い合わせ: git でないフォルダは exit 2" || ng "問い合わせ: git でないのに exit $rc: $o"
+se_file="$real_root/harmless-startup.sh"
+printf '%s\n' ': # 何もしない起動時の設定' > "$se_file"
+for se in "BASH_ENV=$se_file" "ENV=$se_file"; do
   o=$(env "$se" bash "$L/chk-run.sh" "$real_root/no-such-wt" --query 2>&1); rc=$?
   { [ $rc = 2 ] && printf '%s\n' "$o" | grep -qF "worktree が無い: $real_root/no-such-wt" && ! printf '%s\n' "$o" | grep -q '^reuse='; } \
     && ok "問い合わせ: ${se%%=*} があっても worktree が無ければ exit 2" || ng "問い合わせ: ${se%%=*} があると worktree が無いのに exit $rc: $o"
   o=$(env "$se" bash "$L/chk-run.sh" "$real_root/not-git" --query 2>&1); rc=$?
-  { [ $rc = 1 ] && [ "$o" = "reuse=no reason=startup-env" ]; } \
-    && ok "問い合わせ: ${se%%=*} があれば、git でないフォルダも startup-env（exit 1。git は確かめない）" || ng "問い合わせ: ${se%%=*} があると git でないフォルダで exit $rc: $o"
+  { [ $rc = 2 ] && printf '%s\n' "$o" | grep -qF "git 作業ツリーではない: $real_root/not-git" && ! printf '%s\n' "$o" | grep -q '^reuse='; } \
+    && ok "問い合わせ: ${se%%=*} があっても git でないフォルダは exit 2" || ng "問い合わせ: ${se%%=*} があると git でないフォルダで exit $rc: $o"
 done
-# 起動時の設定がある分かれ道では子のプロセスを 1 つも起動しない（git が bash 製のラッパーでも、値を戻した環境の bash がその設定を読まない）。
-# 作業ツリーの外に、呼ばれたら印を残して本物の git へつなぐ偽の git を置き、PATH の先頭にする。偽の git は /bin/sh で書く
-# （sh として起動した bash は BASH_ENV・ENV を読まないので、印は「呼ばれたか」だけを表す）。起動時の設定のファイルも、読まれたら印を残す。
-# 設定ファイルは、フォルダを移ったときに zsh が自動で呼ぶ chpwd も定義する（この分かれ道ではフォルダを移らないので、呼ばれない）。
-# 作るスクリプトは固定の文面にし、一時パスはテスト専用の環境変数（TEST_SE_*）で渡す（パスの文字で文面が壊れないように）
-se_bin="$real_root/fake-git-bin"; mkdir -p "$se_bin"
-se_real_git=$(command -v git) || { echo "git が PATH に無い" >&2; exit 1; }
-cat > "$se_bin/git" <<'SH'
-#!/bin/sh
-echo called >> "${0%/*}/git-called.log"
-exec "$TEST_REAL_GIT" "$@"
-SH
-chmod +x "$se_bin/git"
-se_file="$real_root/startup-env-file.sh"
-cat > "$se_file" <<'SH'
-echo read >> "$TEST_SE_READ_LOG"
-SH
-cat > "$real_root/startup-env.conf" <<'SH'
-export BASH_ENV="$TEST_SE_FILE"
-chpwd() { print -r -- called >> "$TEST_SE_CHPWD_LOG"; }
-SH
-se_q() {
-  env TEST_REAL_GIT="$se_real_git" TEST_SE_FILE="$se_file" TEST_SE_READ_LOG="$real_root/startup-env-read.log" \
-    TEST_SE_CHPWD_LOG="$real_root/startup-env-chpwd.log" PATH="$se_bin:$PATH" "$@" bash "$L/chk-run.sh" "$real_root/r" --query
+se_cache="$real_root/se-passed.tsv"
+o=$(env BASH_ENV="$se_file" ENV="$se_file" CHK_CACHE="$se_cache" LANES_CHECK_CMD="/usr/bin/true" bash "$L/chk-run.sh" "$real_root/r" 49999 "$real_root/out-se" 2>&1); rc=$?
+has "BASH_ENV がある環境で記録できる" "$o" '^recorded='
+o=$(env BASH_ENV="$se_file" ENV="$se_file" CHK_CACHE="$se_cache" LANES_CHECK_CMD="/usr/bin/true" bash "$L/chk-run.sh" "$real_root/r" --query 2>&1); rc=$?
+{ [ $rc = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
+  && ok "BASH_ENV がある環境で記録し、同じ環境から問い合わせると reuse=yes" || ng "BASH_ENV がある環境での問い合わせ失敗 (rc=$rc): $o"
+# BASH_ENV・ENV 自体は除外の後に消してから内部 bash と確認コマンドを起動し指紋にも入れないため、値が変わっても外しても確認環境は同じ（reuse=yes）
+se_file_alt="$real_root/harmless-startup-alt.sh"
+printf '%s\n' ': # 別の何もしない起動時の設定' > "$se_file_alt"
+o=$(env BASH_ENV="$se_file_alt" ENV="$se_file_alt" CHK_CACHE="$se_cache" LANES_CHECK_CMD="/usr/bin/true" bash "$L/chk-run.sh" "$real_root/r" --query 2>&1); rc=$?
+{ [ $rc = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
+  && ok "何もしない BASH_ENV・ENV のパスを変えて問い合わせても reuse=yes" || ng "何もしない BASH_ENV・ENV のパス変更時の問い合わせが期待外 (rc=$rc): $o"
+o=$(env CHK_CACHE="$se_cache" LANES_CHECK_CMD="/usr/bin/true" bash "$L/chk-run.sh" "$real_root/r" --query 2>&1); rc=$?
+{ [ $rc = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
+  && ok "何もしない BASH_ENV を外して問い合わせても（確認コマンドに渡らないため）reuse=yes" || ng "何もしない BASH_ENV を外した問い合わせが期待外 (rc=$rc): $o"
+# 一方、最初の bash が読む BASH_ENV が除外対象外の環境変数を export していた場合は、BASH_ENV を外すとその変数が無くなるため input-changed
+se_export_file="$real_root/export-startup.sh"
+printf '%s\n' 'export DUMMY_FROM_BASH_ENV=1' > "$se_export_file"
+se_cache2="$real_root/se-passed2.tsv"
+o=$(env BASH_ENV="$se_export_file" CHK_CACHE="$se_cache2" LANES_CHECK_CMD="/usr/bin/true" bash "$L/chk-run.sh" "$real_root/r" 49999 "$real_root/out-se2" 2>&1); rc=$?
+has "通常変数を export する BASH_ENV がある環境で記録できる" "$o" '^recorded='
+o=$(env CHK_CACHE="$se_cache2" LANES_CHECK_CMD="/usr/bin/true" bash "$L/chk-run.sh" "$real_root/r" --query 2>&1); rc=$?
+{ [ $rc = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
+  && ok "通常変数を足す BASH_ENV を外して問い合わせると input-changed" || ng "通常変数を足す BASH_ENV を外した問い合わせが期待外 (rc=$rc): $o"
+
+# Issue #114・#117: chk-run.sh も固定 15 個と LANES_STRIP_ENV_FILE の名前を外してから回し（.lanes/check.sh と LANES_CHECK_CMD の両方）、
+# 除外の後に BASH_ENV・ENV を消し、値を戻さずに照合が合い、一覧の名前の増減で古い記録を使い回さず、
+# 呼び出し元の LANES_DIR と inside=false を確認コマンドに残し、環境変数の印や入れ子呼び出しでも除外を省かず、
+# 外す前も補助シェルも PATH の偽 dirname・zsh・bash を起動しない
+strip_repo="$real_root/r-strip"
+strip_list="$real_root/chk-strip.list"
+strip_cache="$real_root/chk-strip-passed.tsv"
+strip_seen="$real_root/chk-strip-seen.txt"
+printf '%s\n' 'DUMMY_CHK_STRIP' > "$strip_list"
+mkdir -p "$strip_repo"
+(
+  cd "$strip_repo" || exit 1
+  git init -q && lanes_test_assert_repo . && git config user.email s@s && git config user.name s
+  echo s > a.txt && git add a.txt && git commit -qm init
+)
+# 1) LANES_CHECK_CMD の形 + inside=false（#117）+ 外部 LANES_DIR・cache_base・CHK_STRIPPED_NAMES の保持 + LANES_CHK_ENV_LOADED=1 耐性 + BASH_ENV 鍵再注入防止
+revive_be="$real_root/revive-bashenv.sh"
+revive_be_post_mark="$real_root/revive-bashenv-post.mark"
+cat > "$revive_be" <<'SH_BE'
+# 除外後（OPENAI_API_KEY が消えた後）に内部の bash や確認コマンドの bash がこのファイルを読んだときだけ印を残す
+if [ -z "${OPENAI_API_KEY+x}" ] && [ -n "${TEST_REVIVE_POST_MARK:-}" ]; then
+  printf 'post-strip-loaded\n' >> "$TEST_REVIVE_POST_MARK"
+fi
+export OPENAI_API_KEY="revived-by-bashenv-fixed"
+export DUMMY_CHK_STRIP="revived-by-bashenv-listed"
+SH_BE
+strip_cmd='python3 -I -c '\''import json, os; keys=("OPENAI_API_KEY","DUMMY_CHK_STRIP","DUMMY_CHK_KEEP","inside","LANES_DIR","BASH_ENV","ENV","cache_base","cache_parent","cache_trimmed","stripped_key","CHK_STRIPPED_NAMES"); open(os.environ["TEST_CHK_SEEN"],"w",encoding="utf-8").write(json.dumps({k: os.environ.get(k) for k in keys}))'\'''
+rm -f "$strip_seen" "$revive_be_post_mark"
+o=$(env LANES_CHK_ENV_LOADED=1 BASH_ENV="$revive_be" ENV="$revive_be" TEST_REVIVE_POST_MARK="$revive_be_post_mark" \
+  LANES_DIR="$real_root/not-lanes-dir" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  OPENAI_API_KEY="dummy-fixed-val" DUMMY_CHK_STRIP="dummy-listed-val" DUMMY_CHK_KEEP="keep-val" inside="false" \
+  cache_base="X" cache_parent="P" cache_trimmed="T" stripped_key="S" CHK_STRIPPED_NAMES="Y" \
+  TEST_CHK_SEEN="$strip_seen" LANES_CHECK_CMD="$strip_cmd" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-strip-cmd" 2>&1); rc=$?
+[ $rc = 0 ] && has "LANES_CHECK_CMD: 外す対象・印・BASH_ENV 付きで成功" "$o" '^check=0（LANES_CHECK_CMD）$' || ng "LANES_CHECK_CMD: 失敗 (rc=$rc): $o"
+if [ -f "$strip_seen" ] && python3 -I - "$strip_seen" "$real_root/not-lanes-dir" <<'PY_SEEN_CMD'
+import json, sys
+d = json.loads(open(sys.argv[1], encoding="utf-8").read())
+assert d == {
+    "OPENAI_API_KEY": None,
+    "DUMMY_CHK_STRIP": None,
+    "DUMMY_CHK_KEEP": "keep-val",
+    "inside": "false",
+    "LANES_DIR": sys.argv[2],
+    "BASH_ENV": None,
+    "ENV": None,
+    "cache_base": "X",
+    "cache_parent": "P",
+    "cache_trimmed": "T",
+    "stripped_key": "S",
+    "CHK_STRIPPED_NAMES": "Y",
+}, d
+PY_SEEN_CMD
+then
+  ok "LANES_CHECK_CMD: 固定名・一覧名・BASH_ENV・ENV は届かず、LANES_DIR・inside=false・cache_base=X・CHK_STRIPPED_NAMES=Y 等は元の値のまま届く"
+else
+  ng "LANES_CHECK_CMD: 確認コマンドの環境が期待外: $(cat "$strip_seen" 2>/dev/null || true)"
+fi
+# 除外の後の内部 bash と確認の bash -c は BASH_ENV を一度も読まないこと（初回の除外前読込を成功条件にはしない）
+if [ ! -e "$revive_be_post_mark" ]; then
+  ok "BASH_ENV: 除外後の内部 bash と確認の bash -c は起動設定ファイルを読まない"
+else
+  ng "BASH_ENV: 除外後のシェルが起動設定を読んだ: $(cat "$revive_be_post_mark" 2>/dev/null || true)"
+fi
+
+# 内部入口（--_lanes-chk-internal）を直接呼んでも除外を省略できないこと（本実行は exit 2・確認コマンド未実行、問い合わせは state-error）
+int_bypass_mark="$real_root/int-bypass-ran"
+rm -f "$int_bypass_mark"
+o=$(env CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  OPENAI_API_KEY="bypass-fixed-never-print" DUMMY_CHK_STRIP="bypass-listed-never-print" \
+  LANES_CHECK_CMD="touch $int_bypass_mark" \
+  bash "$L/chk-run.sh" --_lanes-chk-internal "$strip_repo" 49998 "$real_root/out-int-bypass" 2>&1); rc=$?
+if [ $rc = 2 ] && [ ! -e "$int_bypass_mark" ] && [ -n "$o" ] \
+  && ! printf '%s\n' "$o" | grep -qE 'bypass-fixed-never-print|bypass-listed-never-print'; then
+  ok "内部引数直呼び出し（本実行）: 除外されていない環境では確認コマンドを実行せず理由を出して exit 2"
+else
+  ng "内部引数直呼び出し（本実行）が期待外 (rc=$rc): $o"
+fi
+o=$(env CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  OPENAI_API_KEY="bypass-fixed-never-print" DUMMY_CHK_STRIP="bypass-listed-never-print" \
+  LANES_CHECK_CMD="touch $int_bypass_mark" \
+  bash "$L/chk-run.sh" --_lanes-chk-internal "$L" "OPENAI_API_KEY" "$strip_repo" 49998 "$real_root/out-int-bypass2" 2>&1); rc=$?
+if [ $rc = 2 ] && [ ! -e "$int_bypass_mark" ]; then
+  ok "内部引数直呼び出し（偽の部品パス・集合引数付き）: exit 2 で確認コマンドを実行しない"
+else
+  ng "内部引数直呼び出し（偽引数付き）が期待外 (rc=$rc): $o"
+fi
+o=$(env CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  DUMMY_CHK_STRIP="bypass-listed-only-never-print" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" --_lanes-chk-internal "$strip_repo" --query 2>&1); rc=$?
+if [ $rc = 1 ] && [ "$o" = "reuse=no reason=state-error" ] && [ ! -e "$int_bypass_mark" ]; then
+  ok "内部引数直呼び出し（--query）: 一覧名が残っていれば reuse=no reason=state-error（exit 1）"
+else
+  ng "内部引数直呼び出し（--query）が期待外 (rc=$rc): $o"
+fi
+# 呼び出し元から compgen という名前の関数（空出力で成功する形・失敗する形の両方）を export した環境で内部入口を直接呼んでも、
+# 変数展開による直接確認で必ず止まり、確認コマンドは一度も動かないこと
+for cg_mode in noop fail; do
+  rm -f "$int_bypass_mark"
+  o=$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-$real_root}" \
+    CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+    OPENAI_API_KEY="compgen-fn-fixed-never-print" DUMMY_CHK_STRIP="compgen-fn-listed-never-print" \
+    LANES_CHECK_CMD="touch $int_bypass_mark" \
+    CG_MODE="$cg_mode" TARGET_CHK="$L/chk-run.sh" TARGET_REPO="$strip_repo" TARGET_OUT="$real_root/out-cg-$cg_mode" \
+    /bin/bash -c '
+      if [ "$CG_MODE" = noop ]; then compgen() { :; }; else compgen() { return 1; }; fi
+      export -f compgen
+      unset CG_MODE
+      exec /bin/bash "$TARGET_CHK" --_lanes-chk-internal "$TARGET_REPO" 49998 "$TARGET_OUT"
+    ' 2>&1); rc=$?
+  if [ $rc = 2 ] && [ ! -e "$int_bypass_mark" ] && [ -n "$o" ] \
+    && ! printf '%s\n' "$o" | grep -qE 'compgen-fn-fixed-never-print|compgen-fn-listed-never-print'; then
+    ok "内部引数直呼び出し + export 関数 compgen (${cg_mode}・本実行): 確認コマンドを実行せず値を出さずに exit 2"
+  else
+    ng "内部引数直呼び出し + export 関数 compgen (${cg_mode}・本実行) が期待外 (rc=$rc, mark=$( [ -e "$int_bypass_mark" ] && echo 1 || echo 0 )): $o"
+  fi
+  o=$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-$real_root}" \
+    CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+    OPENAI_API_KEY="compgen-fn-fixed-never-print" DUMMY_CHK_STRIP="compgen-fn-listed-never-print" \
+    LANES_CHECK_CMD="touch $int_bypass_mark" \
+    CG_MODE="$cg_mode" TARGET_CHK="$L/chk-run.sh" TARGET_REPO="$strip_repo" \
+    /bin/bash -c '
+      if [ "$CG_MODE" = noop ]; then compgen() { :; }; else compgen() { return 1; }; fi
+      export -f compgen
+      unset CG_MODE
+      exec /bin/bash "$TARGET_CHK" --_lanes-chk-internal "$TARGET_REPO" --query
+    ' 2>&1); rc=$?
+  if [ $rc = 1 ] && [ "$o" = "reuse=no reason=state-error" ] && [ ! -e "$int_bypass_mark" ]; then
+    ok "内部引数直呼び出し + export 関数 compgen (${cg_mode}・--query): reuse=no reason=state-error（exit 1）"
+  else
+    ng "内部引数直呼び出し + export 関数 compgen (${cg_mode}・--query) が期待外 (rc=$rc): $o"
+  fi
+done
+
+# 確認コマンドの中から別の chk-run.sh を入れ子で呼ぶ形でも、内側で固定名と一覧名が必ず外れること
+nested_seen="$real_root/nested-chk-seen.txt"
+nested_inner_script="$real_root/nested-inner.sh"
+cat > "$nested_inner_script" <<'EOF_NESTED_INNER'
+#!/bin/bash
+exec python3 -I -c 'import json, os; keys=("OPENAI_API_KEY","DUMMY_CHK_STRIP","BASH_ENV","LANES_DIR"); open(os.environ["TEST_NESTED_SEEN"],"w",encoding="utf-8").write(json.dumps({k: os.environ.get(k) for k in keys}))'
+EOF_NESTED_INNER
+chmod +x "$nested_inner_script"
+nested_outer_script="$real_root/nested-outer.sh"
+cat > "$nested_outer_script" <<'EOF_NESTED_OUTER'
+#!/bin/bash
+export OPENAI_API_KEY="reinjected-inside-outer-check"
+export DUMMY_CHK_STRIP="reinjected-listed-inside-outer-check"
+export BASH_ENV="$TEST_NESTED_BE"
+export LANES_CHK_ENV_LOADED=1
+export LANES_DIR="$TEST_NESTED_CALLER_LANES_DIR"
+export LANES_STRIP_ENV_FILE="$TEST_NESTED_STRIP_LIST"
+export CHK_CACHE="$TEST_NESTED_CACHE"
+export LANES_CHECK_CMD="$TEST_NESTED_INNER_CMD"
+exec /bin/bash "$TEST_NESTED_KIT_L/chk-run.sh" "$TEST_NESTED_REPO" 49995 "$TEST_NESTED_OUTDIR"
+EOF_NESTED_OUTER
+chmod +x "$nested_outer_script"
+rm -f "$nested_seen"
+o=$(env CHK_CACHE="$strip_cache" LANES_CHECK_CMD="$nested_outer_script" \
+  TEST_NESTED_SEEN="$nested_seen" \
+  TEST_NESTED_BE="$revive_be" \
+  TEST_NESTED_CALLER_LANES_DIR="$real_root/nested-caller-lanes-dir" \
+  TEST_NESTED_STRIP_LIST="$strip_list" \
+  TEST_NESTED_CACHE="$real_root/nested-cache.tsv" \
+  TEST_NESTED_INNER_CMD="$nested_inner_script" \
+  TEST_NESTED_KIT_L="$L" \
+  TEST_NESTED_REPO="$strip_repo" \
+  TEST_NESTED_OUTDIR="$real_root/out-nested-inner" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-nested-outer" --force 2>&1); rc=$?
+if [ $rc = 0 ] && [ -f "$nested_seen" ] && python3 -I - "$nested_seen" "$real_root/nested-caller-lanes-dir" <<'PY_NESTED'
+import json, sys
+d = json.loads(open(sys.argv[1], encoding="utf-8").read())
+assert d == {"OPENAI_API_KEY": None, "DUMMY_CHK_STRIP": None, "BASH_ENV": None, "LANES_DIR": sys.argv[2]}, d
+PY_NESTED
+then
+  ok "入れ子: 確認コマンドの中から別の chk-run.sh を呼んでも除外が飛ばされず、内側の LANES_DIR は保持される"
+else
+  ng "入れ子: 確認コマンド内からの chk-run.sh 除外が期待外 (rc=$rc): $o / $(cat "$nested_seen" 2>/dev/null || true)"
+fi
+
+# 記録と、外した環境からの照合（値を戻さずに reuse=yes）、LANES_DIR・除外一覧・inside・他変数の変更で input-changed
+rm -f "$strip_cache"
+o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  OPENAI_API_KEY="dummy-fixed-val" DUMMY_CHK_STRIP="dummy-listed-val" DUMMY_CHK_KEEP="keep-val" inside="false" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-strip-rec" 2>&1); rc=$?
+has "外す対象と LANES_DIR がある環境で記録する" "$o" '^recorded='
+o=$(env -u OPENAI_API_KEY -u DUMMY_CHK_STRIP LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ $rc = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
+  && ok "照合: 同じ一覧と LANES_DIR で固定名・一覧名の値だけ外した環境から問い合わせると値を戻さずに reuse=yes" || ng "照合: 値を外した環境から reuse=yes にならない (rc=$rc): $o"
+# LANES_DIR を変える（または外す）と照合で違いが分かる
+o=$(env -u OPENAI_API_KEY -u DUMMY_CHK_STRIP LANES_DIR="$real_root/caller-lanes-b" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ $rc = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
+  && ok "照合: 呼び出し元の LANES_DIR の値を変えると input-changed" || ng "照合: LANES_DIR を変えたのに input-changed でない (rc=$rc): $o"
+o=$(env -u OPENAI_API_KEY -u DUMMY_CHK_STRIP -u LANES_DIR CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ $rc = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
+  && ok "照合: 呼び出し元の LANES_DIR を外すと input-changed" || ng "照合: LANES_DIR を外したのに input-changed でない (rc=$rc): $o"
+# 記録の後に一覧へ名前（元から指紋対象外の SSH_AUTH_SOCK）を足すと、問い合わせは reuse=no、回すときは skip=same-tree にならない
+printf '%s\n%s\n' 'DUMMY_CHK_STRIP' 'SSH_AUTH_SOCK' > "$strip_list"
+o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  SSH_AUTH_SOCK="/tmp/dummy-agent.sock" DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ $rc = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
+  && ok "照合: 記録の後に一覧へ SSH_AUTH_SOCK を足すと reuse=no reason=input-changed" || ng "照合: 一覧へ SSH_AUTH_SOCK を足したのに input-changed でない (rc=$rc): $o"
+o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  SSH_AUTH_SOCK="/tmp/dummy-agent.sock" DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-strip-rec" 2>&1); rc=$?
+hasnt "一覧へ SSH_AUTH_SOCK を足した後は skip=same-tree にならない" "$o" '^skip=same-tree'
+has "一覧へ SSH_AUTH_SOCK を足した後は回し直して記録する" "$o" '^recorded='
+# 固定の名前（OPENAI_API_KEY 等）を一覧へ重ねて書いても記録と同じ集合として reuse=yes で使い回せること
+printf '%s\n%s\n%s\n' 'DUMMY_CHK_STRIP' 'OPENAI_API_KEY' 'ANTHROPIC_API_KEY' > "$strip_list"
+o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ $rc = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
+  && ok "照合: 固定の名前を一覧に重ねて書いても同じ集合として reuse=yes" || ng "照合: 固定名の重複記載で reuse=yes にならない (rc=$rc): $o"
+printf '%s\n' 'DUMMY_CHK_STRIP' > "$strip_list"
+# strip_cache には前の DUMMY_CHK_STRIP だけの記録も残っているので一致するが、一覧自体を外すとどちらの記録とも合わず input-changed になる
+o_nolist=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc_nolist=$?
+{ [ $rc_nolist = 1 ] && [ "$o_nolist" = "reuse=no reason=input-changed" ]; } \
+  && ok "照合: 一覧指定を外して外す名前の集合が減ると input-changed" || ng "照合: 一覧指定を外したのに input-changed でない (rc=$rc_nolist): $o_nolist"
+o=$(env -u OPENAI_API_KEY -u DUMMY_CHK_STRIP LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  DUMMY_CHK_KEEP="changed-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ $rc = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
+  && ok "照合: 外す対象でない環境変数を変えると input-changed" || ng "照合: 他の変数を変えたのに input-changed でない (rc=$rc): $o"
+o=$(env -u OPENAI_API_KEY -u DUMMY_CHK_STRIP LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  DUMMY_CHK_KEEP="keep-val" inside="true" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ $rc = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
+  && ok "照合: inside の値を変えると input-changed（記録時に inside が true へ上書きされていない）" || ng "照合: inside を変えたのに input-changed でない (rc=$rc): $o"
+
+# 公開入口が LANES_STRIP_ENV_PINNED から受け取って実際に外した名前も指紋の集合と内部入口の未除外検査に入ること（一覧は固定のまま）
+pin_fp_cache="$real_root/chk-pin-fp-passed.tsv"
+rm -f "$pin_fp_cache"
+o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="DUMMY_PIN_A" DUMMY_PIN_A="dummy-pin-a-never-print" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-pin-fp" 2>&1); rc=$?
+has "引き継ぎ名（DUMMY_PIN_A）付きで記録する" "$o" '^recorded='
+o=$(env -u DUMMY_PIN_A LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="OPENAI_API_KEY DUMMY_PIN_A PATH CLAUDE_MODEL bad-name" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ "$rc" = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
+  && ok "照合: 一覧と実際に外した引き継ぎ名が同じ（固定名重複・無視名は不問）なら reuse=yes" || ng "照合: 同じ引き継ぎ名で reuse=yes にならない (rc=${rc}): ${o}"
+o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="SSH_AUTH_SOCK" SSH_AUTH_SOCK="/tmp/dummy-pin-agent.sock" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
+  && ok "照合: 一覧は同じまま引き継ぎの名前だけを変えると reuse=no reason=input-changed" || ng "照合: 引き継ぎ名だけを変えたのに input-changed でない (rc=${rc}): ${o}"
+o=$(env -u LANES_STRIP_ENV_PINNED LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
+  && ok "照合: 一覧は同じまま引き継ぎを外すと reuse=no reason=input-changed" || ng "照合: 引き継ぎを外したのに input-changed でない (rc=${rc}): ${o}"
+o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="SSH_AUTH_SOCK" SSH_AUTH_SOCK="/tmp/dummy-pin-agent.sock" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-pin-fp" 2>&1); rc=$?
+hasnt "一覧が同じでも引き継ぎ名が変われば skip=same-tree にならない" "$o" '^skip=same-tree'
+has "一覧が同じでも引き継ぎ名が変われば回し直して記録する" "$o" '^recorded='
+rm -f "$int_bypass_mark"
+o=$(env CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="DUMMY_PIN_BYPASS" DUMMY_PIN_BYPASS="pin-bypass-never-print" \
+  LANES_CHECK_CMD="touch $int_bypass_mark" \
+  bash "$L/chk-run.sh" --_lanes-chk-internal "$strip_repo" 49998 "$real_root/out-pin-bypass" 2>&1); rc=$?
+if [ "$rc" = 2 ] && [ ! -e "$int_bypass_mark" ] && [ -n "$o" ] \
+  && ! printf '%s\n' "$o" | grep -qF 'pin-bypass-never-print'; then
+  ok "内部引数直呼び出し（引き継ぎ名・本実行）: 引き継ぎ対象が環境に残っていれば確認コマンド未実行・値非表示で exit 2"
+else
+  ng "内部引数直呼び出し（引き継ぎ名・本実行）が期待外 (rc=${rc}): ${o}"
+fi
+o=$(env CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="DUMMY_PIN_BYPASS" DUMMY_PIN_BYPASS="pin-bypass-never-print" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" --_lanes-chk-internal "$strip_repo" --query 2>&1); rc=$?
+if [ "$rc" = 1 ] && [ "$o" = "reuse=no reason=state-error" ] && [ ! -e "$int_bypass_mark" ]; then
+  ok "内部引数直呼び出し（引き継ぎ名・--query）: 引き継ぎ対象が環境に残っていれば reuse=no reason=state-error（exit 1）"
+else
+  ng "内部引数直呼び出し（引き継ぎ名・--query）が期待外 (rc=${rc}): ${o}"
+fi
+
+# /bin/bash が非 export で作り直す変数（HOSTNAME）を一覧に書いても exit 0 / reuse=yes になり、export された外し漏れは従来どおり止めること
+host_strip_list="$real_root/chk-host-strip.list"
+host_strip_cache="$real_root/chk-host-passed.tsv"
+host_seen="$real_root/chk-host-seen.json"
+printf '%s\n%s\n' 'DUMMY_CHK_STRIP' 'HOSTNAME' > "$host_strip_list"
+host_check_cmd='python3 -I -c '\''import json, os; open(os.environ["TEST_HOST_SEEN"],"w",encoding="utf-8").write(json.dumps({"HOSTNAME": os.environ.get("HOSTNAME"), "DUMMY_CHK_STRIP": os.environ.get("DUMMY_CHK_STRIP")}))'\'''
+rm -f "$host_strip_cache" "$host_seen"
+o=$(env CHK_CACHE="$host_strip_cache" LANES_STRIP_ENV_FILE="$host_strip_list" \
+  HOSTNAME="caller-host-never-pass" DUMMY_CHK_STRIP="caller-listed-never-pass" \
+  TEST_HOST_SEEN="$host_seen" LANES_CHECK_CMD="$host_check_cmd" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-host-strip" 2>&1); rc=$?
+if [ "$rc" = 0 ] && printf '%s\n' "$o" | grep -q '^recorded=' && [ -f "$host_seen" ] \
+  && python3 -I -c 'import json, sys; d = json.loads(open(sys.argv[1], encoding="utf-8").read()); assert d == {"HOSTNAME": None, "DUMMY_CHK_STRIP": None}, d' "$host_seen"; then
+  ok "一覧に HOSTNAME を書いても本実行は exit 0 で記録され、確認コマンドの子プロセスへ元の HOSTNAME は渡らない"
+else
+  ng "一覧に HOSTNAME を書いた本実行が期待外 (rc=${rc}): ${o} / $(cat "$host_seen" 2>/dev/null || true)"
+fi
+o=$(env CHK_CACHE="$host_strip_cache" LANES_STRIP_ENV_FILE="$host_strip_list" \
+  HOSTNAME="caller-host-never-pass" TEST_HOST_SEEN="$host_seen" LANES_CHECK_CMD="$host_check_cmd" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ "$rc" = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
+  && ok "一覧に HOSTNAME を書いた記録への問い合わせは state-error にならず reuse=yes" || ng "一覧に HOSTNAME を書いた問い合わせが期待外 (rc=${rc}): ${o}"
+rm -f "$int_bypass_mark"
+o=$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-$real_root}" \
+  CHK_CACHE="$host_strip_cache" LANES_STRIP_ENV_FILE="$host_strip_list" \
+  HOSTNAME="exported-host-never-print" LANES_CHECK_CMD="touch $int_bypass_mark" \
+  TARGET_CHK="$L/chk-run.sh" TARGET_REPO="$strip_repo" TARGET_OUT="$real_root/out-host-bypass" \
+  /bin/bash -c '
+    compgen() { :; }; builtin() { :; }; export -f compgen builtin
+    exec /bin/bash "$TARGET_CHK" --_lanes-chk-internal "$TARGET_REPO" 49998 "$TARGET_OUT"
+  ' 2>&1); rc=$?
+if [ "$rc" = 2 ] && [ ! -e "$int_bypass_mark" ] && [ -n "$o" ] \
+  && ! printf '%s\n' "$o" | grep -qF 'exported-host-never-print'; then
+  ok "内部引数直呼び出し（export された HOSTNAME・本実行）: export 関数があっても確認コマンド未実行・値非表示で exit 2"
+else
+  ng "内部引数直呼び出し（export された HOSTNAME・本実行）が期待外 (rc=${rc}): ${o}"
+fi
+o=$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-$real_root}" \
+  CHK_CACHE="$host_strip_cache" LANES_STRIP_ENV_FILE="$host_strip_list" \
+  HOSTNAME="exported-host-never-print" LANES_CHECK_CMD="/usr/bin/true" \
+  TARGET_CHK="$L/chk-run.sh" TARGET_REPO="$strip_repo" \
+  /bin/bash -c '
+    compgen() { :; }; builtin() { :; }; export -f compgen builtin
+    exec /bin/bash "$TARGET_CHK" --_lanes-chk-internal "$TARGET_REPO" --query
+  ' 2>&1); rc=$?
+if [ "$rc" = 1 ] && [ "$o" = "reuse=no reason=state-error" ] && [ ! -e "$int_bypass_mark" ]; then
+  ok "内部引数直呼び出し（export された HOSTNAME・--query）: reuse=no reason=state-error（exit 1）"
+else
+  ng "内部引数直呼び出し（export された HOSTNAME・--query）が期待外 (rc=${rc}): ${o}"
+fi
+
+# 補助コマンドの監視（パスはスクリプトに埋め込まず環境変数で渡し、先に偽コマンドが実際に印を残せることを確認する）:
+# - 外す前と内部処理では PATH の dirname・zsh・bash を起動しない（--query では 3 つとも未起動、本実行でも dirname・zsh は未起動）
+# - 利用者の確認コマンド自体は外した後の PATH で見つかる bash で回る（LANES_CHECK_CMD と .lanes/check.sh の両方）
+fake_wt_bin="$strip_repo/.venv/bin"
+mkdir -p "$fake_wt_bin"
+printf '.venv/\n' >> "$strip_repo/.git/info/exclude"
+fake_mark_dir="$real_root/fake-wt-marks"
+mkdir -p "$fake_mark_dir"
+for fake_tool in dirname zsh bash; do
+  cat > "$fake_wt_bin/$fake_tool" <<'EOF_FAKE_TOOL'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(basename);
+my $d = $ENV{TEST_FAKE_MARK_DIR};
+if (defined $d && open(my $fh, '>>', "$d/" . basename($0) . ".called")) {
+  print $fh "called\n";
+  close($fh);
 }
-rm -f "$se_bin/git-called.log"
-se_q >/dev/null 2>&1
-[ -s "$se_bin/git-called.log" ] && ok "問い合わせ: 起動時の設定が無ければ PATH の偽の git を呼ぶ（対照）" || ng "問い合わせ: 偽の git が PATH で拾われていない（検証の用意の誤り）"
-for se in "LANES_CONF=$real_root/startup-env.conf" "ENV=$se_file"; do
-  rm -f "$se_bin/git-called.log" "$real_root/startup-env-read.log" "$real_root/startup-env-chpwd.log"
-  o=$(se_q "$se" 2>&1); rc=$?
-  { [ $rc = 1 ] && [ "$o" = "reuse=no reason=startup-env" ]; } \
-    && ok "問い合わせ: ${se%%=*} で起動時の設定があれば startup-env（exit 1）" || ng "問い合わせ: ${se%%=*} で起動時の設定があるのに exit $rc: $o"
-  [ ! -e "$se_bin/git-called.log" ] && ok "問い合わせ: ${se%%=*} で起動時の設定があれば git を起動しない" || ng "問い合わせ: ${se%%=*} で起動時の設定があるのに git を起動した"
-  [ ! -e "$real_root/startup-env-read.log" ] && ok "問い合わせ: ${se%%=*} で起動時の設定のファイルを読まない" || ng "問い合わせ: ${se%%=*} で起動時の設定のファイルが読まれた"
-  [ ! -e "$real_root/startup-env-chpwd.log" ] && ok "問い合わせ: ${se%%=*} で起動時の設定があればフォルダを移らない（chpwd を呼ばない）" || ng "問い合わせ: ${se%%=*} で起動時の設定があるのにフォルダを移った（chpwd が呼ばれた）"
+exit 99;
+EOF_FAKE_TOOL
+  chmod +x "$fake_wt_bin/$fake_tool"
+  TEST_FAKE_MARK_DIR="$fake_mark_dir" "$fake_wt_bin/$fake_tool" >/dev/null 2>&1 || true
+  [ -f "$fake_mark_dir/$fake_tool.called" ] || ng "偽 $fake_tool の事前動作確認で印が付かない"
+  rm -f "$fake_mark_dir/$fake_tool.called"
+done
+# --query では dirname・zsh・bash のどれも一度も起動されないこと（/ 無し起動を含む）
+fake_path_cache="$real_root/fake-path-passed.tsv"
+o=$(cd "$real_root" && env TEST_FAKE_MARK_DIR="$fake_mark_dir" PATH="$fake_wt_bin:$L:$PATH" CHK_CACHE="$fake_path_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  OPENAI_API_KEY="fp-fixed" DUMMY_CHK_STRIP="fp-listed" LANES_CHECK_CMD="/usr/bin/true" \
+  /bin/bash chk-run.sh "$strip_repo" --query 2>&1); rc=$?
+if [ $rc = 1 ] && [ "$o" = "reuse=no reason=no-record" ] \
+  && [ ! -e "$fake_mark_dir/dirname.called" ] && [ ! -e "$fake_mark_dir/zsh.called" ] && [ ! -e "$fake_mark_dir/bash.called" ]; then
+  ok "PATH 先頭の偽 dirname・zsh・bash + / 無し起動（--query）: どれも一度も起動されない"
+else
+  ng "PATH 先頭の偽ツール（--query）が期待外 (rc=$rc): $o / $(ls "$fake_mark_dir" 2>/dev/null || true)"
+fi
+rm -rf "$strip_repo/.venv"
+
+# PATH の先頭に置いた別の bash（作業ツリーの外・印を残して /bin/bash へつなぐ）で LANES_CHECK_CMD が回り、
+# その時点で鍵は除外済みであり、作業ツリー内の偽 dirname・zsh は一度も呼ばれないこと
+custom_bash_dir="$real_root/custom-bash-bin"
+mkdir -p "$custom_bash_dir" "$fake_wt_bin"
+for fake_tool in dirname zsh; do
+  cat > "$fake_wt_bin/$fake_tool" <<'EOF_FAKE_DZ'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Basename qw(basename);
+my $d = $ENV{TEST_FAKE_MARK_DIR};
+if (defined $d && open(my $fh, '>>', "$d/" . basename($0) . ".called")) {
+  print $fh "called\n";
+  close($fh);
+}
+exit 99;
+EOF_FAKE_DZ
+  chmod +x "$fake_wt_bin/$fake_tool"
+done
+cat > "$custom_bash_dir/bash" <<'EOF_CUSTOM_BASH'
+#!/usr/bin/perl
+use strict;
+use warnings;
+my $d = $ENV{TEST_FAKE_MARK_DIR};
+if (defined $d && open(my $fh, '>>', "$d/custom-bash.log")) {
+  my $leak = (exists $ENV{OPENAI_API_KEY} || exists $ENV{DUMMY_CHK_STRIP} || exists $ENV{BASH_ENV} || exists $ENV{ENV}) ? "LEAK" : "CLEAN";
+  my $mode = (@ARGV && $ARGV[0] eq '-c') ? "dash-c" : "script";
+  print $fh "$leak:$mode\n";
+  close($fh);
+}
+$ENV{CUSTOM_PATH_BASH_ACTIVE} = "1";
+exec '/bin/bash', @ARGV;
+die "exec failed: $!";
+EOF_CUSTOM_BASH
+chmod +x "$custom_bash_dir/bash"
+rm -f "$fake_mark_dir/dirname.called" "$fake_mark_dir/zsh.called" "$fake_mark_dir/bash.called" "$fake_mark_dir/custom-bash.log"
+o=$(cd "$L" && env TEST_FAKE_MARK_DIR="$fake_mark_dir" PATH="$custom_bash_dir:$fake_wt_bin:$L:$PATH" CHK_CACHE="$fake_path_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  OPENAI_API_KEY="fp-fixed" DUMMY_CHK_STRIP="fp-listed" LANES_CHECK_CMD='test "${CUSTOM_PATH_BASH_ACTIVE:-}" = 1' \
+  /bin/bash chk-run.sh "$strip_repo" 49998 "$real_root/out-fake-path" 2>&1); rc=$?
+if [ $rc = 0 ] && printf '%s\n' "$o" | grep -q '^recorded=' \
+  && [ ! -e "$fake_mark_dir/dirname.called" ] && [ ! -e "$fake_mark_dir/zsh.called" ] \
+  && [ -f "$fake_mark_dir/custom-bash.log" ] && [ "$(cat "$fake_mark_dir/custom-bash.log")" = "CLEAN:dash-c" ]; then
+  ok "LANES_CHECK_CMD: 外した後の PATH 先頭の bash で確認コマンドが回り、偽 dirname・zsh は起動されない"
+else
+  ng "LANES_CHECK_CMD の PATH bash 検証が期待外 (rc=$rc): $o / log=$(cat "$fake_mark_dir/custom-bash.log" 2>/dev/null || true)"
+fi
+rm -f "$fake_mark_dir/custom-bash.log"
+o=$(cd "$real_root" && env TEST_FAKE_MARK_DIR="$fake_mark_dir" PATH="$custom_bash_dir:$fake_wt_bin:$L:$PATH" CHK_CACHE="$fake_path_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  OPENAI_API_KEY="fp-fixed" DUMMY_CHK_STRIP="fp-listed" LANES_CHECK_CMD='test "${CUSTOM_PATH_BASH_ACTIVE:-}" = 1' \
+  /bin/bash chk-run.sh "$strip_repo" --query 2>&1); rc=$?
+if [ $rc = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes' && [ ! -e "$fake_mark_dir/custom-bash.log" ]; then
+  ok "同じカスタム bash の PATH から --query を呼ぶと（カスタム bash を起動せずに）reuse=yes"
+else
+  ng "カスタム bash PATH での --query が期待外 (rc=$rc): $o"
+fi
+rm -rf "$strip_repo/.venv"
+
+# 2) .lanes/check.sh の形 + PATH 先頭の別の bash で動くこと + inside=false（#117）+ LANES_DIR・cache_base・CHK_STRIPPED_NAMES 保持 + BASH_ENV 非伝播
+mkdir -p "$strip_repo/.lanes"
+cat > "$strip_repo/.lanes/check.sh" <<'SH'
+#!/bin/bash
+[ -z "${OPENAI_API_KEY+set}" ] || exit 11
+[ -z "${DUMMY_CHK_STRIP+set}" ] || exit 12
+[ "${DUMMY_CHK_KEEP:-}" = "keep-val" ] || exit 13
+[ "${inside:-}" = "false" ] || exit 14
+[ "${LANES_DIR:-}" = "$EXPECTED_CALLER_LANES_DIR" ] || exit 15
+[ -z "${BASH_ENV+set}" ] || exit 16
+[ -z "${ENV+set}" ] || exit 17
+[ "${cache_base:-}" = "X" ] || exit 18
+[ "${CHK_STRIPPED_NAMES:-}" = "Y" ] || exit 19
+[ "${CUSTOM_PATH_BASH_ACTIVE:-}" = "1" ] || exit 20
+SH
+chmod +x "$strip_repo/.lanes/check.sh"
+git -C "$strip_repo" add .lanes/check.sh && git -C "$strip_repo" commit -qm "add check.sh"
+rm -f "$fake_mark_dir/custom-bash.log"
+o=$(env TEST_FAKE_MARK_DIR="$fake_mark_dir" PATH="$custom_bash_dir:$PATH" \
+  LANES_CHK_ENV_LOADED=1 BASH_ENV="$revive_be" ENV="$revive_be" \
+  LANES_DIR="$real_root/check-sh-lanes-dir" EXPECTED_CALLER_LANES_DIR="$real_root/check-sh-lanes-dir" \
+  CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  OPENAI_API_KEY="dummy-fixed-val" DUMMY_CHK_STRIP="dummy-listed-val" DUMMY_CHK_KEEP="keep-val" inside="false" \
+  cache_base="X" CHK_STRIPPED_NAMES="Y" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-strip-sh" 2>&1); rc=$?
+if [ $rc = 0 ] && printf '%s\n' "$o" | grep -qx 'check=0（.lanes/check.sh）' \
+  && [ -f "$fake_mark_dir/custom-bash.log" ] \
+  && grep -qx 'CLEAN:dash-c' "$fake_mark_dir/custom-bash.log" \
+  && grep -qx 'CLEAN:script' "$fake_mark_dir/custom-bash.log"; then
+  ok ".lanes/check.sh: PATH 先頭の bash で回り、固定名・一覧名・BASH_ENV・ENV は届かず、LANES_DIR・inside・cache_base・CHK_STRIPPED_NAMES はそのまま届く"
+else
+  ng ".lanes/check.sh: 期待外 (rc=$rc): $o / log=$(cat "$fake_mark_dir/custom-bash.log" 2>/dev/null || true)"
+fi
+
+# 3) 一覧の設定の誤り（相対パス・無いファイル）・readonly 対象変数・readonly LC_ALL による集合計算失敗: 回すと exit 2、問い合わせは state-error（exit 1）
+ro_chk_conf="$real_root/ro-chk.conf"
+cat > "$ro_chk_conf" <<EOF_RO_CHK
+readonly DUMMY_CHK_STRIP="ro-chk-secret-never-print"
+LANES_STRIP_ENV_FILE="$strip_list"
+EOF_RO_CHK
+ro_lc_conf="$real_root/ro-lc-all.conf"
+cat > "$ro_lc_conf" <<'EOF_RO_LC'
+readonly LC_ALL=C
+EOF_RO_LC
+bad_chk_mark="$real_root/bad-chk-ran"
+for bad_spec in "rel:LANES_STRIP_ENV_FILE=rel-strip.list" "missing:LANES_STRIP_ENV_FILE=$real_root/no-such.list" "readonly:LANES_CONF=$ro_chk_conf" "ro-lcall:LANES_CONF=$ro_lc_conf"; do
+  bkind=${bad_spec%%:*}; benv=${bad_spec#*:}
+  rm -f "$bad_chk_mark"
+  o=$(env LANES_CHK_ENV_LOADED=1 "$benv" OPENAI_API_KEY="fixed-never-print" DUMMY_CHK_STRIP="listed-never-print" \
+    CHK_CACHE="$strip_cache" LANES_CHECK_CMD="touch $bad_chk_mark" \
+    bash "$L/chk-run.sh" "$real_root/r" 49998 "$real_root/out-bad-$bkind" 2>&1); rc=$?
+  if [ $rc = 2 ] && [ ! -e "$bad_chk_mark" ] && [ -n "$o" ] \
+    && ! printf '%s\n' "$o" | grep -qE 'ro-chk-secret-never-print|fixed-never-print|listed-never-print'; then
+    ok "一覧・readonly 誤り ($bkind): 印付きでも本実行は理由を出して値を出さず確認コマンド未実行で exit 2"
+  else
+    ng "一覧・readonly 誤り ($bkind): 本実行が期待外 (rc=$rc): $o"
+  fi
+  o=$(env LANES_CHK_ENV_LOADED=1 "$benv" OPENAI_API_KEY="fixed-never-print" DUMMY_CHK_STRIP="listed-never-print" \
+    CHK_CACHE="$strip_cache" LANES_CHECK_CMD="/usr/bin/true" \
+    bash "$L/chk-run.sh" "$real_root/r" --query 2>&1); rc=$?
+  if [ $rc = 1 ] && [ "$o" = "reuse=no reason=state-error" ]; then
+    ok "一覧・readonly 誤り ($bkind): 印付きでも問い合わせは reuse=no reason=state-error（exit 1）"
+  else
+    ng "一覧・readonly 誤り ($bkind): 問い合わせが期待外 (rc=$rc): $o"
+  fi
 done
 # 作業ツリーとして <リポ>/.git を渡すと、git は「作業ツリーの外」と答える（false・exit 0）。終了コードだけでなく答えを見て、使い方の誤り（exit 2）
 o=$(bash "$L/chk-run.sh" "$real_root/r/.git" --query 2>&1); rc=$?
