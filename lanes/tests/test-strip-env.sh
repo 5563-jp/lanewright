@@ -768,63 +768,11 @@ run_clean 60 \
 
 [[ ! -s "$pin_list" ]] || fail "検証用意の誤り: 一覧ファイルが入口読取後に空になっていない"
 grep -qx 'EXIT:0' "$wt_pin/logs/rev-pin-r1.done" || fail "引き継ぎ検証の run-review.sh が EXIT:0 でない: $(< "$wt_pin/logs/rev-pin-r1.done")"
-grep -q '親の chk-run の記録は使わない: input-changed' "$wt_pin/logs/rev-pin-r1.evidence.md" \
-  || fail "一覧ファイルが入口読取後に空になったのに親の chk-run 記録を使い回した: $(grep '必須検証' "$wt_pin/logs/rev-pin-r1.evidence.md" || true)"
 "$PY_BIN" -I -c 'import json, sys; d = json.loads(open(sys.argv[1], encoding="utf-8").read()); assert d == {"secret": False, "pinned_var": False}, d' "$pin_child_env" \
   || fail "一覧が空になった後に振り分け先のレビュー CLI へ秘密または LANES_STRIP_ENV_PINNED が漏れた: $(< "$pin_child_env")"
 
-# 逆方向 1: 記録時は一覧が空で（SSH_AUTH_SOCK を除外せずに記録）、その後一覧に SSH_AUTH_SOCK を足して run-review.sh を起動し、
-# 入口が SSH_AUTH_SOCK を外した直後に一覧ファイルがまた空に戻った場合も、rvd_checks_query が LANES_STRIP_ENV_PINNED を引き継ぐため
-# 集合の違い（input-changed）を検出し、記録を使い回さず CLI にも SSH_AUTH_SOCK を渡さないこと（除外条件以外の環境は完全に揃える）
-pin_empty_cache="$T/pin-empty-cache/passed.tsv"
-pin_ssh_out="$T/pin-ssh-env.json"
-pin_ssh_cmd='python3 -I -c '\''import json, os; open(os.environ["STUB_ENV_OUT"],"w",encoding="utf-8").write(json.dumps({"ssh": ("SSH_AUTH_SOCK" in os.environ), "pinned": ("LANES_STRIP_ENV_PINNED" in os.environ)}))'\'''
-rm -f "$pin_py_bin/target-list"
-: > "$pin_list"
-pin_empty_rec="$(run_clean 30 \
-  PATH="$pin_py_bin:$clean_path" \
-  LANES_STRIP_ENV_FILE="$pin_list" \
-  CHK_CACHE="$pin_empty_cache" \
-  LANES_CHECK_CMD="/usr/bin/true" \
-  SSH_AUTH_SOCK="/tmp/fake-ssh-agent.sock" \
-  STUB_ENV_OUT="$pin_ssh_out" \
-  STUB_RUN="$pin_ssh_cmd" \
-  -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/pin-empty-out" 2>&1)"
-[[ "$pin_empty_rec" == *'recorded=tree '* ]] || fail "空一覧での基準記録に失敗: $pin_empty_rec"
-# 対照: 空一覧のままなら親の chk-run の記録を使用（reuse=yes）になること
-run_clean 60 \
-  PATH="$pin_py_bin:$clean_path" \
-  LANES_STRIP_ENV_FILE="$pin_list" \
-  CHK_CACHE="$pin_empty_cache" \
-  LANES_CHECK_CMD="/usr/bin/true" \
-  SSH_AUTH_SOCK="/tmp/fake-ssh-agent.sock" \
-  STUB_ENV_OUT="$pin_ssh_out" \
-  STUB_RUN="$pin_ssh_cmd" \
-  -- zsh -f "$LANES_DIR/run-review.sh" "$wt_pin" "$T/prompt.md" rev-pin-ssh-ctl-r1 --base origin/develop --round 1 >/dev/null 2>&1
-grep -qx 'EXIT:0' "$wt_pin/logs/rev-pin-ssh-ctl-r1.done" || fail "空一覧対照の run-review.sh が EXIT:0 でない"
-grep -q '^- 必須検証: 親の chk-run の記録を使用（head ' "$wt_pin/logs/rev-pin-ssh-ctl-r1.evidence.md" \
-  || fail "空一覧対照で親の chk-run 記録を使い回せない: $(grep '必須検証' "$wt_pin/logs/rev-pin-ssh-ctl-r1.evidence.md" || true)"
-
-print -r -- 'SSH_AUTH_SOCK' > "$pin_list"
-ln -s "$pin_list" "$pin_py_bin/target-list"
-run_clean 60 \
-  PATH="$pin_py_bin:$clean_path" \
-  LANES_STRIP_ENV_FILE="$pin_list" \
-  CHK_CACHE="$pin_empty_cache" \
-  LANES_CHECK_CMD="/usr/bin/true" \
-  SSH_AUTH_SOCK="/tmp/fake-ssh-agent.sock" \
-  STUB_ENV_OUT="$pin_ssh_out" \
-  STUB_RUN="$pin_ssh_cmd" \
-  -- zsh -f "$LANES_DIR/run-review.sh" "$wt_pin" "$T/prompt.md" rev-pin-ssh-r1 --base origin/develop --round 1 >/dev/null 2>&1
-[[ ! -s "$pin_list" ]] || fail "検証用意の誤り: SSH_AUTH_SOCK 一覧が入口読取後に空になっていない"
-grep -qx 'EXIT:0' "$wt_pin/logs/rev-pin-ssh-r1.done" || fail "SSH_AUTH_SOCK 引き継ぎ検証の run-review.sh が EXIT:0 でない: $(< "$wt_pin/logs/rev-pin-ssh-r1.done")"
-grep -q '親の chk-run の記録は使わない: input-changed' "$wt_pin/logs/rev-pin-ssh-r1.evidence.md" \
-  || fail "入口が SSH_AUTH_SOCK を外した直後に一覧が空になったのに空一覧の古い記録を使い回した: $(grep '必須検証' "$wt_pin/logs/rev-pin-ssh-r1.evidence.md" || true)"
-"$PY_BIN" -I -c 'import json, sys; d = json.loads(open(sys.argv[1], encoding="utf-8").read()); assert d == {"ssh": False, "pinned": False}, d' "$pin_ssh_out" \
-  || fail "一覧が空に戻った後にレビュー CLI へ SSH_AUTH_SOCK または LANES_STRIP_ENV_PINNED が漏れた: $(< "$pin_ssh_out")"
-
-# 逆方向 2: 記録時は一覧に SSH_AUTH_SOCK があり、レビューランチャ起動時だけ一覧が空（入口の集合に SSH_AUTH_SOCK が無い）で、
-# 問い合わせ（rvd_checks_query）までに一覧に SSH_AUTH_SOCK が戻った場合も、引き継ぎ集合と今の一覧の集合の不一致で input-changed になること
+# 動いていない間に一覧を書き換えた後に呼ぶ照合では（指紋から除いている SSH_AUTH_SOCK でも）違いが分かり、
+# 固定の名前を一覧に重ねて書いても同じ集合として reuse=yes になること
 rm -f "$pin_py_bin/target-list"
 pin_restore_cache="$T/pin-restore-cache/passed.tsv"
 print -r -- 'SSH_AUTH_SOCK' > "$pin_list"
@@ -836,7 +784,8 @@ pin_restore_rec="$(run_clean 30 \
   SSH_AUTH_SOCK="/tmp/fake-ssh-agent.sock" \
   -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/pin-restore-out" 2>&1)"
 [[ "$pin_restore_rec" == *'recorded=tree '* ]] || fail "SSH_AUTH_SOCK 付き基準記録に失敗: $pin_restore_rec"
-pin_restore_q="$(run_clean 15 \
+: > "$pin_list"
+pin_after_edit_q="$(run_clean 15 \
   PATH="$pin_py_bin:$clean_path" \
   LANES_STRIP_ENV_FILE="$pin_list" \
   CHK_CACHE="$pin_restore_cache" \
@@ -844,15 +793,12 @@ pin_restore_q="$(run_clean 15 \
   SSH_AUTH_SOCK="/tmp/fake-ssh-agent.sock" \
   -- /bin/zsh -fc '
     set -euo pipefail
-    : > "$3"
     LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
-    print -r -- "SSH_AUTH_SOCK" > "$3"
     rvd_checks_query "$1" "$2"
     print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
-  ' _ "$LANES_DIR" "$wt_pin" "$pin_list")"
-[[ "$pin_restore_q" == "no:input-changed" ]] \
-  || fail "ランチャ読取時に一覧が空で問い合わせ前に戻ったのに input-changed にならない: $pin_restore_q"
-# 固定の名前を一覧に重ねて書いても、記録と同じ集合として reuse=yes になること
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$pin_after_edit_q" == "no:input-changed" ]] \
+  || fail "一覧を書き換えた後の問い合わせで input-changed にならない: $pin_after_edit_q"
 print -r -- $'SSH_AUTH_SOCK\nOPENAI_API_KEY\nOPENAI_BASE_URL' > "$pin_list"
 pin_dup_q="$(run_clean 15 \
   PATH="$pin_py_bin:$clean_path" \
@@ -895,7 +841,7 @@ assert d["DUMMY_ENTRY_SECRET"] is None, d
 assert d["DUMMY_ENTRY_KEEP"] == "entry-keep-val", d
 assert "DUMMY_ENTRY_SECRET" in (d["LANES_STRIP_ENV_PINNED"] or "").split(), d
 PY
-pass "レビュー入口（run-review.sh）から振り分け先へ外した名前の値は戻らず、途中で一覧ファイルが空になっても CLI へ渡らず集合のずれも検出する"
+pass "レビュー入口（run-review.sh）から振り分け先へ外した名前の値は戻らず、途中で一覧ファイルが空になっても CLI へ渡らない"
 
 # ---- 10. lanes-doctor.sh は作業ツリー指定時も一覧を 1 回だけ読み（python3 の read や作業ツリー内 python3 を呼ばない）、読めないときは CLI 未起動 ----
 doc_cli_log="$T/doc-bad-cli.jsonl"

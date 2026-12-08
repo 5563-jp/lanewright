@@ -9,7 +9,7 @@
 #   LANES_CHECK_OUTDIR（<outdir>）を渡す。レーンと同じ名前の環境変数（固定の 15 個と LANES_STRIP_ENV_FILE の一覧の名前）は
 #   設定を読む時点で外し、その後に BASH_ENV と ENV も消すため、内部の bash と確認コマンドには渡らない
 #   （渡さないので確認の結果に関わらず BASH_ENV・ENV は指紋にも入れず、値が変わっても使い回す。それらを使う確認は chk-run.sh の外で回す。
-#   直接 bash で chk-run.sh を起動した最初の bash が外す前に呼び出し元の BASH_ENV を読む限界は .lanes/accepted-limitations.md）。
+#   直接 bash で chk-run.sh を起動した最初の bash が外す前に呼び出し元の BASH_ENV を読む限界や、動いている途中の一覧書き換え・_lanes_ 内部変数の限界は .lanes/accepted-limitations.md）。
 #   確認コマンド自体は外した後の PATH で見つかる bash で実行する。
 #   出力の行は head= / check= / recorded= の形。通ったのに記録しないときは
 #   record=no reason=<uncommitted|unresolvable>（理由の説明）を出す（黙って記録しないままにしない）
@@ -42,7 +42,7 @@
 #   回すときは理由を出して（値は出さず）exit 2、問い合わせのときは reuse=no reason=state-error（exit 1）で答える。
 #   指紋には環境変数（外した名前を除く。確認コマンドに渡さない BASH_ENV・ENV は指紋にも入れず、値が変わっても使い回す）と
 #   外す名前の集合（値ではなく名前だけ）が入るので、親が chk-run.sh を回したのと同じ環境・同じ除外一覧から呼ぶ
-#   （レビューランチャも同じ名前を外し、引き継いだ名前 LANES_STRIP_ENV_PINNED の集合が「固定の 15 個 ∪ 今の一覧」と違えば input-changed で使い回さない）
+#   （レビューランチャも同じ名前を外した後の環境のまま問い合わせる。動いている途中で一覧を書き換えたときのずれは .lanes/accepted-limitations.md）
 set -u
 # 設定ファイル（LANES_CONF）の LANES_CHECK_CMD / LANES_RUNS_ROOT などを受け取り、あわせてレーンと同じ名前（固定の 15 個と
 # LANES_STRIP_ENV_PINNED・LANES_STRIP_ENV_FILE の一覧の名前）を外すため、公開の入口は毎回必ず /bin/zsh -f で _strip-env.zsh
@@ -58,11 +58,11 @@ if [ "${1-}" = "--_lanes-chk-internal" ]; then
   if [ $# -eq 2 ] && [ -n "$1" ] && [ "$2" = "--query" ]; then
     _lanes_chk_q=1
   fi
-  if [ -n "${BASH_ENV+x}" ] || [ -n "${ENV+x}" ]; then
+  if [[ -n "${BASH_ENV+x}" || -n "${ENV+x}" ]]; then
     if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
     echo "ERROR: 内部の入口に起動設定（BASH_ENV・ENV）が残っている" >&2; exit 2
   fi
-  if [ ! -x /bin/zsh ] || [ ! -x /bin/bash ]; then
+  if [[ ! -x /bin/zsh || ! -x /bin/bash ]]; then
     if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
     echo "共通部品（_strip-env.zsh）または /bin/zsh・/bin/bash が無い" >&2; exit 2
   fi
@@ -72,18 +72,13 @@ if [ "${1-}" = "--_lanes-chk-internal" ]; then
   esac
   _lanes_chk_rc=0
   _lanes_chk_meta=$(
-    { compgen -e || true; } | /bin/zsh -fc '
-      typeset -A _in_env=()
-      while IFS= read -r _k; do [[ -n "$_k" ]] && _in_env[$_k]=1; done
-      exec < /dev/null
+    /bin/zsh -fc '
       _self="${1:A}"; _q="$2"
       _dir="${_self:h}"
       if [[ ! -f "$_dir/_strip-env.zsh" ]]; then
         [[ "$_q" == 1 ]] && exit 1
         print -ru2 -- "共通部品（_strip-env.zsh）または /bin/zsh・/bin/bash が無い"; exit 2
       fi
-      _has_pin="${+_in_env[LANES_STRIP_ENV_PINNED]}"
-      _pin_raw="${LANES_STRIP_ENV_PINNED-}"
       unset LANES_DIR
       typeset -g +x LANES_DIR="$_dir"
       [[ "$_q" == 1 ]] && typeset -g +x LANES_STRIP_ENV_SKIP=1
@@ -91,46 +86,14 @@ if [ "${1-}" = "--_lanes-chk-internal" ]; then
       if [[ "$_q" == 1 ]]; then
         lanes_strip_env_load 0 2>/dev/null || exit 1
       fi
-      for _k in BASH_ENV ENV "${LANES_AUTH_ENV_NAMES[@]}"; do
-        if (( ${+_in_env[$_k]} )); then
-          [[ "$_q" == 1 ]] && exit 1
-          print -ru2 -- "ERROR: 外すべき環境変数が残っている（公開の入口を通っていない）: $_k"
-          exit 2
-        fi
-      done
-      _norm_set() {
-        (( $# )) || return 1
-        ( LC_ALL=C; print -r -- "${(j:,:)${(@ou)@}}" ) 2>/dev/null
-      }
-      _s_all="$(_norm_set "${LANES_AUTH_ENV_NAMES[@]}")" || _s_all=""
-      _s_cur="$(_norm_set "${(@)LANES_AUTH_ENV_NAMES[1,15]}" "${LANES_STRIP_ENV_EXTRA[@]}")" || _s_cur=""
-      if [[ -z "$_s_all" || -z "$_s_cur" ]]; then
+      if (( ! ${#LANES_AUTH_ENV_NAMES} )) || ! _s_all="$( ( LC_ALL=C; print -r -- "${(j:,:)${(@ou)LANES_AUTH_ENV_NAMES}}" ) 2>/dev/null )" || [[ -z "$_s_all" ]]; then
         [[ "$_q" == 1 ]] && exit 1
         print -ru2 -- "ERROR: 外す名前の集合を計算できない"
         exit 2
       fi
-      _pin_ok=1
-      if [[ "$_has_pin" == 1 ]]; then
-        typeset -a _pin_names=()
-        for _k in ${(s: :)${_pin_raw//[$'\''\t\r\n'\'']/ }}; do
-          [[ -z "$_k" ]] && continue
-          _lanes_strip_name_ok "$_k" && _pin_names+=("$_k")
-        done
-        if (( ${#_pin_names} )); then
-          _s_pin="$(_norm_set "${_pin_names[@]}")" || {
-            [[ "$_q" == 1 ]] && exit 1
-            print -ru2 -- "ERROR: 外す名前の集合を計算できない"
-            exit 2
-          }
-        else
-          _s_pin=""
-        fi
-        [[ "$_s_pin" == "$_s_cur" ]] || _pin_ok=0
-      fi
-      print -r -- "$_pin_ok"
       print -r -- "$_s_all"
       print -r -- "$_dir/END"
-    ' chk-run "$_lanes_chk_self" "$_lanes_chk_q"
+    ' chk-run "$_lanes_chk_self" "$_lanes_chk_q" < /dev/null
   ) || _lanes_chk_rc=$?
   if [ "$_lanes_chk_rc" != 0 ]; then
     if [ "$_lanes_chk_q" = 1 ] && [ "$_lanes_chk_rc" = 1 ]; then
@@ -139,20 +102,44 @@ if [ "${1-}" = "--_lanes-chk-internal" ]; then
     exit 2
   fi
   case "$_lanes_chk_meta" in
-    [01]$'\n'*$'\n'/*/END) ;;
+    *$'\n'/*/END) ;;
     *)
       if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
       echo "ERROR: 外す名前の集合を計算できない" >&2; exit 2 ;;
   esac
-  _lanes_chk_pin_ok=${_lanes_chk_meta%%$'\n'*}
-  _lanes_chk_rest=${_lanes_chk_meta#*$'\n'}
-  _lanes_chk_stripped=${_lanes_chk_rest%%$'\n'*}
-  lanes_dir=${_lanes_chk_rest#*$'\n'}
+  _lanes_chk_stripped=${_lanes_chk_meta%%$'\n'*}
+  lanes_dir=${_lanes_chk_meta#*$'\n'}
   lanes_dir=${lanes_dir%/END}
-  [ -n "$_lanes_chk_stripped" ] && [ -f "$lanes_dir/_strip-env.zsh" ] || {
+  case "$_lanes_chk_stripped" in
+    ''|*$'\n'*|,*|*,|*,,*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_,]*)
+      if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
+      echo "ERROR: 外す名前の集合を計算できない" >&2; exit 2 ;;
+  esac
+  [ -f "$lanes_dir/_strip-env.zsh" ] || {
     if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
     echo "ERROR: 外す名前の集合を計算できない" >&2; exit 2
   }
+  _lanes_chk_rest="BASH_ENV,ENV,$_lanes_chk_stripped,"
+  while [[ -n "$_lanes_chk_rest" ]]; do
+    _lanes_chk_k=${_lanes_chk_rest%%,*}
+    _lanes_chk_rest=${_lanes_chk_rest#*,}
+    case "$_lanes_chk_k" in
+      [ABCDEFGHIJKLMNOPQRSTUVWXYZ_]*)
+        case "$_lanes_chk_k" in
+          *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]*)
+            if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
+            echo "ERROR: 外す名前の集合を計算できない" >&2; exit 2 ;;
+        esac ;;
+      *)
+        if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
+        echo "ERROR: 外す名前の集合を計算できない" >&2; exit 2 ;;
+    esac
+    if [[ -n "${!_lanes_chk_k+x}" ]]; then
+      if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
+      echo "ERROR: 外すべき環境変数が残っている: $_lanes_chk_k" >&2
+      exit 2
+    fi
+  done
 else
   case "${BASH_SOURCE[0]:-$0}" in
     */*) set -- "${BASH_SOURCE[0]:-$0}" "$@" ;;
@@ -170,7 +157,7 @@ else
     set -- "$1" 0 "${@:2}"
   fi
   exec /bin/zsh -fc '
-    set -- "${1:A}" "$2" "${+LANES_DIR}" "${LANES_DIR-}" "${+LANES_STRIP_ENV_PINNED}" "${LANES_STRIP_ENV_PINNED-}" "${@:3}"
+    set -- "${1:A}" "$2" "${+LANES_DIR}" "${LANES_DIR-}" "${@:3}"
     if [[ ! -f "${1:h}/_strip-env.zsh" ]]; then
       [[ "$2" == 1 ]] && { print -r -- "reuse=no reason=state-error"; exit 1; }
       print -u2 -- "共通部品（_strip-env.zsh）または /bin/zsh・/bin/bash が無い"; exit 2
@@ -183,10 +170,9 @@ else
       lanes_strip_env_load 0 2>/dev/null || { print -r -- "reuse=no reason=state-error"; exit 1; }
     fi
     if [[ "$3" == 1 ]]; then export LANES_DIR="$4"; else unset LANES_DIR; fi
-    if [[ "$5" == 1 ]]; then export LANES_STRIP_ENV_PINNED="$6"; else unset LANES_STRIP_ENV_PINNED; fi
     if (( ${+BASH_ENV} )); then if [[ "${(t)BASH_ENV}" == *readonly* ]]; then typeset -g +x BASH_ENV; else unset BASH_ENV; fi; fi
     if (( ${+ENV} )); then if [[ "${(t)ENV}" == *readonly* ]]; then typeset -g +x ENV; else unset ENV; fi; fi
-    exec /bin/bash "$1" --_lanes-chk-internal "${@:7}"
+    exec /bin/bash "$1" --_lanes-chk-internal "${@:5}"
   ' chk-run "$@"
 fi
 usage="使い方: chk-run.sh <worktree> <port> <outdir> [--merge <ref>] [--force] / chk-run.sh <worktree> --query"
@@ -1084,7 +1070,6 @@ if [ "$query" = 1 ]; then
     [ "$(printf '%s\n' "$state_info" | sed -n 's/^dirty=//p' | head -1)" = 0 ] || { echo "reuse=no reason=uncommitted"; exit 1; }
     cache_fp=$(printf '%s\n' "$state_info" | sed -n 's/^cache_fp=//p' | head -1)
     [ -n "$cache_fp" ] || { echo "reuse=no reason=unresolvable"; exit 1; }
-    [ "$_lanes_chk_pin_ok" = 1 ] || { echo "reuse=no reason=input-changed"; exit 1; }
     hit=$(awk -F'\t' -v t="$tree" -v fp="$cache_fp" -v p="$port" -v d="$o" '$1==t && $3=="full" && $6==fp && $7==p && $8==d {l=$0} END{print l}' "$cache")
     if [ -n "$hit" ]; then
       [ "$(git rev-parse --verify HEAD 2>/dev/null)" = "$head" ] || { echo "reuse=no reason=input-changed"; exit 1; }

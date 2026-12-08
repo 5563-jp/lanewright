@@ -270,6 +270,44 @@ if [ $rc = 1 ] && [ "$o" = "reuse=no reason=state-error" ] && [ ! -e "$int_bypas
 else
   ng "内部引数直呼び出し（--query）が期待外 (rc=$rc): $o"
 fi
+# 呼び出し元から compgen という名前の関数（空出力で成功する形・失敗する形の両方）を export した環境で内部入口を直接呼んでも、
+# 変数展開による直接確認で必ず止まり、確認コマンドは一度も動かないこと
+for cg_mode in noop fail; do
+  rm -f "$int_bypass_mark"
+  o=$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-$real_root}" \
+    CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+    OPENAI_API_KEY="compgen-fn-fixed-never-print" DUMMY_CHK_STRIP="compgen-fn-listed-never-print" \
+    LANES_CHECK_CMD="touch $int_bypass_mark" \
+    CG_MODE="$cg_mode" TARGET_CHK="$L/chk-run.sh" TARGET_REPO="$strip_repo" TARGET_OUT="$real_root/out-cg-$cg_mode" \
+    /bin/bash -c '
+      if [ "$CG_MODE" = noop ]; then compgen() { :; }; else compgen() { return 1; }; fi
+      export -f compgen
+      unset CG_MODE
+      exec /bin/bash "$TARGET_CHK" --_lanes-chk-internal "$TARGET_REPO" 49998 "$TARGET_OUT"
+    ' 2>&1); rc=$?
+  if [ $rc = 2 ] && [ ! -e "$int_bypass_mark" ] && [ -n "$o" ] \
+    && ! printf '%s\n' "$o" | grep -qE 'compgen-fn-fixed-never-print|compgen-fn-listed-never-print'; then
+    ok "内部引数直呼び出し + export 関数 compgen ($cg_mode・本実行): 確認コマンドを実行せず値を出さずに exit 2"
+  else
+    ng "内部引数直呼び出し + export 関数 compgen ($cg_mode・本実行) が期待外 (rc=$rc, mark=$( [ -e "$int_bypass_mark" ] && echo 1 || echo 0 )): $o"
+  fi
+  o=$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-$real_root}" \
+    CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+    OPENAI_API_KEY="compgen-fn-fixed-never-print" DUMMY_CHK_STRIP="compgen-fn-listed-never-print" \
+    LANES_CHECK_CMD="touch $int_bypass_mark" \
+    CG_MODE="$cg_mode" TARGET_CHK="$L/chk-run.sh" TARGET_REPO="$strip_repo" \
+    /bin/bash -c '
+      if [ "$CG_MODE" = noop ]; then compgen() { :; }; else compgen() { return 1; }; fi
+      export -f compgen
+      unset CG_MODE
+      exec /bin/bash "$TARGET_CHK" --_lanes-chk-internal "$TARGET_REPO" --query
+    ' 2>&1); rc=$?
+  if [ $rc = 1 ] && [ "$o" = "reuse=no reason=state-error" ] && [ ! -e "$int_bypass_mark" ]; then
+    ok "内部引数直呼び出し + export 関数 compgen ($cg_mode・--query): reuse=no reason=state-error（exit 1）"
+  else
+    ng "内部引数直呼び出し + export 関数 compgen ($cg_mode・--query) が期待外 (rc=$rc): $o"
+  fi
+done
 
 # 確認コマンドの中から別の chk-run.sh を入れ子で呼ぶ形でも、内側で固定名と一覧名が必ず外れること
 nested_seen="$real_root/nested-chk-seen.txt"
@@ -358,19 +396,7 @@ o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" LANES_STR
   bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
 { [ $rc = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
   && ok "照合: 固定の名前を一覧に重ねて書いても同じ集合として reuse=yes" || ng "照合: 固定名の重複記載で reuse=yes にならない (rc=$rc): $o"
-# レビュー入口からの問い合わせ（LANES_STRIP_ENV_PINNED がある）で、引き継ぎ名に一覧の名前（DUMMY_CHK_STRIP）が無いまま今の一覧に戻っていたら input-changed
-fixed15_pinned="OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY RESEND_API_KEY XAI_API_KEY GROK_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY ANTHROPIC_PROFILE ANTHROPIC_BASE_URL OPENAI_BASE_URL"
 printf '%s\n' 'DUMMY_CHK_STRIP' > "$strip_list"
-o=$(env LANES_STRIP_ENV_PINNED="$fixed15_pinned DUMMY_CHK_STRIP" LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
-  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
-  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
-{ [ $rc = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
-  && ok "照合: LANES_STRIP_ENV_PINNED の集合が今の一覧と一致すれば reuse=yes" || ng "照合: PINNED 一致時に reuse=yes にならない (rc=$rc): $o"
-o=$(env LANES_STRIP_ENV_PINNED="$fixed15_pinned" LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
-  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
-  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
-{ [ $rc = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
-  && ok "照合: 引き継ぎの名前に一覧の名前が無いまま今の一覧に戻っていると reuse=no reason=input-changed" || ng "照合: PINNED に一覧名が欠けているのに input-changed でない (rc=$rc): $o"
 # strip_cache には前の DUMMY_CHK_STRIP だけの記録も残っているので一致するが、一覧自体を外すとどちらの記録とも合わず input-changed になる
 o_nolist=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$strip_cache" \
   DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
