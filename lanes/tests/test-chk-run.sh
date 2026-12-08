@@ -414,6 +414,109 @@ o=$(env -u OPENAI_API_KEY -u DUMMY_CHK_STRIP LANES_DIR="$real_root/caller-lanes-
 { [ $rc = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
   && ok "照合: inside の値を変えると input-changed（記録時に inside が true へ上書きされていない）" || ng "照合: inside を変えたのに input-changed でない (rc=$rc): $o"
 
+# 公開入口が LANES_STRIP_ENV_PINNED から受け取って実際に外した名前も指紋の集合と内部入口の未除外検査に入ること（一覧は固定のまま）
+pin_fp_cache="$real_root/chk-pin-fp-passed.tsv"
+rm -f "$pin_fp_cache"
+o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="DUMMY_PIN_A" DUMMY_PIN_A="dummy-pin-a-never-print" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-pin-fp" 2>&1); rc=$?
+has "引き継ぎ名（DUMMY_PIN_A）付きで記録する" "$o" '^recorded='
+o=$(env -u DUMMY_PIN_A LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="OPENAI_API_KEY DUMMY_PIN_A PATH CLAUDE_MODEL bad-name" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ "$rc" = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
+  && ok "照合: 一覧と実際に外した引き継ぎ名が同じ（固定名重複・無視名は不問）なら reuse=yes" || ng "照合: 同じ引き継ぎ名で reuse=yes にならない (rc=${rc}): ${o}"
+o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="SSH_AUTH_SOCK" SSH_AUTH_SOCK="/tmp/dummy-pin-agent.sock" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
+  && ok "照合: 一覧は同じまま引き継ぎの名前だけを変えると reuse=no reason=input-changed" || ng "照合: 引き継ぎ名だけを変えたのに input-changed でない (rc=${rc}): ${o}"
+o=$(env -u LANES_STRIP_ENV_PINNED LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$o" = "reuse=no reason=input-changed" ]; } \
+  && ok "照合: 一覧は同じまま引き継ぎを外すと reuse=no reason=input-changed" || ng "照合: 引き継ぎを外したのに input-changed でない (rc=${rc}): ${o}"
+o=$(env LANES_DIR="$real_root/caller-lanes-a" CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="SSH_AUTH_SOCK" SSH_AUTH_SOCK="/tmp/dummy-pin-agent.sock" \
+  DUMMY_CHK_KEEP="keep-val" inside="false" LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-pin-fp" 2>&1); rc=$?
+hasnt "一覧が同じでも引き継ぎ名が変われば skip=same-tree にならない" "$o" '^skip=same-tree'
+has "一覧が同じでも引き継ぎ名が変われば回し直して記録する" "$o" '^recorded='
+rm -f "$int_bypass_mark"
+o=$(env CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="DUMMY_PIN_BYPASS" DUMMY_PIN_BYPASS="pin-bypass-never-print" \
+  LANES_CHECK_CMD="touch $int_bypass_mark" \
+  bash "$L/chk-run.sh" --_lanes-chk-internal "$strip_repo" 49998 "$real_root/out-pin-bypass" 2>&1); rc=$?
+if [ "$rc" = 2 ] && [ ! -e "$int_bypass_mark" ] && [ -n "$o" ] \
+  && ! printf '%s\n' "$o" | grep -qF 'pin-bypass-never-print'; then
+  ok "内部引数直呼び出し（引き継ぎ名・本実行）: 引き継ぎ対象が環境に残っていれば確認コマンド未実行・値非表示で exit 2"
+else
+  ng "内部引数直呼び出し（引き継ぎ名・本実行）が期待外 (rc=${rc}): ${o}"
+fi
+o=$(env CHK_CACHE="$pin_fp_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+  LANES_STRIP_ENV_PINNED="DUMMY_PIN_BYPASS" DUMMY_PIN_BYPASS="pin-bypass-never-print" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  bash "$L/chk-run.sh" --_lanes-chk-internal "$strip_repo" --query 2>&1); rc=$?
+if [ "$rc" = 1 ] && [ "$o" = "reuse=no reason=state-error" ] && [ ! -e "$int_bypass_mark" ]; then
+  ok "内部引数直呼び出し（引き継ぎ名・--query）: 引き継ぎ対象が環境に残っていれば reuse=no reason=state-error（exit 1）"
+else
+  ng "内部引数直呼び出し（引き継ぎ名・--query）が期待外 (rc=${rc}): ${o}"
+fi
+
+# /bin/bash が非 export で作り直す変数（HOSTNAME）を一覧に書いても exit 0 / reuse=yes になり、export された外し漏れは従来どおり止めること
+host_strip_list="$real_root/chk-host-strip.list"
+host_strip_cache="$real_root/chk-host-passed.tsv"
+host_seen="$real_root/chk-host-seen.json"
+printf '%s\n%s\n' 'DUMMY_CHK_STRIP' 'HOSTNAME' > "$host_strip_list"
+host_check_cmd='python3 -I -c '\''import json, os; open(os.environ["TEST_HOST_SEEN"],"w",encoding="utf-8").write(json.dumps({"HOSTNAME": os.environ.get("HOSTNAME"), "DUMMY_CHK_STRIP": os.environ.get("DUMMY_CHK_STRIP")}))'\'''
+rm -f "$host_strip_cache" "$host_seen"
+o=$(env CHK_CACHE="$host_strip_cache" LANES_STRIP_ENV_FILE="$host_strip_list" \
+  HOSTNAME="caller-host-never-pass" DUMMY_CHK_STRIP="caller-listed-never-pass" \
+  TEST_HOST_SEEN="$host_seen" LANES_CHECK_CMD="$host_check_cmd" \
+  bash "$L/chk-run.sh" "$strip_repo" 49998 "$real_root/out-host-strip" 2>&1); rc=$?
+if [ "$rc" = 0 ] && printf '%s\n' "$o" | grep -q '^recorded=' && [ -f "$host_seen" ] \
+  && python3 -I -c 'import json, sys; d = json.loads(open(sys.argv[1], encoding="utf-8").read()); assert d == {"HOSTNAME": None, "DUMMY_CHK_STRIP": None}, d' "$host_seen"; then
+  ok "一覧に HOSTNAME を書いても本実行は exit 0 で記録され、確認コマンドの子プロセスへ元の HOSTNAME は渡らない"
+else
+  ng "一覧に HOSTNAME を書いた本実行が期待外 (rc=${rc}): ${o} / $(cat "$host_seen" 2>/dev/null || true)"
+fi
+o=$(env CHK_CACHE="$host_strip_cache" LANES_STRIP_ENV_FILE="$host_strip_list" \
+  HOSTNAME="caller-host-never-pass" TEST_HOST_SEEN="$host_seen" LANES_CHECK_CMD="$host_check_cmd" \
+  bash "$L/chk-run.sh" "$strip_repo" --query 2>&1); rc=$?
+{ [ "$rc" = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes'; } \
+  && ok "一覧に HOSTNAME を書いた記録への問い合わせは state-error にならず reuse=yes" || ng "一覧に HOSTNAME を書いた問い合わせが期待外 (rc=${rc}): ${o}"
+rm -f "$int_bypass_mark"
+o=$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-$real_root}" \
+  CHK_CACHE="$host_strip_cache" LANES_STRIP_ENV_FILE="$host_strip_list" \
+  HOSTNAME="exported-host-never-print" LANES_CHECK_CMD="touch $int_bypass_mark" \
+  TARGET_CHK="$L/chk-run.sh" TARGET_REPO="$strip_repo" TARGET_OUT="$real_root/out-host-bypass" \
+  /bin/bash -c '
+    compgen() { :; }; builtin() { :; }; export -f compgen builtin
+    exec /bin/bash "$TARGET_CHK" --_lanes-chk-internal "$TARGET_REPO" 49998 "$TARGET_OUT"
+  ' 2>&1); rc=$?
+if [ "$rc" = 2 ] && [ ! -e "$int_bypass_mark" ] && [ -n "$o" ] \
+  && ! printf '%s\n' "$o" | grep -qF 'exported-host-never-print'; then
+  ok "内部引数直呼び出し（export された HOSTNAME・本実行）: export 関数があっても確認コマンド未実行・値非表示で exit 2"
+else
+  ng "内部引数直呼び出し（export された HOSTNAME・本実行）が期待外 (rc=${rc}): ${o}"
+fi
+o=$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-$real_root}" \
+  CHK_CACHE="$host_strip_cache" LANES_STRIP_ENV_FILE="$host_strip_list" \
+  HOSTNAME="exported-host-never-print" LANES_CHECK_CMD="/usr/bin/true" \
+  TARGET_CHK="$L/chk-run.sh" TARGET_REPO="$strip_repo" \
+  /bin/bash -c '
+    compgen() { :; }; builtin() { :; }; export -f compgen builtin
+    exec /bin/bash "$TARGET_CHK" --_lanes-chk-internal "$TARGET_REPO" --query
+  ' 2>&1); rc=$?
+if [ "$rc" = 1 ] && [ "$o" = "reuse=no reason=state-error" ] && [ ! -e "$int_bypass_mark" ]; then
+  ok "内部引数直呼び出し（export された HOSTNAME・--query）: reuse=no reason=state-error（exit 1）"
+else
+  ng "内部引数直呼び出し（export された HOSTNAME・--query）が期待外 (rc=${rc}): ${o}"
+fi
+
 # 補助コマンドの監視（パスはスクリプトに埋め込まず環境変数で渡し、先に偽コマンドが実際に印を残せることを確認する）:
 # - 外す前と内部処理では PATH の dirname・zsh・bash を起動しない（--query では 3 つとも未起動、本実行でも dirname・zsh は未起動）
 # - 利用者の確認コマンド自体は外した後の PATH で見つかる bash で回る（LANES_CHECK_CMD と .lanes/check.sh の両方）

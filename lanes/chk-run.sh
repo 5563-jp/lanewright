@@ -46,9 +46,11 @@
 set -u
 # 設定ファイル（LANES_CONF）の LANES_CHECK_CMD / LANES_RUNS_ROOT などを受け取り、あわせてレーンと同じ名前（固定の 15 個と
 # LANES_STRIP_ENV_PINNED・LANES_STRIP_ENV_FILE の一覧の名前）を外すため、公開の入口は毎回必ず /bin/zsh -f で _strip-env.zsh
-# （lanes.env も読む）を通し、除外の後に BASH_ENV・ENV を消してから /bin/bash の内部入口（--_lanes-chk-internal）へ移る。
+# （lanes.env も読む）を通し、実際に外した名前だけを LANES_STRIP_ENV_PINNED で内部入口へ引き継ぎ、除外の後に BASH_ENV・ENV を消してから
+# /bin/bash の内部入口（--_lanes-chk-internal）へ移る。
 # 内部の入口は引数を信用せず（部品の場所や集合を引数で受け取らず）、自分の BASH_SOURCE から置き場所の _strip-env.zsh を /bin/zsh -f で読んで
-# 外すべき名前の集合を求め直し、その名前のどれかまたは BASH_ENV・ENV が自分の環境に残っていれば止める。
+# 外すべき名前の集合（固定・一覧に公開入口からの引き継ぎ名を足した集合）を求め直し、そのどれかが子に渡る（export された）環境変数として残っているか、
+# または BASH_ENV・ENV が残っていれば止める（/bin/bash が非 export で作り直す HOSTNAME 等では止めない）。
 # 外す前と内部の場所解決はシェル組み込みだけで行い、PATH から補助コマンドを起動しない。呼び出し元の LANES_DIR は確認コマンドの環境に残す。
 # 問い合わせ（--query。下の引数の確かめと同じ形のときだけ）は、一覧の設定誤り・読取失敗・readonly 対象変数・集合計算失敗・未除外を
 # reuse=no reason=state-error（exit 1）にする（lanes.env 自体の失敗は exit 2）
@@ -134,12 +136,14 @@ if [ "${1-}" = "--_lanes-chk-internal" ]; then
         if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
         echo "ERROR: 外す名前の集合を計算できない" >&2; exit 2 ;;
     esac
-    if [[ -n "${!_lanes_chk_k+x}" ]]; then
+    if [[ -n "${!_lanes_chk_k+x}" ]] && ! /bin/bash -pc '_e=$(compgen -e) && _n="
+" && case "${_n}${_e}${_n}" in *"${_n}${1}${_n}"*) exit 1 ;; esac' chk-run "$_lanes_chk_k" < /dev/null 2>/dev/null; then
       if [ "$_lanes_chk_q" = 1 ]; then echo "reuse=no reason=state-error"; exit 1; fi
       echo "ERROR: 外すべき環境変数が残っている: $_lanes_chk_k" >&2
       exit 2
     fi
   done
+  unset _lanes_chk_rest _lanes_chk_k
 else
   case "${BASH_SOURCE[0]:-$0}" in
     */*) set -- "${BASH_SOURCE[0]:-$0}" "$@" ;;
@@ -170,6 +174,8 @@ else
       lanes_strip_env_load 0 2>/dev/null || { print -r -- "reuse=no reason=state-error"; exit 1; }
     fi
     if [[ "$3" == 1 ]]; then export LANES_DIR="$4"; else unset LANES_DIR; fi
+    [[ "${(t)LANES_STRIP_ENV_PINNED}" != *readonly* ]] || { [[ "$2" == 1 ]] && { print -r -- "reuse=no reason=state-error"; exit 1; }; exit 2; }
+    export LANES_STRIP_ENV_PINNED="${(j: :)LANES_AUTH_ENV_NAMES}"
     if (( ${+BASH_ENV} )); then if [[ "${(t)BASH_ENV}" == *readonly* ]]; then typeset -g +x BASH_ENV; else unset BASH_ENV; fi; fi
     if (( ${+ENV} )); then if [[ "${(t)ENV}" == *readonly* ]]; then typeset -g +x ENV; else unset ENV; fi; fi
     exec /bin/bash "$1" --_lanes-chk-internal "${@:5}"

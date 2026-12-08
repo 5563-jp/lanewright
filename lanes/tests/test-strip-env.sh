@@ -815,6 +815,101 @@ pin_dup_q="$(run_clean 15 \
 [[ "$pin_dup_q" == "yes:" ]] \
   || fail "固定の名前を一覧に重ねて書いたら同じ集合として使い回せない: $pin_dup_q"
 
+# 一覧ファイルを一度も書き換えなくても、接続先（SSH_AUTH_SOCK）の条件で一覧を選ぶ lanes.conf において、
+# 接続先を外さずに作った記録を、接続先を外して LANES_STRIP_ENV_PINNED で引き継いだレビューが使い回さないこと（Issue #114）
+ssh_cond_list="$T/ssh-cond.list"
+ssh_cond_conf="$T/ssh-cond.conf"
+ssh_cond_cache="$T/ssh-cond-cache/passed.tsv"
+print -r -- 'SSH_AUTH_SOCK' > "$ssh_cond_list"
+print -r -- "[[ \"\${SSH_AUTH_SOCK:-}\" != */strip-* ]] || LANES_STRIP_ENV_FILE=${(qq)ssh_cond_list}" > "$ssh_cond_conf"
+ssh_keep_rec="$(run_clean 30 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_CONF="$ssh_cond_conf" \
+  CHK_CACHE="$ssh_cond_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/keep-ssh-agent.sock" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/ssh-cond-out" 2>&1)"
+[[ "$ssh_keep_rec" == *'recorded=tree '* ]] || fail "条件付き lanes.conf（SSH_AUTH_SOCK 保持側）の記録に失敗: $ssh_keep_rec"
+ssh_strip_q="$(run_clean 15 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_CONF="$ssh_cond_conf" \
+  CHK_CACHE="$ssh_cond_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/strip-ssh-agent.sock" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+    rvd_checks_query "$1" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$ssh_strip_q" == "no:input-changed" ]] \
+  || fail "一覧未編集の条件付き lanes.conf で SSH_AUTH_SOCK を外したレビュー照合が保持側の記録を使い回した: $ssh_strip_q"
+# 同じ条件付き lanes.conf で公開入口が SSH_AUTH_SOCK を外して記録した場合は、同じ条件のレビュー照合で reuse=yes になり、条件が違う側は input-changed になること
+ssh_stripped_cache="$T/ssh-stripped-cache/passed.tsv"
+ssh_stripped_rec="$(run_clean 30 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_CONF="$ssh_cond_conf" \
+  CHK_CACHE="$ssh_stripped_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/strip-ssh-agent.sock" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/ssh-stripped-out" 2>&1)"
+[[ "$ssh_stripped_rec" == *'recorded=tree '* ]] || fail "条件付き lanes.conf（SSH_AUTH_SOCK 除外側）の記録に失敗: $ssh_stripped_rec"
+ssh_stripped_same_q="$(run_clean 15 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_CONF="$ssh_cond_conf" \
+  CHK_CACHE="$ssh_stripped_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/strip-ssh-agent.sock" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+    rvd_checks_query "$1" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$ssh_stripped_same_q" == "yes:" ]] \
+  || fail "条件付き lanes.conf で同じく SSH_AUTH_SOCK を外したレビュー照合が reuse=yes にならない: $ssh_stripped_same_q"
+ssh_stripped_keep_q="$(run_clean 15 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_CONF="$ssh_cond_conf" \
+  CHK_CACHE="$ssh_stripped_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  SSH_AUTH_SOCK="/tmp/keep-ssh-agent.sock" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+    rvd_checks_query "$1" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$ssh_stripped_keep_q" == "no:input-changed" ]] \
+  || fail "SSH_AUTH_SOCK 除外側の記録を保持側の照合が使い回した: $ssh_stripped_keep_q"
+
+# /bin/bash が非 export で作り直す HOSTNAME を一覧に書いても chk-run.sh と rvd_checks_query が exit 0 / reuse=yes で動くこと
+host_list="$T/host-strip.list"
+host_cache="$T/host-strip-cache/passed.tsv"
+print -r -- 'HOSTNAME' > "$host_list"
+host_rc=0
+host_rec="$(run_clean 30 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_STRIP_ENV_FILE="$host_list" \
+  CHK_CACHE="$host_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  HOSTNAME="caller-host-should-not-leak" \
+  -- bash "$LANES_DIR/chk-run.sh" "$wt_pin" 49997 "$T/host-strip-out" 2>&1)" || host_rc=$?
+(( host_rc == 0 )) && [[ "$host_rec" == *'recorded=tree '* ]] || fail "HOSTNAME を一覧に書いた chk-run.sh が記録できない (rc=${host_rc}): ${host_rec}"
+host_q="$(run_clean 15 \
+  PATH="$pin_py_bin:$clean_path" \
+  LANES_STRIP_ENV_FILE="$host_list" \
+  CHK_CACHE="$host_cache" \
+  LANES_CHECK_CMD="/usr/bin/true" \
+  HOSTNAME="caller-host-should-not-leak" \
+  -- /bin/zsh -fc '
+    set -euo pipefail
+    LANES_DIR="$1"; source "$1/_common.sh"; lanes_python_pin "$2"; source "$1/review-dedup.zsh"
+    rvd_checks_query "$1" "$2"
+    print -r -- "$RVD_CHECKS_REUSE:$RVD_CHECKS_REASON"
+  ' _ "$LANES_DIR" "$wt_pin")"
+[[ "$host_q" == "yes:" ]] || fail "HOSTNAME を一覧に書いた記録への rvd_checks_query が reuse=yes にならない: $host_q"
+
 # run-review.sh から振り分け先へ exec された直後の環境（振り分け先の _common.sh が走る前）にも、外した名前の値が一切戻っていないこと（Issue #114）
 entry_kit="$T/entry-env-kit"; mkdir -p "$entry_kit"
 cp "$LANES_DIR"/{_common.sh,_strip-env.zsh,lanes.env,lanes-roles.sh,review-dedup.zsh,run-review.sh} "$entry_kit/"
