@@ -52,7 +52,7 @@ if [[ "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" == *export* ]]; then
   elif (( _lanes_gen_rc != 0 )); then
     # lanes.env が 1 回読めた設定ファイルを、ここで 2 回目に読んで失敗した（readonly の行など、2 回読むと失敗する書き方）。
     # 環境変数を外せば読み直さないので直る
-    _lanes_gen_err="設定ファイルを読み直せない: $LANES_CONF（環境変数 LANES_GENERATED_EXTRA_DIRS の値を使わないよう、外して読み直したときに失敗した。readonly の行などは 2 回目の読み込みで失敗する。環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る）"
+    _lanes_gen_err="設定ファイルを読み直せない: ${LANES_CONF}（環境変数 LANES_GENERATED_EXTRA_DIRS の値を使わないよう、外して読み直したときに失敗した。readonly の行などは 2 回目の読み込みで失敗する。環境変数 LANES_GENERATED_EXTRA_DIRS を外すと直る）"
   fi
 elif [[ -n "${parameters[LANES_GENERATED_EXTRA_DIRS]-}" ]]; then
   if [[ "${(t)LANES_GENERATED_EXTRA_DIRS}" != scalar* ]]; then
@@ -260,7 +260,7 @@ lanes_claude_review_resolve() {
   (( ${#tools} )) || lanes_die "CLAUDE_REVIEW_TOOLS が空"
   for t in "${tools[@]}"; do
     [[ "$t" =~ '^[A-Za-z][A-Za-z0-9_]*$' ]] || lanes_die "CLAUDE_REVIEW_TOOLS にツール名でないものがある: '$t'（カンマ区切りのツール名だけ書く）"
-    (( ${LANES_CLAUDE_REVIEW_TOOLS_FORBIDDEN[(Ie)$t]} == 0 )) || lanes_die "CLAUDE_REVIEW_TOOLS に編集系かサブエージェントのツールがある: $t（レビュー・QA は読み取り専用。外して起動し直す）"
+    (( ${LANES_CLAUDE_REVIEW_TOOLS_FORBIDDEN[(Ie)$t]} == 0 )) || lanes_die "CLAUDE_REVIEW_TOOLS に編集系かサブエージェントのツールがある: ${t}（レビュー・QA は読み取り専用。外して起動し直す）"
   done
   deny=("${(@s:,:)LANES_CLAUDE_REVIEW_DENY_BASE}")
   extra=("${(@s:,:)${CLAUDE_REVIEW_DENY:-}}")
@@ -403,7 +403,7 @@ lanes_python_pin() {   # [worktree] → 0 = LANES_PY を固定した / 1 = 使�
 }
 lanes_python_require() {   # <worktree>: 作業ツリーの外の python3 に固定し直す（入口から渡されていれば確かめるだけ）。無ければ止める
   lanes_python_pin "$1" && return 0
-  [[ -z "$LANES_PY_GIVEN" ]] || lanes_die "入口から渡された python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: $LANES_PY_GIVEN（作業ツリー: $1）"
+  [[ -z "$LANES_PY_GIVEN" ]] || lanes_die "入口から渡された python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: ${LANES_PY_GIVEN}（作業ツリー: ${1}）"
   lanes_die "作業ツリーの外に python3 が無い（作業ツリーの中の python3 は親の補助処理に使わない。PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: $1"
 }
 lanes_python_pin || lanes_die "使える python3 が無い（PATH の絶対パスのフォルダに置く。入口から渡された python3 が実行できないときも止める）"
@@ -451,7 +451,7 @@ lanes_require_tool() {
   fi
   lanes_roles_resolve || lanes_die "$LANES_ROLES_ERROR"
   lanes_roles_has_tool "$tool" && return 0
-  lanes_die "この構成では使えない: $launcher は $tool を使うが、構成 $LANES_PROFILE（LANES_TOOLS=\"$LANES_TOOLS_NORMALIZED\"）に $tool が無い。代わりに run-impl.sh（実装）/ run-review.sh（レビュー）を使う"
+  lanes_die "この構成では使えない: $launcher は $tool を使うが、構成 ${LANES_PROFILE}（LANES_TOOLS=\"$LANES_TOOLS_NORMALIZED\"）に $tool が無い。代わりに run-impl.sh（実装）/ run-review.sh（レビュー）を使う"
 }
 
 # 入口（run-impl.sh / run-review.sh）から来たときだけ、構成全体の起動前点検（lanes-doctor.sh --quiet）をする。
@@ -468,35 +468,660 @@ lanes_entry_preflight() {   # <worktree>
   LANES_PY_FIXED="$LANES_PY" /bin/zsh -f "$LANES_DIR/lanes-doctor.sh" --quiet "$1" || lanes_die "起動前点検（lanes-doctor.sh）で足りないものがある → 起動しない"
 }
 
-# <worktree> <gitdir> <共通の管理フォルダ> → git の制御ファイルの指紋（子の実行の前後で比べる）。
-# 子の実行中に書き換えられると、ランチャがサンドボックス（閉じ込め）の外で回す git（status・後の push・cleanup）が
-# 任意のコマンドを動かし得るファイルが対象: worktree の .git ファイル・gitdir の commondir / gitdir / config / config.worktree、
-# 共通の config / config.worktree・hooks の中身（下のフォルダも）。git は呼ばない（呼ぶ前に比べるため）。値は出さず指紋だけ出す。
-# gitdir と共通の管理フォルダは、子を起動する前に git で確かめた値を渡す（子の後で git に聞き直さない）
-lanes_git_ctl_fingerprint() {
-  "$LANES_PY" -I - "$1/.git" "$2" "$3" <<'PY_GIT_CTL_FP'
-import hashlib, os, pathlib, sys
-dotgit, gitdir, common = (pathlib.Path(a) for a in sys.argv[1:4])
-h = hashlib.sha256()
-def add(p):
-    h.update(os.fsencode(str(p)) + b'\0')
+# ---- 共通の git config から無害な [branch "<名前>"] の節だけを除いて比べる部品 ----
+# lanes_git_ctl_fingerprint と review-dedup.zsh の rvd_git_guard の両方が、この 1 か所の Python 処理を使う（git は呼ばない）。
+# 除く節は次の形すべてを満たすものだけ（迷う形・構文が壊れているファイルは除かず止める側に倒す）:
+#   - 見出しが [branch "<名前>"] だけの単一行（先頭 BOM 無し・同じ行にキーやコメントや継続行が無い・節名にタブ等の制御文字を含まない。古い形 [branch.<名前>] やドットと引用の組み合わせは除かない。
+#     名前なしの [branch] 節や引用符内タブ等を含む非 branch 節はそのまま比べ、ほかの名前付き節の判定には影響させない。変則見出しを含む同名の branch 節がほかにあるかもしれないときは両方とも除かない）
+#   - 見出し直後のキーが remote と merge の 2 行だけ（大文字小文字は区別しない。値の前後の空白は git と同じ扱い。継続行・行末コメント・未知エスケープは除かない）
+#   - remote の値が、同じ config に [remote "<その名前>"] の節がある名前（/ と : を含まない）。merge の値が refs/heads/<非空>
+# 除いたあとの残り（ほかの節・コメント・空行・名前なしの [branch] 節・除かなかった branch 節）は元のバイト列のまま残す（1 バイトでも変われば指紋が変わる）
+unset LANES_GIT_COMMON_CONFIG_PY
+typeset -g +x LANES_GIT_COMMON_CONFIG_PY='
+import hashlib as _hashlib, os as _os, re as _re, stat as _stat
+
+_SECTION_HDR_RE = _re.compile(
+    rb"^[ \t]*\[([A-Za-z0-9.-]+)(?:[ \t]+\"((?:[^\"\\\x00\r\n]|\\[^\x00\r\n])*)\")?\](.*)$"
+)
+_REMOTE_HDR_RE = _re.compile(rb"^[ \t]*\[[Rr][Ee][Mm][Oo][Tt][Ee][ \t]+\"([^\"\\/: \t\x00-\x1f\x7f]+)\"\][ \t]*(?:[#;].*)?$")
+_KEY_VAL_RE = _re.compile(rb"^[ \t]*([A-Za-z][A-Za-z0-9-]*)[ \t]*=(.*)$")
+_BLANK_OR_COMMENT_RE = _re.compile(rb"^[ \t]*(?:[#;].*)?$")
+
+def _unescape_subsec(bs):
+    out = bytearray()
+    i, n = 0, len(bs)
+    while i < n:
+        if bs[i] == 92 and i + 1 < n:
+            i += 1
+        out.append(bs[i])
+        i += 1
+    return bytes(out)
+
+def _split_git_config_lines(raw):
+    if b"\x00" in raw or b"\r" in raw.replace(b"\r\n", b""):
+        return None
+    lines = []
+    i = 3 if raw.startswith(b"\xef\xbb\xbf") else 0
+    n, start = len(raw), 0
+    at_head, in_hdr, in_q, in_cmt, esc, multi = True, False, False, False, False, False
+    while i < n:
+        b = raw[i]
+        if at_head:
+            if b in (32, 9):
+                i += 1
+                continue
+            at_head = False
+            if b == 91:
+                in_hdr = True
+                i += 1
+                continue
+        if in_hdr:
+            if esc:
+                if b in (10, 13):
+                    return None
+                esc = False
+            elif in_q:
+                if b == 92:
+                    esc = True
+                elif b == 34:
+                    in_q = False
+                elif b == 10:
+                    return None
+            else:
+                if b == 34:
+                    in_q = True
+                elif b == 93:
+                    in_hdr = False
+                elif b == 10:
+                    return None
+            i += 1
+            continue
+        if in_cmt:
+            if b == 10:
+                lines.append((raw[start:i + 1], multi))
+                start = i + 1
+                at_head, in_cmt, multi = True, False, False
+            i += 1
+            continue
+        if esc:
+            esc = False
+            if b == 10:
+                multi = True
+                i += 1
+                continue
+            if b == 13 and i + 1 < n and raw[i + 1] == 10:
+                multi = True
+                i += 2
+                continue
+            i += 1
+            continue
+        if b == 92:
+            esc = True
+        elif b == 34:
+            in_q = not in_q
+        elif b in (35, 59) and not in_q:
+            in_cmt = True
+        elif b == 10:
+            if in_q:
+                return None
+            lines.append((raw[start:i + 1], multi))
+            start = i + 1
+            at_head, multi = True, False
+        i += 1
+    if start < n:
+        if in_hdr or in_q or esc:
+            return None
+        lines.append((raw[start:n], multi))
+    return lines
+
+def _strip_eol(line):
+    if line.endswith(b"\r\n"):
+        return line[:-2]
+    if line.endswith(b"\n"):
+        return line[:-1]
+    return line
+
+def _parse_git_simple_value(rhs):
+    s = rhs.lstrip(b" \t")
+    out = bytearray()
+    spaces = bytearray()
+    in_q = False
+    i, n = 0, len(s)
+    while i < n:
+        b = s[i]
+        if not in_q and b in (32, 9):
+            spaces.append(b)
+            i += 1
+            continue
+        if not in_q and b in (35, 59):
+            return None
+        if spaces:
+            out.extend(spaces)
+            spaces.clear()
+        if b == 34:
+            in_q = not in_q
+        elif b == 92:
+            i += 1
+            if i >= n or s[i] not in (92, 34):
+                return None
+            out.append(s[i])
+        else:
+            out.append(b)
+        i += 1
+    if in_q:
+        return None
+    val = bytes(out)
+    if any(c < 32 or c == 127 for c in val):
+        return None
+    return val
+
+def common_config_filtered_bytes(raw):
+    lines = _split_git_config_lines(raw)
+    if lines is None:
+        return raw
+    has_bom = raw.startswith(b"\xef\xbb\xbf")
+    remotes = set()
+    branch_counts = {}
+    taint_all = False
+    headers = []
+    for idx, (line, multi) in enumerate(lines):
+        raw_body = _strip_eol(line)
+        body = raw_body[3:] if (idx == 0 and has_bom) else raw_body
+        if not body.lstrip(b" \t").startswith(b"["):
+            continue
+        if not multi:
+            mr = _REMOTE_HDR_RE.match(body)
+            if mr and mr.group(1) not in (b".", b".."):
+                remotes.add(mr.group(1))
+        first_phys = body.split(b"\n", 1)[0]
+        mh = _SECTION_HDR_RE.match(first_phys)
+        bname = None
+        if not mh:
+            taint_all = True
+        else:
+            raw_sec, q_raw, after = mh.groups()
+            sec_part, dot, dot_sub = raw_sec.partition(b".")
+            sec = sec_part.lower()
+            after_s = after.lstrip(b" \t")
+            after_ok = (
+                not after_s
+                or after_s[:1] in (b"#", b";")
+                or (65 <= after_s[0] <= 90)
+                or (97 <= after_s[0] <= 122)
+            )
+            if not sec or not after_ok:
+                taint_all = True
+            elif sec == b"branch":
+                if not dot and q_raw is None:
+                    pass
+                else:
+                    q_sub = None if q_raw is None else _unescape_subsec(q_raw)
+                    if not dot:
+                        sub = q_sub
+                    elif q_sub is None:
+                        sub = dot_sub
+                    else:
+                        sub = dot_sub + b"." + q_sub
+                    k = sub.lower()
+                    if (
+                        not (idx == 0 and has_bom)
+                        and not multi
+                        and not dot
+                        and q_sub
+                        and not any(c < 32 or c == 127 for c in q_sub)
+                        and not after_s
+                    ):
+                        bname = q_sub
+                        branch_counts[k] = branch_counts.get(k, 0) + 1
+                    else:
+                        branch_counts[k] = branch_counts.get(k, 0) + 2
+        headers.append((idx, bname))
+    if taint_all or not headers or not remotes:
+        return raw
+    drop_indices = set()
+    for h_pos, (start_idx, bname) in enumerate(headers):
+        if bname is None or branch_counts.get(bname.lower(), 0) != 1:
+            continue
+        end_idx = headers[h_pos + 1][0] if h_pos + 1 < len(headers) else len(lines)
+        if end_idx - start_idx < 3:
+            continue
+        kv = {}
+        ok = True
+        for k_idx in (start_idx + 1, start_idx + 2):
+            k_line, k_multi = lines[k_idx]
+            k_body = _strip_eol(k_line)
+            if k_multi or any((c < 32 and c != 9) or c == 127 for c in k_body):
+                ok = False
+                break
+            mk = _KEY_VAL_RE.match(k_body)
+            if not mk:
+                ok = False
+                break
+            key = mk.group(1).lower()
+            if key not in (b"remote", b"merge") or key in kv:
+                ok = False
+                break
+            val = _parse_git_simple_value(mk.group(2))
+            if val is None:
+                ok = False
+                break
+            kv[key] = val
+        if not ok or len(kv) != 2:
+            continue
+        rval, mval = kv[b"remote"], kv[b"merge"]
+        if (rval not in remotes or b"/" in rval or b":" in rval
+                or not mval.startswith(b"refs/heads/") or len(mval) <= len(b"refs/heads/")):
+            continue
+        for rest_idx in range(start_idx + 3, end_idx):
+            r_line, r_multi = lines[rest_idx]
+            r_body = _strip_eol(r_line)
+            if r_multi or not _BLANK_OR_COMMENT_RE.match(r_body):
+                ok = False
+                break
+        if ok:
+            drop_indices.update((start_idx, start_idx + 1, start_idx + 2))
+    if not drop_indices:
+        return raw
+    return b"".join(line for idx, (line, _) in enumerate(lines) if idx not in drop_indices)
+
+def safe_hook_rel(rel_bytes):
+    s = rel_bytes.decode("utf-8", errors="replace")
+    clean = "".join(ch if ("0" <= ch <= "9" or "A" <= ch <= "Z" or "a" <= ch <= "z" or ch in "._/-") else "?" for ch in s)
+    return clean[:80]
+
+_CTL_KEY_LABELS = {
+    b"dotgit": ".git",
+    b"gitdir/commondir": "commondir",
+    b"commondir": "commondir",
+    b"gitdir/gitdir": "gitdir",
+    b"gitdir": "gitdir",
+    b"gitdir/config": "gitdir の config",
+    b"gitdir/config.worktree": "config.worktree",
+    b"common/config": "共通の config",
+    b"common/config.worktree": "config.worktree",
+    b"info/attributes": "info/attributes",
+    b"refs/tags": "refs/tags",
+    b"stash": "stash",
+    b"hooks": "hooks/",
+}
+
+def ctl_key_label(raw_key):
+    lbl = _CTL_KEY_LABELS.get(raw_key)
+    if lbl is not None:
+        return lbl
+    if raw_key.startswith(b"hooks/"):
+        return "hooks/" + safe_hook_rel(raw_key[6:])
+    return None
+
+def ctl_file_digest(p, is_common_cfg=False):
+    h = _hashlib.sha256()
+    kind = "O"
     try:
-        if p.is_symlink(): h.update(b'link:' + os.fsencode(os.readlink(p)))
-        elif p.is_file(): h.update(b'file:' + str(p.stat().st_mode).encode() + b':' + p.read_bytes())
-        elif p.is_dir(): h.update(b'directory')
-        else: h.update(b'missing')
+        st = _os.lstat(p)
+        if _stat.S_ISLNK(st.st_mode):
+            kind = "L"
+            raw_p = _os.fsencode(p)
+            h.update(b"link:" + _os.readlink(raw_p))
+            try:
+                rp = _os.path.realpath(raw_p)
+                h.update(b":real:" + rp)
+                rst = _os.lstat(rp)
+                if _stat.S_ISREG(rst.st_mode):
+                    fd = _os.open(rp, _os.O_RDONLY | _os.O_NONBLOCK | _os.O_NOFOLLOW)
+                    with _os.fdopen(fd, "rb") as f:
+                        fst = _os.fstat(f.fileno())
+                        if _stat.S_ISREG(fst.st_mode):
+                            data = f.read()
+                            if is_common_cfg:
+                                data = common_config_filtered_bytes(data)
+                            h.update(b":target_file:" + str(fst.st_mode).encode() + b":" + data)
+                        else:
+                            h.update(b":target_nonreg")
+                elif _stat.S_ISDIR(rst.st_mode):
+                    h.update(b":target_dir")
+                else:
+                    h.update(b":target_other")
+            except OSError:
+                h.update(b":target_missing")
+        elif _stat.S_ISREG(st.st_mode):
+            fd = _os.open(p, _os.O_RDONLY | _os.O_NONBLOCK | _os.O_NOFOLLOW)
+            with _os.fdopen(fd, "rb") as f:
+                fst = _os.fstat(f.fileno())
+                if _stat.S_ISREG(fst.st_mode):
+                    kind = "F"
+                    data = f.read()
+                    if is_common_cfg:
+                        data = common_config_filtered_bytes(data)
+                    h.update(b"file:" + str(fst.st_mode).encode() + b":" + data)
+                else:
+                    h.update(b"unreadable")
+        elif _stat.S_ISDIR(st.st_mode):
+            kind = "D"
+            h.update(b"directory")
+        else:
+            h.update(b"missing")
+    except FileNotFoundError:
+        kind = "M"
+        h.update(b"missing")
     except OSError:
-        h.update(b'unreadable')
-for p in [dotgit, gitdir / 'commondir', gitdir / 'gitdir', gitdir / 'config', gitdir / 'config.worktree',
-          common / 'config', common / 'config.worktree', common / 'hooks']:
-    add(p)
-hooks = common / 'hooks'
-if hooks.is_dir() and not hooks.is_symlink():
-    for root_dir, dirs, files in os.walk(hooks):
+        h.update(b"unreadable")
+    return f"{kind}:{h.hexdigest()}"
+
+def _read_ctl_small_reg(p, limit=65536):
+    try:
+        rp = _os.path.realpath(p)
+        fd = _os.open(rp, _os.O_RDONLY | _os.O_NONBLOCK | _os.O_NOFOLLOW)
+        with _os.fdopen(fd, "rb") as f:
+            if not _stat.S_ISREG(_os.fstat(f.fileno()).st_mode):
+                return None, None
+            data = f.read(limit + 1)
+            if len(data) > limit:
+                return None, None
+            return rp, data
+    except OSError:
+        return None, None
+
+def _is_real_dir(p):
+    try:
+        return _stat.S_ISDIR(_os.lstat(p).st_mode)
+    except OSError:
+        return False
+
+def _parse_gitfile_target(dot_cand):
+    try:
+        rp = _os.path.realpath(dot_cand)
+        st = _os.lstat(rp)
+    except OSError:
+        return None
+    if _stat.S_ISDIR(st.st_mode):
+        return rp
+    if not _stat.S_ISREG(st.st_mode):
+        return None
+    real_f, data = _read_ctl_small_reg(rp)
+    if data is None:
+        return None
+    body = data.rstrip(b"\r\n")
+    if b"\x00" in body or b"\n" in body or b"\r" in body or not body.startswith(b"gitdir: "):
+        return None
+    rel = body[8:]
+    if not rel:
+        return None
+    cand = rel if _os.path.isabs(rel) else _os.path.join(_os.path.dirname(real_f), rel)
+    try:
+        gd = _os.path.realpath(cand)
+    except OSError:
+        return None
+    return gd if _is_real_dir(gd) else None
+
+def resolve_git_dirs_no_git(wt_b, exp_gd_b):
+    if b"GIT_DIR" in _os.environb:
+        raw_gd = _os.environb[b"GIT_DIR"]
+        cur_gd = _parse_gitfile_target(raw_gd if _os.path.isabs(raw_gd) else _os.path.join(wt_b, raw_gd)) if raw_gd else None
+    else:
+        ceilings = set()
+        raw_ceil = _os.environb.get(b"GIT_CEILING_DIRECTORIES", b"")
+        if raw_ceil:
+            for c in raw_ceil.split(_os.pathsep.encode()):
+                if c and _os.path.isabs(c):
+                    try:
+                        ceilings.add(_os.path.realpath(c))
+                    except OSError:
+                        pass
+        try:
+            cur = _os.path.realpath(wt_b)
+        except OSError:
+            cur = None
+        cur_gd = None
+        while cur is not None:
+            dot = _os.path.join(cur, b".git")
+            if _os.path.lexists(dot):
+                cur_gd = _parse_gitfile_target(dot)
+                break
+            parent = _os.path.dirname(cur)
+            if parent == cur or parent in ceilings:
+                break
+            cur = parent
+    if b"GIT_COMMON_DIR" in _os.environb:
+        raw_cm = _os.environb[b"GIT_COMMON_DIR"]
+        if not raw_cm:
+            cur_cm = None
+        else:
+            try:
+                cand_cm = _os.path.realpath(raw_cm if _os.path.isabs(raw_cm) else _os.path.join(wt_b, raw_cm))
+                cur_cm = cand_cm if _is_real_dir(cand_cm) else None
+            except OSError:
+                cur_cm = None
+    else:
+        base_gd = cur_gd if cur_gd is not None else exp_gd_b
+        comm_entry = _os.path.join(base_gd, b"commondir")
+        if not _os.path.lexists(comm_entry):
+            cur_cm = base_gd if _is_real_dir(base_gd) else None
+        else:
+            _, data = _read_ctl_small_reg(comm_entry)
+            if data is None:
+                cur_cm = None
+            else:
+                body = data.rstrip(b"\r\n")
+                if not body or b"\x00" in body or b"\n" in body or b"\r" in body:
+                    cur_cm = None
+                else:
+                    cand_cm = body if _os.path.isabs(body) else _os.path.join(base_gd, body)
+                    try:
+                        rcm = _os.path.realpath(cand_cm)
+                        cur_cm = rcm if _is_real_dir(rcm) else None
+                    except OSError:
+                        cur_cm = None
+    return cur_gd, cur_cm
+'
+
+# <worktree> <--git-dir|--git-common-dir> → git rev-parse の絶対パス出力から区切りの LF 1 個だけを除いて REPLY に入れる（パス末尾の改行を消さない）
+lanes_git_abs_dir() {
+  local out
+  out="$(git -C "$1" rev-parse --path-format=absolute "$2" 2>/dev/null && print -n .)" || return 1
+  out="${out%.}"
+  typeset -g REPLY="${out%$'\n'}"
+}
+
+# <worktree> <gitdir> <共通の管理フォルダ> → git の制御ファイルの指紋（子の実行の前後で比べる。1 行 1 項目）。
+# 子の実行中に書き換えられると、ランチャがサンドボックス（閉じ込め）の外で回す git（status・後の push・cleanup）が
+# 任意のコマンドを動かし得るファイルと参照先（リンクを含む）が対象: worktree の .git ファイル・現在の gitdir / commondir 解決先・
+# gitdir の commondir / gitdir / config / config.worktree、共通の config（上の無害な [branch "<名前>"] 節を除いた残り）/
+# config.worktree・hooks の中身（下のフォルダも）。
+# git は呼ばない（呼ぶ前に比べるため）。中身・値・節名・パスは出さず、英数字（16 進）の項目識別子と指紋（純 ASCII）だけを並べる。
+# gitdir と共通の管理フォルダは、子を起動する前に git で確かめた値を渡し、現在の参照経路をたどった実パスとも照合する
+lanes_git_ctl_fingerprint() {
+  "$LANES_PY" -I -c "$LANES_GIT_COMMON_CONFIG_PY"'
+import hashlib, os, pathlib, stat, sys
+wt_b = os.fsencode(sys.argv[1])
+dotgit = pathlib.Path(sys.argv[1]) / ".git"
+gitdir, common = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+exp_gd = os.path.realpath(os.fsencode(sys.argv[2]))
+exp_cm = os.path.realpath(os.fsencode(sys.argv[3]))
+cur_gd, cur_cm = resolve_git_dirs_no_git(wt_b, exp_gd)
+gd_tok = ("F:" + hashlib.sha256(cur_gd).hexdigest()) if (cur_gd is not None and cur_gd == exp_gd) else ("U:" + os.urandom(16).hex())
+cm_tok = ("F:" + hashlib.sha256(cur_cm).hexdigest()) if (cur_cm is not None and cur_cm == exp_cm) else ("U:" + os.urandom(16).hex())
+try:
+    same_dir = os.path.samefile(gitdir, common)
+except OSError:
+    same_dir = exp_gd == exp_cm
+
+for raw_k, tok in (
+    (b"dotgit", ctl_file_digest(dotgit, False)),
+    (b"gitdir", gd_tok),
+    (b"gitdir/commondir", ctl_file_digest(gitdir / "commondir", False)),
+    (b"commondir", cm_tok),
+):
+    print(f"{raw_k.hex()}\t{tok}")
+items = [
+    (b"gitdir/gitdir", gitdir / "gitdir", False),
+]
+if not same_dir:
+    items.extend([
+        (b"gitdir/config", gitdir / "config", False),
+        (b"gitdir/config.worktree", gitdir / "config.worktree", False),
+    ])
+items.extend([
+    (b"common/config", common / "config", True),
+    (b"common/config.worktree", common / "config.worktree", False),
+    (b"hooks", common / "hooks", False),
+])
+for key, p, is_cfg in items:
+    print(f"{key.hex()}\t{ctl_file_digest(p, is_cfg)}")
+hooks = common / "hooks"
+try:
+    hooks_st = os.lstat(hooks)
+    walk_hooks = stat.S_ISDIR(hooks_st.st_mode)
+except OSError:
+    walk_hooks = False
+if walk_hooks:
+    hooks_b = os.fsencode(hooks)
+    for root_dir, dirs, files in os.walk(hooks_b):
         dirs.sort()
-        for name in sorted(dirs + files): add(pathlib.Path(root_dir) / name)
-print(h.hexdigest())
-PY_GIT_CTL_FP
+        for name in sorted(dirs + files):
+            full = os.path.join(root_dir, name)
+            rel = os.path.relpath(full, hooks_b).replace(os.sep.encode(), b"/")
+            key = b"hooks/" + rel
+            print(f"{key.hex()}\t{ctl_file_digest(full)}")
+' "$1" "$2" "$3"
+}
+
+# <前の指紋> <後の指紋> → 変わった制御ファイル・管理フォルダ項目の名前（.git・commondir・gitdir・gitdir の config・config.worktree・
+# 共通の config・hooks/…・info/attributes・refs/tags・stash）を・区切りで返す（中身・値・キー・節名・パスは出さない。後の指紋を取得できなかったときは「確認失敗」）。
+# hooks 配下のファイルが多くても OS の引数上限（ARG_MAX）に当たらないよう、前後の指紋一覧（ASCII 識別子）は標準入力（NUL 区切り）で渡し、表示名は UTF-8 バイト列で出す。
+lanes_git_ctl_changed() {
+  print -rn -- "${1-}"$'\0'"${2-}" | "$LANES_PY" -I -c "$LANES_GIT_COMMON_CONFIG_PY"'
+import sys
+
+def out(msg):
+    sys.stdout.buffer.write((msg + "\n").encode("utf-8"))
+    sys.exit(0)
+
+def parse(text):
+    if not text or text == "ERROR":
+        return None
+    rows, order = {}, []
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 2 or ":" not in parts[1]:
+            return None
+        khex, val = parts
+        try:
+            raw_key = bytes.fromhex(khex)
+        except ValueError:
+            return None
+        label = ctl_key_label(raw_key)
+        if label is None:
+            return None
+        kind = val.split(":", 1)[0]
+        rows[raw_key] = (val, kind, label)
+        order.append(raw_key)
+    return rows, order
+
+chunks = sys.stdin.buffer.read().split(b"\x00")
+if len(chunks) != 2:
+    out("確認失敗")
+try:
+    b_text, a_text = chunks[0].decode("ascii"), chunks[1].decode("ascii")
+except UnicodeDecodeError:
+    out("確認失敗")
+b_parsed, a_parsed = parse(b_text), parse(a_text)
+if b_parsed is None or a_parsed is None:
+    out("確認失敗")
+b_rows, b_order = b_parsed
+a_rows, a_order = a_parsed
+seen = set()
+order = []
+for k in b_order + a_order:
+    if k not in seen:
+        seen.add(k)
+        order.append(k)
+diff = [k for k in order if b_rows.get(k, (None,))[0] != a_rows.get(k, (None,))[0]]
+if not diff:
+    out("不明")
+# hooks フォルダ（や下のサブフォルダ）が不在↔通常フォルダに変わっただけで、その配下に具体的な変更項目があるときは親フォルダ名を省く。
+# また worktree の .git ファイル自体が変わったときは、そこから派生する参照先不一致（gitdir、および gitdir/commondir 未変更時の commondir）を .git にまとめる
+diff_set = set(diff)
+filtered = []
+for k in diff:
+    if b"dotgit" in diff_set and (k == b"gitdir" or (k == b"commondir" and b"gitdir/commondir" not in diff_set)):
+        continue
+    b_kind = b_rows[k][1] if k in b_rows else "M"
+    a_kind = a_rows[k][1] if k in a_rows else "M"
+    if (k == b"hooks" or k.startswith(b"hooks/")) and b_kind in ("M", "D") and a_kind in ("M", "D"):
+        prefix = k + b"/"
+        if any(other.startswith(prefix) for other in diff):
+            continue
+    filtered.append(k)
+labels = []
+for k in (filtered or diff):
+    lbl = (a_rows.get(k) or b_rows.get(k))[2]
+    if lbl not in labels:
+        labels.append(lbl)
+if len(labels) > 5:
+    labels = labels[:5] + [f"ほか {len(labels) - 5} 件"]
+out("・".join(labels))
+'
+}
+
+# 制御ファイルの変更で早期停止するとき、git を呼ばずに実行の記録（.json）から最後の応答本文を取り出し、
+# 閉じていないコード囲みや判定行と紛れないよう各行の頭に「    > 」を付けて .log へ追記する（取れなければ何もしない）。
+# <claude|gemini> <src_json> <dst_log>
+lanes_quote_last_response() {
+  "$LANES_PY" -I - "$1" "$2" "$3" <<'PY_QUOTE_RESP' 2>/dev/null || true
+import fcntl, json, os, re, stat, sys
+kind, src, dst = sys.argv[1:4]
+fd = os.open(src, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+with os.fdopen(fd, "rb") as f:
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        sys.exit(0)
+    raw = f.read().decode("utf-8", errors="replace")
+resp = ""
+if kind == "gemini":
+    for line in raw.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("event") == "result":
+            r = d.get("result")
+            if isinstance(r, dict) and isinstance(r.get("response"), str):
+                resp = r["response"]
+else:
+    result = None
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("type") == "result":
+            result = d
+    if result is None:
+        try:
+            d = json.loads(raw)
+            if isinstance(d, dict) and "result" in d:
+                result = d
+        except ValueError:
+            pass
+    if isinstance(result, dict) and isinstance(result.get("result"), str):
+        resp = result["result"]
+if resp.strip():
+    quoted = "\n".join("    > " + l for l in re.split(r"\r\n|\r|\n", resp.rstrip("\r\n")))
+    parent, name = os.path.split(dst)
+    dfd = os.open(parent or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        wfd = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+    with os.fdopen(wfd, "wb") as out:
+        st = os.fstat(out.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            sys.exit(0)
+        fcntl.fcntl(out.fileno(), fcntl.F_SETFL, fcntl.fcntl(out.fileno(), fcntl.F_GETFL) & ~os.O_NONBLOCK)
+        out.write(("----\n" + quoted + "\n").encode("utf-8"))
+PY_QUOTE_RESP
 }
 
 # レビュー・QA の子プロセスから git の通信（push・fetch）をできなくする。読み取り専用の役なので通信は要らない。
@@ -637,7 +1262,7 @@ PY
   fi
   if [[ "$out" == HIT:* ]]; then
     hit="${out#HIT:}"
-    ( print -ru2 -- "ERROR: 指示書の名前がランチャの記録（logs/$hit）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）" ) || true
+    ( print -ru2 -- "ERROR: 指示書の名前がランチャの記録（logs/${hit}）とぶつかっている: $raw — 別の名前にする（例: logs/$label-brief.md）" ) || true
     exit 2
   fi
   [[ "$out" == *:* && "$out" == *. ]] || { ( print -ru2 -- "ERROR: 指示書の名前の確認に失敗: $raw" ) || true; exit 2; }
@@ -755,7 +1380,7 @@ for name in names:
         rules.append(rule)
     if len(rules) >= 200:
         break
-print(json.dumps(rules, ensure_ascii=False, separators=(",", ":")))
+sys.stdout.buffer.write((json.dumps(rules, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
 PY
 }
 
@@ -870,7 +1495,7 @@ PYCHECKS
 
 # review は extract と同じ判定に「整形前の元の本文の最後の空でない行が VERDICT 行そのものでなければ NONE」を足したもの（Claude・Gemini のレビューランチャが使う。
 # Codex のレビューは完了証明が最終判断の代わりなので codex を使う。実装・QA の自己申告は extract のまま）
-lanes_parse_review() {   # <log> <extract|review|infer|codex|checks|resolved|followups|P0|P1|P2|P3> [完了証明]
+lanes_parse_review() {   # <log> <extract|review|infer|codex|checks|resolved|resolved_blocking|followups|P0|P1|P2|P3> [完了証明]
   "$LANES_PY" -I - "$1" "$2" "${3:-}" "${LANES_REVIEW_CHECKS_REUSED:-0}" <<'PYREVIEW'
 import hashlib, json, os, pathlib, re, sys
 mode = sys.argv[2]
@@ -899,6 +1524,15 @@ def indent_width(line):
         else:
             break
     return w
+def advance_cols(text, col=0):
+    for ch in text:
+        if ch == " ":
+            col += 1
+        elif ch == "\t":
+            col += 4 - col % 4
+        else:
+            break
+    return col
 lines, validation_lines, accepted_at, in_fence, fence, width, fence_indent = [], [], [], {}, None, 0, 0
 for i, line in enumerate(raw_lines):
     stripped = line.strip()
@@ -1008,15 +1642,6 @@ if mode == "followups":
     if not blocks:
         sys.exit(1)
     bullet_re = re.compile(r"^([ \t]*)([-*+]|[0-9]+[.)])([ \t]+)(.*)$")
-    def advance_cols(text, col=0):
-        for ch in text:
-            if ch == " ":
-                col += 1
-            elif ch == "\t":
-                col += 4 - col % 4
-            else:
-                break
-        return col
     def dedent(i, drop, item_col=None, is_first=False):
         s = raw_lines[i]
         if not drop:
@@ -1092,16 +1717,27 @@ if mode == "followups":
             if dfence is not None and not dshallow:
                 body.append(dlead + dfence * dwidth)
         saved.append("\n".join(body))
-    print("\n\n".join(saved))
+    sys.stdout.buffer.write(("\n\n".join(saved) + "\n").encode("utf-8"))
+    sys.exit(0)
+# 前回の未解決指摘の解消宣言は、コードの囲み・引用・表の外の独立行だけを採用する。
+# 同じ宣言の NO が 1 行でもある場合や、コードの囲みが閉じていない場合は解消扱いにしない。
+if mode in ("resolved", "resolved_blocking"):
+    tag = "RESOLVED_PREVIOUS_FINDINGS" if mode == "resolved" else "RESOLVED_PREVIOUS_BLOCKING"
+    matches = [re.fullmatch(rf"{tag}:[ \t]*(YES|NO)", line) for line in lines]
+    decls = [m[1] for m in matches if m]
+    print("YES" if decls and all(v == "YES" for v in decls) and fence is None else "NO")
     sys.exit(0)
 text = "\n".join(lines)
-# 前回の未解決指摘の解消宣言。コード例・引用・表・閉じていないコード領域の中は採用しない。
-# 否定（NO）が 1 行でもあれば解消扱いにしない。
-if mode == "resolved":
-    marks = [re.fullmatch(r"RESOLVED_PREVIOUS_FINDINGS:[ \t]*(YES|NO)", line) for line in lines]
-    marks = [m[1] for m in marks if m]
-    print("YES" if fence is None and marks and all(m == "YES" for m in marks) else "NO")
-    sys.exit(0)
+# 「確認できなかった点はない」のように、直後で否定された言い回しはレビュー不能の報告として扱わない。
+# 「…ないとは言えない」「…ないわけではない」「…ないか」のような打ち消し・疑問は否定として扱わない（安全側）。
+ja_negated = (r"(?![ \t]*(?:点|こと|もの|箇所|項目|部分|範囲)?[ \t]*(?:は|も)?[ \t]*(?:ない|無い|なし|無し|ありません|ございません)"
+              r"(?![ \t]*(?:とは|と言|といえ|わけ|か|かも|のでは)))")
+unavailable = re.search(
+    r"(?:レビュー|review).{0,40}(?:できません|できなかった|できない|できず|行えません|行えなかった|行えない|未実施|未完了)" + ja_negated +
+    r"|(?:unable to|could not|cannot|failed to)\s+(?:complete |perform |run )?(?:the )?review"
+    r"|review (?:was not|not) (?:performed|completed)"
+    r"|review (?:was )?(?:interrupted|aborted|incomplete)"
+    r"|(?:レビュー|review).{0,40}(?:中断|途中終了)" + ja_negated, text, re.I)
 # 指摘の重大度とは別に、必須検証が完了したかを判定する。
 # build はレビュー段階では回さない（統合先（LANES_BASE_BRANCH）に入れる直前の最終 head の chk-run と CI で 1 回だけ担保）。
 # build だけの「未実施・省略」は正当な報告として受理し、build の「失敗」と、他の項目の未実施は従来どおり不足とする。
@@ -1157,16 +1793,6 @@ if reused:
 if mode == "checks":
     print("COMPLETE" if checks_complete else "INCOMPLETE")
     sys.exit(0)
-# 「確認できなかった点はない」のように、直後で否定された言い回しはレビュー不能の報告として扱わない。
-# 「…ないとは言えない」「…ないわけではない」「…ないか」のような打ち消し・疑問は否定として扱わない（安全側）。
-ja_negated = (r"(?![ \t]*(?:点|こと|もの|箇所|項目|部分|範囲)?[ \t]*(?:は|も)?[ \t]*(?:ない|無い|なし|無し|ありません|ございません)"
-              r"(?![ \t]*(?:とは|と言|といえ|わけ|か|かも|のでは)))")
-unavailable = re.search(
-    r"(?:レビュー|review).{0,40}(?:できません|できなかった|できない|できず|行えません|行えなかった|行えない|未実施|未完了)" + ja_negated +
-    r"|(?:unable to|could not|cannot|failed to)\s+(?:complete |perform |run )?(?:the )?review"
-    r"|review (?:was not|not) (?:performed|completed)"
-    r"|review (?:was )?(?:interrupted|aborted|incomplete)"
-    r"|(?:レビュー|review).{0,40}(?:中断|途中終了)" + ja_negated, text, re.I)
 completed = False
 if mode == "codex" and sys.argv[3]:
     try:
@@ -1181,15 +1807,15 @@ success = re.search(
     r"|(?:修正が必要な(?:具体的な)?(?:不具合|問題)|新たな不具合|変更に問題|不具合|問題)は?"
     r"(?:確認できなかった|見つかりませんでした|見つからなかった)", text, re.I)
 explicit = bool(verdicts) and verdicts[-1][1] is not None and verdicts[-1][0] == accepted_at[-1]
-# レビュー役（Claude・Gemini）の最終判断は、整形前の元の本文の最後の空でない行（前後の空白を除く）が
+# レビュー役（Claude・Gemini）の最終判断は、整形前の元の本文の最後の空でない行が
 # `VERDICT: CLEAN` か `VERDICT: NEEDS_FIX` そのもの（前後に付けてよいのは空白とタブだけ）であるときだけ（判定はここ 1 か所）。
 # その行は、本文解析で採用した行そのもの（行番号で照合する）でなければならない。コード例（字下げ幅 4 以上）・引用・表・
 # コードの囲みの中の行が最後なら、空白を除いた中身が判定行に見えても採用しない。
 # 加えて、本文解析で採用できる判定行が末尾にあること（explicit）も求める（v0.1.8 と同じ強さ。弱めない）。
-# 空行として飛ばすのは、空白とタブだけの行に限る（全角空白・ノーブレークスペース・改ページなどだけの行が判定行の後ろにあれば、
+# 空行として飛ばすのは、空白とタブだけの行に限る（全角空白・ノーブレークスペース・改ページなどだけの行が後ろにあれば、
 # それが最後の行になり、判定行ではないので NONE。判定行の後ろには何も書かない約束）。
 last_raw_i = next((i for i in range(len(raw_lines) - 1, -1, -1) if raw_lines[i].strip(" \t")), None)
-same_line = last_raw_i is not None and bool(accepted_at) and accepted_at[-1] == last_raw_i
+same_line = last_raw_i is not None and explicit and last_raw_i == verdicts[-1][0]
 final_line = re.fullmatch(r"[ \t]*VERDICT: (CLEAN|NEEDS_FIX)[ \t]*", raw_lines[last_raw_i]) if same_line else None
 if unavailable or fence is not None:
     verdict = "NONE"
@@ -1298,11 +1924,9 @@ try:
                 if isinstance(k, str) and k in KNOWN_WARNING_KINDS and k not in kinds:
                     kinds.append(k)
         warn_line = f"Codex の警告 {n} 件（種類: {','.join(kinds)}）" if kinds else f"Codex の警告 {n} 件"
-    print("reason=" + ",".join(reasons))
-    print("warning=" + warn_line)
+    sys.stdout.buffer.write(("reason=" + ",".join(reasons) + "\nwarning=" + warn_line + "\n").encode("utf-8"))
 except Exception:
-    print("reason=proof-read-error")
-    print("warning=")
+    sys.stdout.buffer.write(b"reason=proof-read-error\nwarning=\n")
 PYPROOF
 }
 
@@ -2084,7 +2708,7 @@ lanes_finish_after_stop() {
 TRAPEXIT() { local st=$?; (( ZSH_SUBSHELL )) && return 0; lanes_finish_after_stop "$st" "ランチャが途中終了（EXIT trap）"; }
 # 関数の中で set -e が発火すると zsh は TRAPEXIT を走らせない（zsh 5.9 実測）。ERR_EXIT で exit する直前に走る ZERR で .done を書く
 # （`|| true` / `if` / `&&` / `wait || rc=$?` では走らない。二重書きは lanes_mark_done のガードで防ぐ）
-TRAPZERR() { local st=$?; (( ZSH_SUBSHELL )) && return 0; lanes_finish_after_stop "$st" "ランチャが途中終了（set -e: 直前のコマンドが rc=$st）"; }
+TRAPZERR() { local st=$?; (( ZSH_SUBSHELL )) && return 0; lanes_finish_after_stop "$st" "ランチャが途中終了（set -e: 直前のコマンドが rc=${st}）"; }
 TRAPHUP()  { (( ZSH_SUBSHELL )) && exit 129; lanes_finish_after_stop 129 "SIGHUP（起動元シェルが終了）"; exit "$LANES_FINISH_RC"; }
 TRAPTERM() { (( ZSH_SUBSHELL )) && exit 143; lanes_finish_after_stop 143 "SIGTERM"; exit "$LANES_FINISH_RC"; }
 TRAPINT()  { (( ZSH_SUBSHELL )) && exit 130; lanes_finish_after_stop 130 "SIGINT"; exit "$LANES_FINISH_RC"; }
@@ -2127,7 +2751,7 @@ lanes_scratch_path() {
 lanes_scratch_prepare() {
   local wt="$1" label="$2" lane="$3" d top br
   d="$(lanes_scratch_path "$wt" "$label")"
-  lanes_scratch_guard "$d" || lanes_die "scratch の置き場所が不正: $d（LANES_SCRATCH_ROOT=$LANES_SCRATCH_ROOT）"
+  lanes_scratch_guard "$d" || lanes_die "scratch の置き場所が不正: ${d}（LANES_SCRATCH_ROOT=${LANES_SCRATCH_ROOT}）"
   mkdir -p "$d" || lanes_die "scratch を作れない: $d"
   top="$(lanes_scratch_toplevel "$wt")"
   br="$(git -C "$wt" branch --show-current 2>/dev/null)"; [[ -n "$br" ]] || br="detached"

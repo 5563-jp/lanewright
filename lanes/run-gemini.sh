@@ -7,7 +7,7 @@
 # --allow-path は必須・複数指定可。ファイルは完全一致、末尾 / は配下（フォルダへのリンク自体を変えるときは / を付けない。リンクを除く既存のフォルダに / が無ければ起動前に拒否）。開始時の未保存変更は拒否する。
 # agy には --sandbox / --settings / ANTIGRAVITY_HEADLESS=true を強制し、MCP・秘密を画面に出すコマンド・作業場所外の編集を拒否する。
 # MCP 設定自体の読み込み・接続開始を隔離するものではない。ツール呼び出しの拒否を強制する。
-# Git の書き込みはランチャが担当。今回の COMMIT_MSG.txt と許可範囲の差分だけを、検証成功後に保存する。
+# Git の書き込みはランチャが担当。許可範囲の差分を検証の前に index へ入れて検証し、成功後に今回の COMMIT_MSG.txt と合わせて保存する（未保存時は index を HEAD に戻す）。
 # agy の書き込み先は worktree と scratch だけ。Git 管理領域（.git 本体・フック・設定）はサンドボックスへ渡さない。
 # 本体 checkout（.git がディレクトリで作業場所の中にある）では起動しない。専用の linked worktree が前提。
 # agy の終了後、ランチャが git を実行する前に worktree の .git ファイル（管理領域への入口）が変わっていないことを確かめる。
@@ -53,19 +53,45 @@ lanes_require_prompt_name "$logdir" "$label" "$prompt" prompt.md dry-run.prompt.
 prompt="$REPLY"
 # ここから排他を取るまでの誤り（GEMINI_* の値など）は、取れれば今回の .done に残す
 lanes_early_target "$wt" "$label" "$dry"
+zmodload zsh/parameter
+typeset -a bad_git_vars
+bad_git_vars=()
+for gvar in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+            GIT_NAMESPACE GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_REPLACE_REF_BASE GIT_QUARANTINE_PATH; do
+  if (( ${+parameters[$gvar]} )); then bad_git_vars+=("$gvar"); fi
+done
+(( ! ${#bad_git_vars} )) || lanes_die "Git の参照先を変える環境変数が設定されているため起動しない（外してから実行する）: ${(j:, :)bad_git_vars}"
+unset bad_git_vars gvar
 lanes_require_worktree "$wt"
 
 # 保存範囲は文章から推測しない。末尾 / はディレクトリ全体、それ以外は完全一致。
-# 起動前の変更、範囲外の変更、リンクで外へ向く変更は保存しない。Git のパスは NUL 区切りで扱う。
-gem_changes() {   # initial / check / stage。stage も保存直前に同じ検査を行う
-  python3 - "$wt" "$1" "${allowed_paths[@]}" <<'PY'
-import os, subprocess, sys
+# 起動前の変更、範囲外の変更、リンクで外へ向く変更、未追跡の入れ子リポジトリは保存しない。Git のパスは NUL 区切りで扱う。
+typeset -g gitdir="" gem_need_reset=0 gem_unstage_done=0 committed=0
+gem_changes() {   # initial / precheck / prestage / check / stage。stage 系も直前に同じ検査を行う
+  "$LANES_PY" -I - "$wt" "${gitdir:-}" "$1" "${head_full_before:-}" "${allowed_paths[@]}" <<'PY'
+import os, stat, subprocess, sys
 from pathlib import Path
-wt, mode, *scopes = sys.argv[1:]
+wt, gitdir, mode, head_ref, *scopes = sys.argv[1:]
 root = Path(wt).resolve()
+git_env = {
+    k: v for k, v in os.environ.items()
+    if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR',
+                 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+                 'GIT_NAMESPACE', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE',
+                 'GIT_REPLACE_REF_BASE', 'GIT_QUARANTINE_PATH')
+}
+base_git = ['git', *([f'--git-dir={gitdir}', f'--work-tree={wt}'] if gitdir else []), '-C', wt]
 def fail(message):
     print('[run-gemini] ' + message, file=sys.stderr)
     sys.exit(1)
+def read_index():
+    res = {}
+    for rec in subprocess.check_output([*base_git, 'ls-files', '-s', '-z'], env=git_env).split(b'\0'):
+        if not rec:
+            continue
+        meta, raw_p = rec.split(b'\t', 1)
+        res.setdefault(raw_p, []).append(meta.decode('ascii').split(' '))
+    return res
 def reserved(p):
     return p.split('/')[0] in ('.git', 'logs')
 for scope in scopes:
@@ -80,9 +106,30 @@ for scope in scopes:
         fail(f"--allow-path の '{scope}' は既存のフォルダ → フォルダなら git が記録する綴りに合わせて末尾に / を付ける")
 def allowed(p):
     return any(p == s or (s.endswith('/') and p.startswith(s)) for s in scopes)
-raw = subprocess.check_output(['git', '-C', wt, 'status', '--porcelain=v1', '-z', '--untracked-files=all'])
+idx_cache = None
+def get_index():
+    global idx_cache
+    if idx_cache is None:
+        idx_cache = read_index()
+    return idx_cache
+def is_untracked_nested_repo(flag, p):
+    if flag == '??' and p.endswith('/'):
+        return True
+    plain = p.rstrip('/')
+    cand = root / plain
+    try:
+        if not stat.S_ISDIR(os.lstat(cand).st_mode):
+            return False
+    except OSError:
+        return False
+    if not os.path.lexists(cand / '.git'):
+        return False
+    cur = get_index().get(os.fsencode(plain))
+    return not (cur and any(it[0] == '160000' for it in cur))
+raw = subprocess.check_output([*base_git, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], env=git_env)
 entries = iter(raw.split(b'\0'))
 paths = set()
+wt_changed = set()
 for entry in entries:
     if not entry:
         continue
@@ -95,18 +142,91 @@ for entry in entries:
         continue
     if mode == 'initial':
         fail('開始時に未保存の変更がある → 起動禁止（変更はそのまま残す）')
+    if mode in ('precheck', 'prestage') and flag not in (' M', ' T', ' D', '??'):
+        fail('index に開始時以外の変更がある → commit しない')
+    if flag[1] != ' ':
+        wt_changed.add(name)
     for p in names:
         if reserved(p) or not allowed(p):
             fail('許可範囲外の変更がある → commit しない')
         if not (root / p).resolve().is_relative_to(root):
             fail('変更ファイルが作業場所の外を指している → commit しない')
+        if is_untracked_nested_repo(flag, p):
+            fail('未追跡の入れ子のリポジトリは保存できない → commit しない')
         paths.add(p)
-if mode == 'stage' and paths:
-    # パス指定の特殊構文を無効にし、確認した変更だけをステージする。
-    subprocess.run(['git', '-C', wt, '--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-',
-                    '--pathspec-file-nul'], input=b''.join(os.fsencode(p) + b'\0' for p in sorted(paths)), check=True)
+if mode in ('prestage', 'stage') and paths:
+    before_idx = get_index()
+    indexed = {os.fsdecode(x) for x in before_idx}
+    submodules = {os.fsdecode(k) for k, v in before_idx.items() if any(it[0] == '160000' for it in v)}
+    def path_present(p):
+        try:
+            mode_bits = os.lstat(root / p).st_mode
+        except OSError:
+            return False
+        return p in submodules if stat.S_ISDIR(mode_bits) else True
+    ordered = sorted(paths)
+    present = {p for p in ordered if path_present(p)}
+    unindexed_present = [p for p in ordered if p not in indexed and p in present]
+    head_files = set()
+    if mode == 'stage' and head_ref and unindexed_present:
+        for rec in subprocess.check_output([*base_git, 'ls-tree', '-r', '-z', head_ref], env=git_env).split(b'\0'):
+            if not rec:
+                continue
+            meta, raw_path = rec.split(b'\t', 1)
+            if meta.split(b' ')[1] == b'blob':
+                head_files.add(os.fsdecode(raw_path))
+    delete_add = [p for p in ordered if p in indexed and p not in present]
+    normal_add = [
+        p for p in ordered
+        if p in present and ((p in indexed and p in wt_changed) or (p not in indexed and p not in head_files))
+    ]
+    force_add = [p for p in unindexed_present if p in head_files]
+    steps = [step for step in ((('-u',), delete_add), (('-A',), normal_add), (('-A', '--force'), force_add)) if step[1]]
+    if steps:
+        step_raw_set = {os.fsencode(p) for _, items in steps for p in items}
+        if mode == 'prestage':
+            print('STAGE', flush=True)
+        # パス指定の特殊構文と部分成功を無効にし、確認した変更だけをステージする。
+        # 削除は add -u で入れ、途中の失敗や想定外のステージ分は終了時の read-tree HEAD で戻す。
+        for flags, items in steps:
+            subprocess.run(
+                [*base_git, '-c', 'add.ignoreErrors=false', '--literal-pathspecs',
+                 'add', *flags, '--pathspec-from-file=-', '--pathspec-file-nul'],
+                input=b''.join(os.fsencode(p) + b'\0' for p in items), env=git_env, check=True)
+        after_idx = read_index()
+        changed_raw = {k for k in (before_idx.keys() | after_idx.keys()) if before_idx.get(k) != after_idx.get(k)}
+        if changed_raw != step_raw_set:
+            fail('ステージ結果が確認済みの対象と一致しない → commit しない')
 print(len(paths))
 PY
+}
+gem_prestage() {
+  local line
+  gem_changes prestage | while IFS= read -r line; do
+    if [[ "$line" == STAGE ]]; then gem_need_reset=1; fi
+  done
+}
+gem_unstage_cleanup() {
+  (( ZSH_SUBSHELL )) && return 0
+  (( gem_need_reset && ! committed && ! gem_unstage_done )) || return 0
+  gem_unstage_done=1
+  if [[ -z "$gitdir" || -z "$wt" ]] || ! git --git-dir="$gitdir" --work-tree="$wt" -c submodule.recurse=false read-tree HEAD >/dev/null 2>&1; then
+    print -u2 -- "[run-gemini] index の戻しに失敗（作業ツリーの変更は残している）"
+    return 1
+  fi
+  return 0
+}
+lanes_finish_after_stop() {
+  typeset -g LANES_FINISH_RC="$1"
+  local finish_note="$2"
+  if ! lanes_kill_child; then
+    LANES_FINISH_RC=3
+    finish_note+=" / 子の回収未確認（生存確認してから再起動）"
+  fi
+  if ! gem_unstage_cleanup; then
+    finish_note="${finish_note:+$finish_note / }index の戻しに失敗"
+  fi
+  lanes_mark_done "$LANES_FINISH_RC" "VERDICT: NONE" "$finish_note"
 }
 
 print_timeout="${GEMINI_PRINT_TIMEOUT:-75m}"
@@ -222,7 +342,7 @@ if (( dry )); then
   print -- "[dry-run] cd ${(q)wt} && ANTIGRAVITY_HEADLESS=true TMPDIR=${(q)scratch}/ LANES_SCRATCH=${(q)scratch} GIT_DIR=${(q)gitdir} GIT_WORK_TREE=${(q)wt} GIT_CONFIG_GLOBAL=${(q)scratch}/gitconfig lanes_start_child ${(q)cmd[@]} -p \"\$(<${(q)final})\" < /dev/null > ${(q)json} 2> ${(q)err}"
   print -- "[dry-run] 見張り: idle（root agent idle）の後 子が無く json が ${idle_grace} 秒動かなければ異常終了 / 出力 ${noout_sec} 秒なしで EXIT:8 / --print-timeout $print_timeout / 確認間隔 ${poll} 秒"
   print -- "[dry-run] 必須検証（サンドボックス外・commit 前）: $verify"
-  print -- "[dry-run] 終了後: 子孫を停止 → 書き込み・保存範囲検査 → 必須検証 → 今回の COMMIT_MSG.txt と許可範囲の変更だけを commit（異常終了の救済は EXIT:3・push なし）"
+  print -- "[dry-run] 終了後: 子孫を停止 → 書き込み・保存範囲検査 → 許可範囲の変更を index に入れる → 必須検証（未保存時は index を HEAD に戻す） → 今回の COMMIT_MSG.txt と許可範囲の変更だけを commit（異常終了の救済は EXIT:3・push なし）"
   exit 0
 fi
 
@@ -375,7 +495,7 @@ audit="$scratch/gemini-audit.txt"; body_file="$scratch/gemini-response.txt"
 run_audit() {   # 引数: 検査する json（1 回目と再実行の両方）
   # scratch は agy が書ける場所。子の回収後に、前からある物（symlink など）を消してから新しく作る
   lanes_fresh_file "$audit"; lanes_fresh_file "$body_file"
-  python3 - "$audit" "$wt" "$scratch" "$body_file" "$GEM_IDLE_KILLED" "$@" <<'PY' || print -u2 -- "[run-gemini] 書き込み検査（python）が失敗"
+  "$LANES_PY" -I - "$audit" "$wt" "$scratch" "$body_file" "$GEM_IDLE_KILLED" "$@" <<'PY' || print -u2 -- "[run-gemini] 書き込み検査（python）が失敗"
 import json, os, re, sys
 out, wt, scr, body_out = sys.argv[1:5]
 allow_incomplete = sys.argv[5] == '1'
@@ -517,7 +637,7 @@ run_agy_once "$json" "$err"
 gem_gitlink_check
 run_audit "$json"
 gstatus="$(audit_get status)"; [[ -n "$gstatus" ]] || gstatus="NONE"
-scope_ok=1; changes="$(gem_changes check)" || { scope_ok=0; changes=0; }
+scope_ok=1; changes="$(gem_changes precheck)" || { scope_ok=0; changes=0; }
 # 1 回だけの自動再実行: 見張りで止めていない・差分なし・外への書き込みなし・時間切れではない・一時的なエラー（503 / UNAVAILABLE / stream interrupted）
 if (( ! GEM_IDLE_KILLED && ! GEM_NOOUT && scope_ok && changes == 0 )) && [[ "$gstatus" != "SUCCESS" && "$(audit_get audit_ok)" == 1 ]] \
    && ! grep -q -E '^(outside|suspect)=' "$audit" 2>/dev/null && (( GEM_SECS < 70 * 60 )) \
@@ -531,7 +651,7 @@ if (( ! GEM_IDLE_KILLED && ! GEM_NOOUT && scope_ok && changes == 0 )) && [[ "$gs
   gem_gitlink_check
   run_audit "$json1" "$json"
   gstatus="$(audit_get status)"; [[ -n "$gstatus" ]] || gstatus="NONE"
-  scope_ok=1; changes="$(gem_changes check)" || { scope_ok=0; changes=0; }
+  scope_ok=1; changes="$(gem_changes precheck)" || { scope_ok=0; changes=0; }
 fi
 { print -- ""; print -- "----"; cat "$body_file" 2>/dev/null || print -- "(応答なし)"; print -- ""; } >> "$log"
 
@@ -568,29 +688,38 @@ else
   rc=3; agy_err=1; note="agy が正常完了していない（$gstatus / rc=$GEM_RC / idle=$GEM_IDLE_KILLED）"
 fi
 
-# 検証（サンドボックスの外・commit 前）。Gemini の自己申告は信じない
+# 検証（サンドボックスの外・commit 前）。許可範囲の変更を先に index へ入れてから回し、Gemini の自己申告は信じない
 verify_line="未実施（前段で失敗）"; verified=0
 vlog="$logdir/$label.verify.log"
 if (( rc == 0 || (rc == 3 && changes > 0) )); then
-  lanes_rotate_log "$vlog"
-  vt0=$(date +%s); vrc=0
-  ( cd "$wt" && zsh -c "$verify" ) > "$vlog" 2>&1 || vrc=$?
-  lanes_logdir_check
-  verify_line="EXIT:$vrc（$(( $(date +%s) - vt0 )) 秒）: $verify → $vlog"
-  if (( vrc != 0 )); then
-    if (( agy_err )); then rc=3; note="agy が SUCCESS でない（$gstatus）うえ、検証も失敗（EXIT:$vrc）→ commit していない。$vlog"
-    else rc=7; note="検証が失敗（EXIT:$vrc）→ commit / push していない。$vlog"; fi
+  if (( changes > 0 )) && ! gem_prestage; then
+    rc=4; verify_line="未実施（検証前のステージに失敗）"; note="検証前のステージに失敗 → commit しない"
   else
-    verified=1
+    lanes_rotate_log "$vlog"
+    gem_need_reset=1
+    vt0=$(date +%s); vrc=0
+    ( cd "$wt" && zsh -c "$verify" ) > "$vlog" 2>&1 || vrc=$?
+    lanes_logdir_check
+    verify_line="EXIT:$vrc（$(( $(date +%s) - vt0 )) 秒）: $verify → $vlog"
+    if (( vrc != 0 )); then
+      if (( agy_err )); then rc=3; note="agy が SUCCESS でない（$gstatus）うえ、検証も失敗（EXIT:$vrc）→ commit していない。$vlog"
+      else rc=7; note="検証が失敗（EXIT:$vrc）→ commit / push していない。$vlog"; fi
+    else
+      verified=1
+    fi
   fi
 fi
 
 # commit / push（ランチャが行う。Gemini のサンドボックスには Git 管理領域を渡していない）
-commit_line="なし"; push_line="なし"
+commit_line="なし"; push_line="なし"; committed=0
 if (( verified )); then
-  # 検証コマンド自身による範囲外の編集も見逃さない。
-  changes="$(gem_changes check)" || { rc=4; verified=0; changes=0; note="検証後に許可範囲外の変更を検出 → commit しない"; }
-  if [[ "$(git rev-parse HEAD)" != "$head_full_before" ]]; then
+  # 検証コマンド自身による範囲外の編集や .git 入口の変更も見逃さない。
+  if [[ ! -f "$gitlink" || -L "$gitlink" || "$(shasum -a 256 < "$gitlink" 2>/dev/null)" != "$gitlink_sum" ]]; then
+    rc=4; verified=0; changes=0; note="検証中に .git ファイルが変わった → commit しない"
+  else
+    changes="$(gem_changes check)" || { rc=4; verified=0; changes=0; note="検証後に許可範囲外の変更を検出 → commit しない"; }
+  fi
+  if (( verified )) && [[ "$(git --git-dir="$gitdir" --work-tree="$wt" rev-parse HEAD)" != "$head_full_before" ]]; then
     rc=4; verified=0; note="検証中に HEAD が変わった → commit しない"
   fi
 fi
@@ -598,17 +727,20 @@ if (( verified && changes > 0 )); then
   if [[ -f "$msgfile" && ! -L "$msgfile" && -s "$msgfile" ]]; then
     if ! gem_changes stage >/dev/null; then
       rc=4; note="保存対象の最終確認に失敗 → commit しない"
-    elif git diff --cached --quiet; then commit_line="ステージ後に差分なし"
+    elif git --git-dir="$gitdir" --work-tree="$wt" diff --cached --quiet; then
+      gem_need_reset=0
+      commit_line="ステージ後に差分なし"
     else
-      if git commit -q -F "$msgfile"; then
-        commit_line="$(git log --format='%h %s' -1)"
+      if git --git-dir="$gitdir" --work-tree="$wt" commit -q -F "$msgfile"; then
+        committed=1
+        commit_line="$(git --git-dir="$gitdir" --work-tree="$wt" log --format='%h %s' -1)"
         if (( agy_err )); then note+="。検証成功の差分を救済 commit（EXIT:3・push なし）"; fi
       else rc=5; note="git commit に失敗"; fi
     fi
     if (( rc == 0 && push )); then
       case "$branch" in
         main|master|"${LANES_BASE_BRANCH:-develop}"|"(detached)") push_line="しない（枝 $branch）" ;;
-        *) if git push -q origin "HEAD:$branch" 2>>"$err"; then push_line="origin/$branch"; else rc=6; note="git push に失敗（stderr を見る）"; fi ;;
+        *) if git --git-dir="$gitdir" --work-tree="$wt" push -q origin "HEAD:$branch" 2>>"$err"; then push_line="origin/$branch"; else rc=6; note="git push に失敗（stderr を見る）"; fi ;;
       esac
     elif (( ! push )); then push_line="しない（--no-push）"
     fi
@@ -617,14 +749,18 @@ if (( verified && changes > 0 )); then
     note="変更はあるが今回の通常ファイル $msgfile が無い → commit していない"
   fi
 elif (( rc == 0 )); then
+  gem_need_reset=0
   note="${note:-変更なし}"
+fi
+if (( ! committed )) && ! gem_unstage_cleanup; then
+  note="${note:+$note / }index の戻しに失敗"
 fi
 
 elapsed=$(( ($(date +%s) - t0) / 60 )); elapsed_s=$(( $(date +%s) - t0 ))
-head_after="$(git rev-parse --short=12 HEAD)"
-changed="$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
-untracked="$(git status --porcelain | grep -v '^?? logs/' | grep -c '^??')" || untracked=0
-files="$(git diff --stat "$head_before" HEAD 2>/dev/null | tail -1 | sed 's/^ *//')" || files=""
+head_after="$(git --git-dir="$gitdir" --work-tree="$wt" rev-parse --short=12 HEAD)"
+changed="$(git --git-dir="$gitdir" --work-tree="$wt" status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
+untracked="$(git --git-dir="$gitdir" --work-tree="$wt" status --porcelain | grep -v '^?? logs/' | grep -c '^??')" || untracked=0
+files="$(git --git-dir="$gitdir" --work-tree="$wt" diff --stat "$head_before" HEAD 2>/dev/null | tail -1 | sed 's/^ *//')" || files=""
 {
   print -- "## Gemini 実装証跡（$label）"
   print -- "- 結果: EXIT:$rc（agy: $gstatus）${note:+ / $note}"

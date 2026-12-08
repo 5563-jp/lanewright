@@ -72,6 +72,7 @@ zsh <kit>/lanes/run-review.sh <worktree> <prompt.md> [label] [--mode auto|full|d
 
 レビュー役（codex / claude / gemini）も再利用の条件に入るので、構成やレビュー役を変えたら前回の結果は使いません。
 前回が `NEEDS_FIX` でも、役を変えた回は前回の HEAD からの差分ではなく全体を見ます（新しい役は元の変更を見ていないため。前回の指摘は引き継ぎます）。
+引き継いだ前回の指摘は、コードの囲み・引用・表の外の独立した行に全件解消の `RESOLVED_PREVIOUS_FINDINGS: YES` が出るか、round 3 以降で後回しの前提（今回 `CLEAN`・今回の P0/P1 が 0 件・必須検証 `COMPLETE`・終了コード 0）を満たし前回が P2/P3 のみ（または同じく独立した行に前回の P0/P1 解消を示す `RESOLVED_PREVIOUS_BLOCKING: YES` があり残りの P2/P3 が 1 件以上。両方の宣言があるときは順序によらず全件の解消を優先。印無しの本文や止めの印 `1` の記録〔印無しの `NEEDS_FIX` を経た記録や旧記録〕は対象外）として後回し票へ保存されるまで持ち越され、持ち越して `NEEDS_FIX` になった回は証跡と `.done`（`previous=<語>`）に理由の固定語（`not-resolved` / `current-not-clean` / `previous-blocking` / `previous-unmarked`）が出ます（`lanes/README.md` の 6 章）。
 読み取り専用の制限の設定（Codex の `CODEX_REVIEW_SANDBOX`、Claude の `CLAUDE_REVIEW_TOOLS` と `CLAUDE_REVIEW_DENY`、Gemini に渡す拒否の一覧と読むだけの許可）も条件に入り、変えたら同じ HEAD でもレビューし直します（Gemini では、agy のスキルを足した・消したときも変わります）。
 親が同じ中身で `chk-run.sh` を通した記録があれば、どちらのレビューでも必須検証（typecheck / lint / unit）をレビューの中で回させません
 （`LANES_REVIEW_REUSE_CHECKS`。`lanes/README.md` の 6 章「必須検証の使い回し」）。何を確かめたことになるかは確認コマンドの中身次第です。
