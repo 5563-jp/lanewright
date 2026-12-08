@@ -7,7 +7,7 @@
 # --allow-path は必須・複数指定可。ファイルは完全一致、末尾 / は配下（フォルダへのリンク自体を変えるときは / を付けない。リンクを除く既存のフォルダに / が無ければ起動前に拒否）。開始時の未保存変更は拒否する。
 # agy には --sandbox / --settings / ANTIGRAVITY_HEADLESS=true を強制し、MCP・秘密を画面に出すコマンド・作業場所外の編集を拒否する。
 # MCP 設定自体の読み込み・接続開始を隔離するものではない。ツール呼び出しの拒否を強制する。
-# Git の書き込みはランチャが担当。許可範囲の差分を検証の前に index へ入れて検証し、成功後に今回の COMMIT_MSG.txt と合わせて保存する（未保存時は index を戻す）。
+# Git の書き込みはランチャが担当。許可範囲の差分を検証の前に index へ入れて検証し、成功後に今回の COMMIT_MSG.txt と合わせて保存する（未保存時は index に入れたまま残す）。
 # agy の書き込み先は worktree と scratch だけ。Git 管理領域（.git 本体・フック・設定）はサンドボックスへ渡さない。
 # 本体 checkout（.git がディレクトリで作業場所の中にある）では起動しない。専用の linked worktree が前提。
 # agy の終了後、ランチャが git を実行する前に worktree の .git ファイル（管理領域への入口）が変わっていないことを確かめる。
@@ -58,16 +58,21 @@ lanes_require_worktree "$wt"
 # 保存範囲は文章から推測しない。末尾 / はディレクトリ全体、それ以外は完全一致。
 # 起動前の変更、範囲外の変更、リンクで外へ向く変更は保存しない。Git のパスは NUL 区切りで扱う。
 gem_changes() {   # initial / precheck / prestage / check / stage。stage 系も直前に同じ検査を行う
-  python3 - "$wt" "$1" "${allowed_paths[@]}" <<'PY'
-import os, subprocess, sys
+  python3 - "$wt" "$1" "${head_full_before:-}" "${allowed_paths[@]}" <<'PY'
+import os, stat, subprocess, sys
 from pathlib import Path
-wt, mode, *scopes = sys.argv[1:]
+wt, mode, head_ref, *scopes = sys.argv[1:]
 root = Path(wt).resolve()
 def fail(message):
     print('[run-gemini] ' + message, file=sys.stderr)
     sys.exit(1)
 def reserved(p):
     return p.split('/')[0] in ('.git', 'logs')
+def non_dir_exists(path):
+    try:
+        return not stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
 for scope in scopes:
     plain = scope.rstrip('/')
     if (not plain or scope.startswith('/') or any(c in scope for c in '\n\r\0')
@@ -103,42 +108,35 @@ for entry in entries:
         if not (root / p).resolve().is_relative_to(root):
             fail('変更ファイルが作業場所の外を指している → commit しない')
         paths.add(p)
-if mode in ('prestage', 'stage'):
-    buf = b''.join(os.fsencode(p) + b'\0' for p in sorted(paths))
-    if buf:
-        indexed = {os.fsdecode(x) for x in subprocess.check_output(['git', '-C', wt, 'ls-files', '-z']).split(b'\0') if x}
-        to_add = [p for p in sorted(paths) if p in indexed or os.path.lexists(root / p)]
-        if to_add:
-            # パス指定の特殊構文を無効にし、確認した変更だけをステージする。
-            subprocess.run(['git', '-C', wt, '--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-',
-                            '--pathspec-file-nul'], input=b''.join(os.fsencode(p) + b'\0' for p in to_add), check=True)
-        sys.stdout.buffer.write(buf)
-else:
-    print(len(paths))
+if mode in ('prestage', 'stage') and paths:
+    indexed = {os.fsdecode(x) for x in subprocess.check_output(['git', '-C', wt, 'ls-files', '-z']).split(b'\0') if x}
+    to_add = [p for p in sorted(paths) if p in indexed or non_dir_exists(root / p)]
+    if to_add:
+        head_files = set()
+        if mode == 'stage' and head_ref and any(p not in indexed for p in to_add):
+            for rec in subprocess.check_output(['git', '-C', wt, 'ls-tree', '-r', '-z', head_ref]).split(b'\0'):
+                if not rec:
+                    continue
+                meta, raw_path = rec.split(b'\t', 1)
+                if meta.split(b' ')[1] == b'blob':
+                    head_files.add(os.fsdecode(raw_path))
+        force_set = {p for p in to_add if p in head_files and p not in indexed}
+        normal_add = [p for p in to_add if p not in force_set]
+        force_add = [p for p in to_add if p in force_set]
+        # パス指定の特殊構文と部分成功を無効にし、確認した変更だけをステージする。
+        def run_add(items, extra=()):
+            subprocess.run(
+                ['git', '-C', wt, '-c', 'add.ignoreErrors=false', '--literal-pathspecs',
+                 'add', '-A', *extra, '--pathspec-from-file=-', '--pathspec-file-nul'],
+                input=b''.join(os.fsencode(p) + b'\0' for p in items), check=True)
+        if normal_add and force_add:
+            run_add(force_add, ('--dry-run', '--force'))
+        if normal_add:
+            run_add(normal_add)
+        if force_add:
+            run_add(force_add, ('--force',))
+print(len(paths))
 PY
-}
-typeset -ga staged_paths
-staged_paths=()
-gem_stage() {   # prestage / stage。ランチャが index に入れたパスを staged_paths に控える
-  local raw=""
-  raw="$(gem_changes "$1")" || return 1
-  if [[ -n "$raw" ]]; then
-    staged_paths+=("${(@0)${raw%$'\0'}}")
-    staged_paths=("${(@u)staged_paths}")
-  fi
-  return 0
-}
-gem_unstage() {   # commit しないとき、ランチャが index に入れたパスだけを開始時の HEAD へ戻す（作業ツリーは変えない）
-  (( ${#staged_paths} )) || return 0
-  if printf '%s\0' "${staged_paths[@]}" \
-     | git -C "$wt" --literal-pathspecs reset -q "$head_full_before" --pathspec-from-file=- --pathspec-file-nul >/dev/null 2>&1; then
-    staged_paths=()
-    return 0
-  fi
-  staged_paths=()
-  note="${note:+$note / }検証前の状態へ index を戻せなかった"
-  ( print -u2 -- "[run-gemini] 検証前の状態へ index を戻せなかった（作業ツリーはそのまま）" ) || true
-  return 0
 }
 
 print_timeout="${GEMINI_PRINT_TIMEOUT:-75m}"
@@ -254,7 +252,7 @@ if (( dry )); then
   print -- "[dry-run] cd ${(q)wt} && ANTIGRAVITY_HEADLESS=true TMPDIR=${(q)scratch}/ LANES_SCRATCH=${(q)scratch} GIT_DIR=${(q)gitdir} GIT_WORK_TREE=${(q)wt} GIT_CONFIG_GLOBAL=${(q)scratch}/gitconfig lanes_start_child ${(q)cmd[@]} -p \"\$(<${(q)final})\" < /dev/null > ${(q)json} 2> ${(q)err}"
   print -- "[dry-run] 見張り: idle（root agent idle）の後 子が無く json が ${idle_grace} 秒動かなければ異常終了 / 出力 ${noout_sec} 秒なしで EXIT:8 / --print-timeout $print_timeout / 確認間隔 ${poll} 秒"
   print -- "[dry-run] 必須検証（サンドボックス外・commit 前）: $verify"
-  print -- "[dry-run] 終了後: 子孫を停止 → 書き込み・保存範囲検査 → 許可範囲の変更を index に入れる → 必須検証（未保存時は index を戻す） → 今回の COMMIT_MSG.txt と許可範囲の変更だけを commit（異常終了の救済は EXIT:3・push なし）"
+  print -- "[dry-run] 終了後: 子孫を停止 → 書き込み・保存範囲検査 → 許可範囲の変更を index に入れる → 必須検証（未保存時は index に入れたまま残す） → 今回の COMMIT_MSG.txt と許可範囲の変更だけを commit（異常終了の救済は EXIT:3・push なし）"
   exit 0
 fi
 
@@ -601,12 +599,13 @@ else
 fi
 
 # 検証（サンドボックスの外・commit 前）。許可範囲の変更を先に index へ入れてから回し、Gemini の自己申告は信じない
-verify_line="未実施（前段で失敗）"; verified=0
+verify_line="未実施（前段で失敗）"; verified=0; entered_verify=0
 vlog="$logdir/$label.verify.log"
 if (( rc == 0 || (rc == 3 && changes > 0) )); then
-  if (( changes > 0 )) && ! gem_stage prestage; then
+  if (( changes > 0 )) && ! gem_changes prestage >/dev/null; then
     rc=4; verify_line="未実施（検証前のステージに失敗）"; note="検証前のステージに失敗 → commit しない"
   else
+    entered_verify=1
     lanes_rotate_log "$vlog"
     vt0=$(date +%s); vrc=0
     ( cd "$wt" && zsh -c "$verify" ) > "$vlog" 2>&1 || vrc=$?
@@ -632,13 +631,13 @@ if (( verified )); then
 fi
 if (( verified && changes > 0 )); then
   if [[ -f "$msgfile" && ! -L "$msgfile" && -s "$msgfile" ]]; then
-    if ! gem_stage stage; then
+    if ! gem_changes stage >/dev/null; then
       rc=4; note="保存対象の最終確認に失敗 → commit しない"
     elif git diff --cached --quiet; then
-      staged_paths=(); commit_line="ステージ後に差分なし"
+      commit_line="ステージ後に差分なし"
     else
       if git commit -q -F "$msgfile"; then
-        committed=1; staged_paths=()
+        committed=1
         commit_line="$(git log --format='%h %s' -1)"
         if (( agy_err )); then note+="。検証成功の差分を救済 commit（EXIT:3・push なし）"; fi
       else rc=5; note="git commit に失敗"; fi
@@ -657,7 +656,10 @@ if (( verified && changes > 0 )); then
 elif (( rc == 0 )); then
   note="${note:-変更なし}"
 fi
-if (( ! committed )); then gem_unstage; fi
+if (( entered_verify && ! committed )); then
+  staged_rc=0; git diff --cached --quiet 2>/dev/null || staged_rc=$?
+  (( staged_rc != 1 )) || note="${note:+$note / }変更は index に入れたまま（commit していない）"
+fi
 
 elapsed=$(( ($(date +%s) - t0) / 60 )); elapsed_s=$(( $(date +%s) - t0 ))
 head_after="$(git rev-parse --short=12 HEAD)"
