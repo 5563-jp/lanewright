@@ -10,9 +10,9 @@
 #     タグを作る・stash する・テストの一時領域の下（大文字・小文字違いの表記を含む）に worktree を足す・この作業ツリーが一覧から消える（Git 読取成功のまま欠ける場面と対照を含む）・
 #     状態不明（branch も detached も無い）の作業ツリー項目がある・共通 config に無害でない節や余分なキーを足す・
 #     info/exclude や hooks を書く・無視対象の logs/ に書く偽テスト → それぞれ赤（テスト前の状態不明は exit 2）
-#   - info/attributes・objects/info/alternates・hooks の下のフォルダに書く偽テスト → それぞれ赤
+#   - info/attributes・objects/info/alternates・hooks の下のフォルダに書く偽テスト、および info/refs にリンクを置く・linked worktree 個別の gitdir/info/refs に書く偽テスト → それぞれ赤
 #   - テストの子の外から起こす同じリポの実在するほかの作業ツリー（名前に改行を含むものを含む）での普通の操作（worktree add -b・その作業ツリーでの commit・
-#     push や fetch によるリモート追跡 ref の更新・無害な [branch "<名前>"] 節の追加や削除）は緑（exit 0）のまま
+#     push や fetch によるリモート追跡 ref の更新・無害な [branch "<名前>"] 節の追加や削除・git gc や repack と update-server-info による片付け）は緑（exit 0）のまま
 #   - 共通 config の無害な [branch "<名前>"] 節の判定が selftest.sh と lanes/_common.sh（LANES_GIT_COMMON_CONFIG_PY）で一致すること（片方だけ変えた写しでは赤）
 #   - テストへ渡す環境の GIT_ALLOW_PROTOCOL が file であること。TMPDIR がキットの中なら exit 2
 #   - テストから見える gh が偽物で、GitHub の認証関連の環境変数が外れていること
@@ -215,6 +215,8 @@ git -C "$KIT" worktree add -q -b zz-case-wt "$(mktemp -d "${alt_tmp%/}/wtc.XXXXX
 fake test-zz-trigger-fake-git.sh 'cp -p '"${(q)T}"'/fake-git.next '"${(q)T}"'/fake-git.ctl'
 fake test-zz-unk-guard.sh 'print -r -- ran > '"${(q)T}"'/unk-ran.log'
 fake test-zz-drop-self-wt.sh 'common="$(git -C "$KIT" rev-parse --path-format=absolute --git-common-dir)" && rm -rf -- "$common/worktrees/self-linked"'
+fake test-zz-inforefs-symlink.sh 'rm -f -- "$KIT/.git/info/refs" && ln -s /dev/null "$KIT/.git/info/refs"'
+fake test-zz-wt-gitdir-inforefs.sh 'gd="$(git -C "$KIT" rev-parse --path-format=absolute --git-dir)" && mkdir -p "$gd/info" && print -r -- leak > "$gd/info/refs"'
 
 run_guard_ext() {   # <期待 rc> <外で実行するコマンドと引数...>: 偽テストの実行中に selftest の外から別レーンの操作を起こす
   setopt localoptions nobgnice
@@ -252,6 +254,18 @@ ext_adopt_branch() {
 ext_retire_branch() {
   git -C "$T/owt-adopt" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit --allow-empty -qm "test: 進めてから worktree を外す" \
     && git -C "$copy" worktree remove --force "$T/owt-adopt"
+}
+ext_gc_create() {
+  git -C "$T/owt-added" gc -q \
+    && git -C "$T/owt-added" repack -a -d -q \
+    && git -C "$T/owt-added" update-server-info \
+    && git -C "$T/owt-added" commit-graph write --reachable
+}
+ext_gc_update() {
+  git -C "$T/owt-added" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit --allow-empty -qm "test: 他作業ツリーで commit 後に片付け" \
+    && git -C "$T/owt-added" repack -a -d -q \
+    && git -C "$T/owt-added" update-server-info \
+    && git -C "$T/owt-added" pack-refs --all
 }
 
 expect_red test-zz-attributes.sh hooks "info/attributes への追記"
@@ -322,6 +336,20 @@ git -C "$copy" worktree remove --force "$nl_wt"
 git -C "$copy" branch -q -D feat/owt-nl
 pass "名前に改行を含むほかの作業ツリーが並んでいても止まらず、外からの commit でも緑のまま"
 
+# 6) テストの外からほかの作業ツリーで git の片付け（git gc・repack -a -d・update-server-info・commit-graph・pack-refs）を明示して起こしても緑のまま。
+#    前のケースまでに自動の片付け（gc --auto）が走ったかどうかに左右されないよう、無い状態からの新規作成と、既にある状態からの更新の両方を確かめる
+rm -f -- "$copy/.git/info/refs" "$copy/.git/objects/info/packs" "$copy/.git/objects/info/commit-graph"
+run_guard_ext 0 ext_gc_create
+[[ "$OUT" == *"キットのリポ: 変化なし"* && -f "$copy/.git/info/refs" && -f "$copy/.git/objects/info/packs" \
+  && -f "$copy/.git/packed-refs" && -f "$copy/.git/objects/info/commit-graph" ]] \
+  || { print -r -- "$OUT" >&2; fail "テストの外からのほかの作業ツリーでの git gc（info/refs 等の新規作成）で緑にならない"; }
+inforefs_before="$(shasum -a 256 < "$copy/.git/info/refs")"
+run_guard_ext 0 ext_gc_update
+inforefs_after="$(shasum -a 256 < "$copy/.git/info/refs")"
+[[ "$OUT" == *"キットのリポ: 変化なし"* && "$inforefs_after" != "$inforefs_before" ]] \
+  || { print -r -- "$OUT" >&2; fail "テストの外からのほかの作業ツリーでの commit と片付け（info/refs 等の更新）で緑にならない"; }
+pass "テストの外からほかの作業ツリーで git gc（repack・update-server-info・packed-refs・commit-graph の作成と更新）を起こしても緑のまま"
+
 # 対照（赤のままのはずの操作）: ほかの作業ツリーが並んでいる状態でも、テストの子からの違反操作は今までどおり赤（exit 1）
 # a) どの作業ツリーでも checkout されていない枝を動かす
 git -C "$copy" branch zz-idle
@@ -339,6 +367,15 @@ git -C "$copy" branch -q -D feat/owt-prunable
 # b) タグを作る（ほかの作業ツリーから作っても共通のタグなので赤）
 expect_red test-zz-owt-tag.sh refs "タグを作る（ほかの作業ツリー経由を含む）"
 git -C "$copy" tag -d zz-owt-tag >/dev/null
+
+# b-2) info/refs という名前でも通常のファイル以外（シンボリックリンク）が置かれたら hooks で赤。片付け後でも info/exclude への追記は赤のまま
+expect_red test-zz-inforefs-symlink.sh hooks "info/refs をシンボリックリンクに置き換える"
+rm -f -- "$copy/.git/info/refs"
+git -C "$T/owt-added" update-server-info
+cp "$copy/.git/info/exclude" "$T/exclude-after-gc.bak"
+expect_red test-zz-exclude.sh hooks "片付け（info/refs あり）の後でも info/exclude への追記"
+cp "$T/exclude-after-gc.bak" "$copy/.git/info/exclude"
+rm -f -- "$T/exclude-after-gc.bak"
 
 # c) この作業ツリーで commit する（ほかの作業ツリーが並んでいても head・refs が赤）
 head_with_owt="$(git -C "$copy" rev-parse HEAD)"
@@ -474,6 +511,14 @@ OUT="$(< "$T/unk-post.out")"
 pass "branch も detached も無い状態不明の作業ツリー項目は、テスト前なら exit 2、テスト後なら赤になる"
 
 git -C "$copy" worktree add -q -b feat/self-linked "$T/self-linked"
+# linked worktree 自身の個別 gitdir 側（worktrees/<名前>/info/refs）は git が作らない場所なので、そこに書いたら赤
+rc_wt_ir=0
+TMPDIR="$red_tmp" zsh -f "$T/self-linked/selftest.sh" --profile claude-only --test tests/test-zz-wt-gitdir-inforefs.sh > "$T/wt-inforefs.out" 2>&1 || rc_wt_ir=$?
+rm -rf -- "$copy/.git/worktrees/self-linked/info"
+OUT="$(< "$T/wt-inforefs.out")"
+(( rc_wt_ir == 1 )) && [[ "$OUT" == *"キットのリポが変わった"*"hooks"* ]] \
+  || { print -r -- "$OUT" >&2; fail "linked worktree の個別 gitdir/info/refs への書き込みで赤にならない（rc=${rc_wt_ir}）"; }
+pass "linked worktree 個別の gitdir/info/refs への書き込みは除外せず hooks で赤になる"
 print -rn -- "drop-wt"$'\0'"$T/self-linked" > "$T/fake-git.next"
 rc_sl_miss=0
 TMPDIR="$red_tmp" PATH="$T/fake-git-bin:$PATH" zsh -f "$T/self-linked/selftest.sh" --profile claude-only --test tests/test-zz-trigger-fake-git.sh > "$T/self-missing.out" 2>&1 || rc_sl_miss=$?

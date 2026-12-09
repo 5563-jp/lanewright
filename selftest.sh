@@ -22,7 +22,7 @@
 # テストが本物のリポを書き換えていないことも確かめる: 実行前後でキットの HEAD・いまの枝・ref（リモート追跡の refs/remotes/ と、前か後のどちらかで
 # 実在するほかの worktree〔prunable でなく状態を確認できたもの〕が checkout 中の枝は除く）・stash・worktree（この作業ツリーの消失と、テストの一時領域の下にできたもの。ほかの場所の増減は除く）・
 # git status（無視対象を含む）・ファイルの中身と索引の指紋・git の設定ファイル（共通の .git/config は無害な [branch "<名前>"] 節を除いた残り）・
-# info/ と objects/info/alternates と hooks（下のフォルダも）を比べ、変わっていたら赤にする（比べるものの詳しい範囲は下の kit_state の説明）。
+# info/（自動の片付けが書く共通の info/refs は除く）と objects/info/alternates と hooks（下のフォルダも）を比べ、変わっていたら赤にする（比べるものの詳しい範囲は下の kit_state の説明）。
 # キット自身をレーンで直すときは、レーンごとに別の clone から worktree を分け、確認が回っている clone では fetch しない（checkout されていない枝の更新やタグの取得は赤になる）。
 # テストへ渡す環境では git の通信を file（ローカルのパスどうし）だけにし（GIT_ALLOW_PROTOCOL=file）、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1。各テストも同じ値を置き直す）。
 # selftest.sh 自身の git（前後比較の git status など）も、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1）。
@@ -103,8 +103,8 @@ export GIT_CONFIG_NOSYSTEM=1
 #   index     索引（git ls-files --stage と変更検知の省略の印）の指紋
 #   config    共通の .git/config（無害な [branch "<名前>"] の節〔remote と merge だけ〕を除いた残り）と worktree 用の config.worktree の指紋
 #             （鍵入りの URL などを表示しない）
-#   hooks     info/ の下（exclude = 手元だけの無視の設定、attributes = 手元だけの属性 など）・objects/info/alternates（別の場所の
-#             中身を借りる設定）・hooks（git の操作で動くスクリプト。下のフォルダも）の指紋
+#   hooks     info/ の下（exclude = 手元だけの無視の設定、attributes = 手元だけの属性 など。自動の片付けが書く共通の info/refs は除く）・
+#             objects/info/alternates（別の場所の中身を借りる設定）・hooks（git の操作で動くスクリプト。下のフォルダも）の指紋
 #   読み取りに失敗した種類は、決まった文字列を返さずに 0 以外で終わる（前後とも同じ失敗の文字列になって、比べずに「変化なし」と
 #   言わないため。判定は呼び出し側の 1 か所: テストの前なら止め、後なら赤）。失敗の理由は標準エラーへ出す。
 #   失敗は終了コードだけで見る（git が 0 で返しながら警告だけ出して一部を飛ばすもの（読めないフォルダ・読めない枝の ref・stash の記録・壊れた ref）は見分けない。
@@ -710,11 +710,13 @@ PY_CONTENT
         f="$gd/config.worktree"
         if [[ -f "$f" ]]; then h="$(kit_fp "$f")" || return 1; print -r -- "${f:t} $h"; else print -r -- "${f:t} (無し)"; fi
       else
-        # info/・hooks/ そのものも並べる（読めないフォルダは中身を並べられないので、失敗にする）
+        # info/・hooks/ そのものも並べる（読めないフォルダは中身を並べられないので、失敗にする。git の自動の片付けが書く共通の info/refs は除く）
         for f in "$common/info" "$common/info"/**/*(DN) "$common/objects/info/alternates" "$common/hooks" "$common/hooks"/**/*(DN) \
                  "$gd/info" "$gd/info"/**/*(DN); do
           if [[ -L "$f" ]]; then print -r -- "${f#$common/} -> $(readlink "$f")"
-          elif [[ -f "$f" ]]; then h="$(kit_fp "$f")" || return 1; print -r -- "${f#$common/} $(stat -f '%p' "$f") $h"
+          elif [[ -f "$f" ]]; then
+            [[ "$f" == "$common/info/refs" ]] && continue
+            h="$(kit_fp "$f")" || return 1; print -r -- "${f#$common/} $(stat -f '%p' "$f") $h"
           elif [[ -d "$f" ]]; then
             [[ -r "$f" && -x "$f" ]] || { print -u2 -r -- "読めないフォルダ: ${f#$common/}"; return 1; }
             print -r -- "${f#$common/} (フォルダ)"
