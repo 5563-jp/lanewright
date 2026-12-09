@@ -378,7 +378,7 @@ _lanes_git_no_env() {
 # <パス>: Python 除外用の最上位を Git だけで求めて REPLY に入れる（Python は使わない）。
 # フォルダは在るのに最上位を求められないときは候補の Python を起動する前に lanes_die で止め、フォルダが無いときは絶対パスを使う。
 lanes_python_root() {
-  local target="${1:-}" top=""
+  local target="${1:-}" top="" env_top="" gd="" env_gd="" cm="" env_cm="" gbin="" caller=""
   [[ -n "$target" ]] || lanes_die "作業ツリーのパスが空"
   if [[ ! -d "$target" ]]; then
     typeset -g REPLY="${target:A}"
@@ -391,6 +391,27 @@ lanes_python_root() {
     top=""
   fi
   [[ -n "$top" && -d "$top" ]] || lanes_die "git 作業ツリーの最上位を確かめられない（git 作業ツリーではない）: ${target:A}"
+  if (( ${+GIT_DIR} || ${+GIT_WORK_TREE} || ${+GIT_COMMON_DIR} || ${+GIT_INDEX_FILE} || ${+GIT_OBJECT_DIRECTORY} || ${+GIT_ALTERNATE_OBJECT_DIRECTORIES} || ${+GIT_NAMESPACE} )); then
+    caller="${${funcfiletrace[-1]:-}%:<->}"
+    # run-gemini.sh は lanes_early_target の直後に全 Git 環境変数を .done 記録・変数名案内付きで拒否するため、その拒否へ進める
+    if [[ -n "${LANES_EARLY_LOGDIR:-}" || ! -f "$LANES_DIR/run-gemini.sh" || ! "$caller" -ef "$LANES_DIR/run-gemini.sh" ]]; then
+      gbin="$(command -v git 2>/dev/null || true)"
+      [[ -n "$gbin" ]] || gbin="${_LANES_INIT_GIT:-git}"
+      if env_top="$("$gbin" -C "$top" rev-parse --path-format=absolute --show-toplevel 2>/dev/null && print -n .)" \
+        && env_gd="$("$gbin" -C "$top" rev-parse --path-format=absolute --git-dir 2>/dev/null && print -n .)" \
+        && env_cm="$("$gbin" -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null && print -n .)" \
+        && gd="$(_lanes_git_no_env -C "$top" rev-parse --path-format=absolute --git-dir 2>/dev/null && print -n .)" \
+        && cm="$(_lanes_git_no_env -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null && print -n .)"; then
+        env_top="${${env_top%.}%$'\n'}"; env_gd="${${env_gd%.}%$'\n'}"; env_cm="${${env_cm%.}%$'\n'}"
+        gd="${${gd%.}%$'\n'}"; cm="${${cm%.}%$'\n'}"
+      else
+        env_top=""
+      fi
+      if [[ -z "$env_top" || ! "$env_top" -ef "$top" || ! "$env_gd" -ef "$gd" || ! "$env_cm" -ef "$cm" ]]; then
+        lanes_die "Git の場所の環境変数が、渡した作業ツリーと別の場所を指している。外してから回す"
+      fi
+    fi
+  fi
   typeset -g REPLY="$top"
 }
 lanes_python_pin() {   # [worktree...] → 0 = LANES_PY を固定した / 1 = 使える python3 が無い（LANES_PY は空）

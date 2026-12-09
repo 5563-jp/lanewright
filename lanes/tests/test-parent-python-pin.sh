@@ -580,21 +580,34 @@ for bad_dir in "$T/not-a-git-dir" "$CASE_REPO/.git"; do
 done
 (( nongit_bad )) || ok "実在する非 Git フォルダ・.git フォルダ指定時: run-impl.sh を含む全入口が候補の Python を一度も起動せず exit 2 で停止する"
 
-# 8c. GIT_WORK_TREE 等の Git 参照先環境変数が別の作業ツリーを指していても、渡した作業ツリー自身の最上位を除外し呼び出し元の環境も変えない
+# 8c. GIT_WORK_TREE 等の Git 参照先環境変数: 同じ作業ツリーを指す GIT_DIR はそのまま最上位を返し、別の作業ツリーを指す場合は候補起動前に停止する
 setup_merged_worktree "gitenv-other"
 OTHER_REPO="$CASE_REPO"
 OTHER_WT="$CASE_WT"
 setup_merged_worktree "gitenv-target"
-gitenv_unit="$(GIT_DIR="$OTHER_REPO/.git" GIT_WORK_TREE="$OTHER_WT" zsh -fc '
+TARGET_WT_GD="$(git -C "$CASE_WT" rev-parse --path-format=absolute --git-dir)"
+gitenv_same="$(GIT_DIR="$TARGET_WT_GD" zsh -fc '
   set -euo pipefail
   LANES_DIR="$1"; source "$LANES_DIR/_common.sh"
   lanes_python_root "$2/sub"
-  print -r -- "reply=${REPLY}|wt=${GIT_WORK_TREE:-}|gd=${GIT_DIR:-}"
+  print -r -- "reply=${REPLY}|gd=${GIT_DIR:-}"
 ' _ "$SOURCE_DIR" "$CASE_WT" 2>&1 || true)"
-if [[ "$gitenv_unit" == "reply=${CASE_WT}|wt=${OTHER_WT}|gd=${OTHER_REPO}/.git" ]]; then
-  ok "lanes_python_root（GIT_DIR + GIT_WORK_TREE 混入）: 呼び出し元の環境を変えず渡したパス自身の最上位を返す"
+if [[ "$gitenv_same" == "reply=${CASE_WT}|gd=${TARGET_WT_GD}" ]]; then
+  ok "lanes_python_root（同じ作業ツリーを指す GIT_DIR）: 呼び出し元の環境を変えず渡したパス自身の最上位を返す"
 else
-  ng "lanes_python_root（GIT_DIR + GIT_WORK_TREE 混入）: out=[${gitenv_unit}]"
+  ng "lanes_python_root（同じ作業ツリーを指す GIT_DIR）: out=[${gitenv_same}]"
+fi
+
+c8c_mis="$T/cand-gitenv-mismatch"; rm -f -- "$c8c_mis"; rc=0
+gitenv_mis_out="$(GIT_DIR="$OTHER_REPO/.git" GIT_WORK_TREE="$OTHER_WT" PATH="$CAND_BIN:$BASE_PATH" FAKE_CAND_MARK="$c8c_mis" zsh -fc '
+  set -euo pipefail
+  LANES_DIR="$1"; source "$LANES_DIR/_common.sh"
+  lanes_python_root "$2/sub"
+' _ "$SOURCE_DIR" "$CASE_WT" 2>&1)" || rc=$?
+if [[ $rc -eq 2 && ! -e "$c8c_mis" && "$gitenv_mis_out" == *"Git の場所の環境変数が、渡した作業ツリーと別の場所を指している。外してから回す"* ]]; then
+  ok "lanes_python_root（別作業ツリーを指す GIT_DIR + GIT_WORK_TREE）: 候補の Python を起動せず exit 2 と案内で停止する"
+else
+  ng "lanes_python_root（別作業ツリーを指す GIT_DIR + GIT_WORK_TREE）: rc=${rc} cand=$([[ -e "$c8c_mis" ]] && echo yes || echo no) out=[${gitenv_mis_out}]"
 fi
 
 gitenv_bad=0
@@ -628,6 +641,88 @@ for ge_spec in \
   fi
 done
 (( gitenv_bad )) || ok "GIT_WORK_TREE（単独および GIT_DIR 併用）に別作業ツリーがある状態: 全入口で渡した作業ツリー内の python3 が起動されない"
+
+# 8d. 後片付けで確認する作業ツリーと削除する作業ツリーの一致保証（P1 回帰）
+# 8d-1. GIT_WORK_TREE（または GIT_DIR）を別の作業ツリーに向けたまま cleanup-after-merge.sh <wt> --apply（および after-develop-merge.sh --skip-qa --apply）を回すと、何も退避・削除せずに 0 以外で止まる
+for mis_mode in "wt_only" "gd_only" "adm_skip_qa"; do
+  setup_merged_worktree "gitenv-stop-${mis_mode}"
+  print -r -- "unsaved-edit" >> "$CASE_WT/a.txt"
+  mkdir -p "$CASE_WT/logs"
+  print -r -- "lane-log" > "$CASE_WT/logs/keep.log"
+  m8d="$T/mark-8d-${mis_mode}"; c8d="$T/cand-8d-${mis_mode}"; rm -f -- "$m8d" "$c8d"; rc=0
+  if [[ "$mis_mode" == "wt_only" ]]; then
+    ( cd "$T" && GIT_WORK_TREE="$OTHER_WT" \
+        PATH="$CASE_WT/.venv/bin:$CAND_BIN:$STUBS:$BASE_PATH" FAKE_VENV_MARK="$m8d" FAKE_CAND_MARK="$c8d" \
+        zsh -f "$SOURCE_DIR/cleanup-after-merge.sh" "$CASE_WT" --apply ) > "$T/8d-${mis_mode}.out" 2>&1 || rc=$?
+  elif [[ "$mis_mode" == "gd_only" ]]; then
+    ( cd "$T" && GIT_DIR="$OTHER_REPO/.git" \
+        PATH="$CASE_WT/.venv/bin:$CAND_BIN:$STUBS:$BASE_PATH" FAKE_VENV_MARK="$m8d" FAKE_CAND_MARK="$c8d" \
+        zsh -f "$SOURCE_DIR/cleanup-after-merge.sh" "$CASE_WT" --apply ) > "$T/8d-${mis_mode}.out" 2>&1 || rc=$?
+  else
+    ( cd "$T" && GIT_WORK_TREE="$OTHER_WT" \
+        PATH="$CASE_WT/.venv/bin:$CAND_BIN:$STUBS:$BASE_PATH" FAKE_VENV_MARK="$m8d" FAKE_CAND_MARK="$c8d" \
+        zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$CASE_WT" --skip-qa --apply ) > "$T/8d-${mis_mode}.out" 2>&1 || rc=$?
+  fi
+  archived_8d=("$LANES_ARCHIVE_ROOT"/repo/*"gitenv-stop-${mis_mode}"*(N))
+  if [[ $rc -ne 0 && -d "$CASE_WT" && -f "$CASE_WT/logs/keep.log" && ${#archived_8d} -eq 0 && ! -e "$m8d" && ! -e "$c8d" ]] \
+     && grep -qx 'unsaved-edit' "$CASE_WT/a.txt" 2>/dev/null \
+     && grep -qF 'Git の場所の環境変数が、渡した作業ツリーと別の場所を指している。外してから回す' "$T/8d-${mis_mode}.out" 2>/dev/null; then
+    ok "食い違い停止（${mis_mode}）: 何も退避・削除せず Python も起動せずに rc=${rc} で停止する"
+  else
+    ng "食い違い停止（${mis_mode}）: rc=${rc} wt_exists=$([[ -d "$CASE_WT" ]] && echo yes || echo no) archived=${#archived_8d} venv=$([[ -e "$m8d" ]] && echo yes || echo no) cand=$([[ -e "$c8d" ]] && echo yes || echo no)"
+  fi
+done
+
+# 8d-2. 同じ作業ツリーを指す GIT_DIR 付きなら今までどおり進む（linked worktree の計画表示と、本体 checkout の残骸退避 --apply）
+setup_merged_worktree "gitenv-clean-same"
+same_wt_gd="$(git -C "$CASE_WT" rev-parse --path-format=absolute --git-dir)"
+m8d2="$T/mark-8d-same"; rm -f -- "$m8d2"; rc=0
+( cd "$T" && GIT_DIR="$same_wt_gd" PATH="$CASE_WT/.venv/bin:$STUBS:$BASE_PATH" FAKE_VENV_MARK="$m8d2" \
+    zsh -f "$SOURCE_DIR/cleanup-after-merge.sh" "$CASE_WT/sub" ) > "$T/8d-same-wt.out" 2>&1 || rc=$?
+mkdir -p "$CASE_REPO/logs"
+print -r -- "main-residue" > "$CASE_REPO/logs/main-res.log"
+install_venv_python "$CASE_REPO"
+m8d2m="$T/mark-8d-same-main"; rm -f -- "$m8d2m"; rc_main=0
+( cd "$T" && GIT_DIR="$CASE_REPO/.git" PATH="$CASE_REPO/.venv/bin:$STUBS:$BASE_PATH" FAKE_VENV_MARK="$m8d2m" \
+    zsh -f "$SOURCE_DIR/cleanup-after-merge.sh" "$CASE_REPO" --apply ) > "$T/8d-same-main.out" 2>&1 || rc_main=$?
+if [[ $rc -eq 0 && ! -e "$m8d2" && $rc_main -eq 0 && ! -e "$m8d2m" && ! -e "$CASE_REPO/logs/main-res.log" ]] \
+   && grep -q '^done: ' "$T/8d-same-wt.out" 2>/dev/null; then
+  ok "同じ作業ツリーを指す GIT_DIR 付き: cleanup-after-merge.sh が今までどおり進む"
+else
+  ng "同じ作業ツリーを指す GIT_DIR 付き: rc_wt=${rc} rc_main=${rc_main} mark_wt=$([[ -e "$m8d2" ]] && echo yes || echo no) mark_main=$([[ -e "$m8d2m" ]] && echo yes || echo no)"
+fi
+
+# 8d-3. 逆検証: lanes_python_root の食い違い確認を直す前の形に戻すと、同じ履歴のきれいな別作業ツリーを GIT_WORK_TREE に向けた --apply で未保存変更のある対象 worktree が削除され赤になる
+cp "$SOURCE_DIR"/{_common.sh,_strip-env.zsh,lanes.env,cleanup-after-merge.sh} "$MUT_DIR/"
+if grep -qF 'Git の場所の環境変数が、渡した作業ツリーと別の場所を指している。外してから回す' "$MUT_DIR/_common.sh"; then
+  "$REAL_PY" -I -X utf8 - "$MUT_DIR/_common.sh" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+marker = "  if (( ${+GIT_DIR} || ${+GIT_WORK_TREE} ||"
+end_marker = '  typeset -g REPLY="$top"\n}'
+i = src.index(marker)
+j = src.index(end_marker, i)
+p.write_text(src[:i] + src[j:], encoding="utf-8")
+PY
+  setup_merged_worktree "mut-gitenv-clean"
+  mut_clean_peer="$T/mut-gitenv-clean/clean-peer"
+  git -C "$CASE_REPO" worktree add -q --detach "$mut_clean_peer" "$FAKE_HEAD_SHA"
+  lanes_test_assert_repo "$mut_clean_peer"
+  print -r -- "unsaved-mut" >> "$CASE_WT/a.txt"
+  print -r -- "untracked-important" > "$CASE_WT/important.txt"
+  mut_ge_rc=0
+  ( cd "$T" && GIT_WORK_TREE="$mut_clean_peer" PATH="$STUBS:$BASE_PATH" \
+      zsh -f "$MUT_DIR/cleanup-after-merge.sh" "$CASE_WT" --apply ) > "$T/mut-gitenv-clean.out" 2>&1 || mut_ge_rc=$?
+  cp "$SOURCE_DIR/_common.sh" "$MUT_DIR/_common.sh"
+  if [[ $mut_ge_rc -eq 0 && ! -d "$CASE_WT" ]]; then
+    ok "逆検証（lanes_python_root 食い違い確認）: 確かめを外して直す前の形にすると未保存変更・未追跡のある対象 worktree が削除され赤として検出できる"
+  else
+    ng "逆検証（lanes_python_root 食い違い確認）: mut_rc=${mut_ge_rc} wt_exists=$([[ -d "$CASE_WT" ]] && echo yes || echo no)"
+  fi
+else
+  ng "逆検証（lanes_python_root 食い違い確認）: _common.sh に食い違い確認がまだ無い"
+fi
 
 # ---- 9. after-develop-merge.sh で本体 checkout の .venv/bin を PATH 先頭に置いて別の feature を指定 + 複数最上位の除外 ----
 setup_merged_worktree "after-both-venv"
@@ -765,6 +860,66 @@ for bad_first_spec in "missing|$T/no-such-main-wt" "other-repo|$OTHER_REPO"; do
     ng "after-develop-merge.sh（worktree list 先頭が ${bf_kind}）: rc=${rc} venv_mark=$([[ -e "$m9c4" ]] && echo yes || echo no) cand_mark=$([[ -e "$c9c4" ]] && echo yes || echo no)"
   fi
 done
+
+# ---- 9d. after-develop-merge.sh の --main-checkout 検証（P1 回帰: 通常配置の別 worktree・feature 自身・正しい本体・別置き配置）----
+setup_merged_worktree "adm-main-check"
+install_venv_python "$CASE_REPO"
+mkdir -p "$CASE_REPO/sub"
+CASE_WT_PEER="$T/adm-main-check/wt-peer"
+git -C "$CASE_REPO" worktree add -q -b peer-adm-main "$CASE_WT_PEER" develop
+lanes_test_assert_repo "$CASE_WT_PEER"
+install_venv_python "$CASE_WT_PEER"
+
+# 9d-1. 通常の配置で、別の作業ツリーを --main-checkout に渡すと Python を選ぶ前に止まる
+m9d1="$T/mark-9d-peer"; c9d1="$T/cand-9d-peer"; rm -f -- "$m9d1" "$c9d1"; rc=0
+( cd "$T" && PATH="$CASE_REPO/.venv/bin:$CASE_WT/.venv/bin:$CASE_WT_PEER/.venv/bin:$CAND_BIN:$STUBS:$BASE_PATH" \
+    FAKE_VENV_MARK="$m9d1" FAKE_CAND_MARK="$c9d1" \
+    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$CASE_WT" --main-checkout "$CASE_WT_PEER" --repo fixture/repo --no-deps --label qa-9d-peer ) > "$T/9d-peer.out" 2>&1 || rc=$?
+if [[ $rc -eq 2 && ! -e "$m9d1" && ! -e "$c9d1" && -d "$CASE_WT" ]]; then
+  ok "after-develop-merge.sh（通常配置・別作業ツリーを --main-checkout に指定）: Python を選ぶ前に exit 2 で停止する"
+else
+  ng "after-develop-merge.sh（通常配置・別作業ツリーを --main-checkout に指定）: rc=${rc} venv=$([[ -e "$m9d1" ]] && echo yes || echo no) cand=$([[ -e "$c9d1" ]] && echo yes || echo no)"
+fi
+
+# 9d-2. 通常の配置で、feature 自身を --main-checkout に渡しても Python を選ぶ前に止まる
+m9d2="$T/mark-9d-self"; c9d2="$T/cand-9d-self"; rm -f -- "$m9d2" "$c9d2"; rc=0
+( cd "$T" && PATH="$CASE_REPO/.venv/bin:$CASE_WT/.venv/bin:$CAND_BIN:$STUBS:$BASE_PATH" \
+    FAKE_VENV_MARK="$m9d2" FAKE_CAND_MARK="$c9d2" \
+    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$CASE_WT" --main-checkout "$CASE_WT" --repo fixture/repo --no-deps --label qa-9d-self ) > "$T/9d-self.out" 2>&1 || rc=$?
+if [[ $rc -eq 2 && ! -e "$m9d2" && ! -e "$c9d2" && -d "$CASE_WT" ]]; then
+  ok "after-develop-merge.sh（通常配置・feature 自身を --main-checkout に指定）: Python を選ぶ前に exit 2 で停止する"
+else
+  ng "after-develop-merge.sh（通常配置・feature 自身を --main-checkout に指定）: rc=${rc} venv=$([[ -e "$m9d2" ]] && echo yes || echo no) cand=$([[ -e "$c9d2" ]] && echo yes || echo no)"
+fi
+
+# 9d-3. 通常の配置で、正しい本体（およびそのサブフォルダ）を --main-checkout に渡すと進む
+m9d3="$T/mark-9d-right"; rm -f -- "$m9d3"; rc=0
+( cd "$T" && PATH="$CASE_REPO/.venv/bin:$CASE_WT/.venv/bin:$STUBS:$BASE_PATH" \
+    FAKE_VENV_MARK="$m9d3" \
+    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$CASE_WT" --main-checkout "$CASE_REPO/sub" --repo fixture/repo --no-deps --label qa-9d-right ) > "$T/9d-right.out" 2>&1 || rc=$?
+if [[ $rc -eq 0 && ! -e "$m9d3" ]] && grep -q 'PR: 11 /' "$T/9d-right.out" 2>/dev/null; then
+  ok "after-develop-merge.sh（通常配置・正しい本体を --main-checkout に指定）: 本体の .venv/bin/python3 を起動せず計画表示まで進む"
+else
+  ng "after-develop-merge.sh（通常配置・正しい本体を --main-checkout に指定）: rc=${rc} venv=$([[ -e "$m9d3" ]] && echo yes || echo no)"
+fi
+
+# 9d-4. 管理フォルダを別に置いた配置（--separate-git-dir）で feature 自身を --main-checkout に渡すと止まり、正しい本体を渡すと計画表示まで進む
+m9d4s="$T/mark-9d-sep-self"; c9d4s="$T/cand-9d-sep-self"; rm -f -- "$m9d4s" "$c9d4s"; rc=0
+( cd "$T" && FAKE_HEAD_SHA="$sep_head" FAKE_MERGE_SHA="$sep_merge" \
+    PATH="$sep_main/.venv/bin:$sep_feat/.venv/bin:$CAND_BIN:$STUBS:$BASE_PATH" \
+    FAKE_VENV_MARK="$m9d4s" FAKE_CAND_MARK="$c9d4s" \
+    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$sep_feat" --main-checkout "$sep_feat" --repo fixture/repo --no-deps --label qa-9d-sep-self ) > "$T/9d-sep-self.out" 2>&1 || rc=$?
+m9d4o="$T/mark-9d-sep-ok"; rm -f -- "$m9d4o"; rc_sep_ok=0
+( cd "$T" && FAKE_HEAD_SHA="$sep_head" FAKE_MERGE_SHA="$sep_merge" \
+    PATH="$sep_main/.venv/bin:$sep_feat/.venv/bin:$STUBS:$BASE_PATH" \
+    FAKE_VENV_MARK="$m9d4o" \
+    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$sep_feat" --main-checkout "$sep_main" --repo fixture/repo --no-deps --label qa-9d-sep-ok ) > "$T/9d-sep-ok.out" 2>&1 || rc_sep_ok=$?
+if [[ $rc -eq 2 && ! -e "$m9d4s" && ! -e "$c9d4s" && $rc_sep_ok -eq 0 && ! -e "$m9d4o" ]] \
+   && grep -q 'PR: 11 /' "$T/9d-sep-ok.out" 2>/dev/null; then
+  ok "after-develop-merge.sh（--separate-git-dir・--main-checkout 検証）: feature 自身は Python 選択前に拒否し、正しい本体では計画表示まで進む"
+else
+  ng "after-develop-merge.sh（--separate-git-dir・--main-checkout 検証）: rc_self=${rc} rc_ok=${rc_sep_ok} venv_self=$([[ -e "$m9d4s" ]] && echo yes || echo no) cand_self=$([[ -e "$c9d4s" ]] && echo yes || echo no)"
+fi
 
 # ---- 10. 切り離して起動する QA（LANES_DETACH_QA=1）で子の完了記録（期待する EXIT: と VERDICT: の両方）まで待って偽 python3 の印が無いことを確認 ----
 wait_for_qa_done() {

@@ -120,8 +120,8 @@ _adm_git_common() {
 _adm_resolve_main_checkout() {
   local feat_wt="$1" feat_common="$2" raw rec first_wt="" first_bare=0 inside="" top=""
   local -a recs
-  raw="$(_lanes_git_no_env -C "$feat_wt" worktree list --porcelain -z 2>/dev/null)" \
-    || lanes_die "本体の作業ツリーを確かめられないため停止（--main-checkout <path> を渡す）"
+  typeset -g REPLY=""
+  raw="$(_lanes_git_no_env -C "$feat_wt" worktree list --porcelain -z 2>/dev/null)" || return 1
   recs=("${(@0)raw}")
   for rec in "${recs[@]}"; do
     [[ -n "$rec" ]] || break
@@ -132,7 +132,7 @@ _adm_resolve_main_checkout() {
     fi
   done
   if (( first_bare )) || [[ -z "$first_wt" || ! -d "$first_wt" ]]; then
-    lanes_die "本体の作業ツリーを確かめられないため停止（--main-checkout <path> を渡す）"
+    return 1
   fi
   inside="$(_lanes_git_no_env -C "$first_wt" rev-parse --is-inside-work-tree 2>/dev/null || true)"
   if top="$(_lanes_git_no_env -C "$first_wt" rev-parse --path-format=absolute --show-toplevel 2>/dev/null && print -n .)"; then
@@ -142,9 +142,11 @@ _adm_resolve_main_checkout() {
     top=""
   fi
   if [[ "$inside" != "true" || -z "$top" || ! -d "$top" ]] || ! _adm_git_common "$top" || [[ "${REPLY:A}" != "${feat_common:A}" ]]; then
-    lanes_die "本体の作業ツリーを確かめられないため停止（--main-checkout <path> を渡す）"
+    typeset -g REPLY=""
+    return 1
   fi
-  typeset -g MAIN_CHECKOUT="$top"
+  typeset -g REPLY="$top"
+  return 0
 }
 
 if [[ -d "$FEATURE_WT" ]]; then
@@ -156,8 +158,17 @@ if [[ -d "$FEATURE_WT" ]]; then
     lanes_python_root "$MAIN_OVERRIDE"; MAIN_CHECKOUT="$REPLY"
     _adm_git_common "$MAIN_CHECKOUT" && [[ "${REPLY:A}" == "${_feat_common:A}" ]] \
       || lanes_die "--main-checkout が対象リポジトリと一致しない"
+    if _adm_resolve_main_checkout "$FEATURE_WT" "$_feat_common"; then
+      [[ "$MAIN_CHECKOUT" -ef "$REPLY" ]] \
+        || lanes_die "--main-checkout が本体の作業ツリーと一致しない: ${MAIN_CHECKOUT}（本体: ${REPLY}）"
+    else
+      [[ ! "$MAIN_CHECKOUT" -ef "$FEATURE_WT" ]] \
+        || lanes_die "--main-checkout に feature 自身の作業ツリーは指定できない: $MAIN_CHECKOUT"
+    fi
   else
-    _adm_resolve_main_checkout "$FEATURE_WT" "$_feat_common"
+    _adm_resolve_main_checkout "$FEATURE_WT" "$_feat_common" \
+      || lanes_die "本体の作業ツリーを確かめられないため停止（--main-checkout <path> を渡す）"
+    MAIN_CHECKOUT="$REPLY"
   fi
   unset _feat_common
   lanes_python_require "$FEATURE_WT" "$MAIN_CHECKOUT"
