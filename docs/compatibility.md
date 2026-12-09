@@ -12,21 +12,20 @@
 
 - **変えない・消さない（2.0 まで維持）**: この文書で約束した設定キー、利用者のコマンドへ渡す環境変数、入口のパスと受け付けるオプション、終了コード、および記録の決まった行頭・キー・固定語。これらを壊す変更や削除は `2.0.0` でのみ行います。
 - **1.x の中で足してよいもの**: 新しい設定キー、新しい入口、既存の入口の新しい任意オプション、記録の新しいキーや行（既存のキーや固定語の意味を変えない追加）。足したときは、この文書と ```` ```contract ```` の一覧にも一緒に足します。
-- **守るテストが無いものは約束しない**: 約束の 1 行ずつに、それを守るテストがあります。**名前**（設定キー・利用者へ渡す環境変数・実行できる入口・オプションと受け手・記録の語）は `lanes/tests/test-compat-contract.sh` がコードに対して確かめ、**振る舞い**（設定の上書きの優先順位・終了コードを返す条件）は `tests/`・`lanes/tests/` にある既存の振る舞いテストが確かめます。既存のテストで守られていない振る舞いは約束に入れず、第 5 節「約束しないもの（参考）」に載せます。また、既存の約束が一覧からうっかり消えないよう、`lanes/tests/compat-baseline.txt`（約束する行の写し）の全行がこの文書の一覧にあることもテストで確かめます。
+- **守るテストが無いものは約束しない**: 約束の 1 行ずつに、それを守るテストがあります。**名前**（設定キー・利用者へ渡す環境変数・実行できる入口・オプションと受け手および渡す綴り・記録の語）は `lanes/tests/test-compat-contract.sh` がコードに対して確かめ、**振る舞い**（設定の上書きの優先順位・終了コードを返す条件）は `tests/`・`lanes/tests/` にある既存の振る舞いテストが `selftest.sh` で緑になることで確かめます。既存のテストで守られていない振る舞いや、書き込み先だけでは分岐を見分けられない出力は約束に入れず、第 5 節「約束しないもの（参考）」に載せます。名指しの振る舞いテストについては、そのファイルが実在して `selftest.sh` の対象（`tests/test-*.sh`・`lanes/tests/test-*.sh`）であることだけを契約テストで確かめ、テスト内部の値や数字は文字列検索しないため、名指しのテストそのものを弱める変更は意図的な変更としてレビューで見る線とします。また、既存の約束が一覧からうっかり消えないよう、`lanes/tests/compat-baseline.txt`（約束する行の写し）の全行がこの文書の一覧にあることもテストで確かめます。
 
-### ```` ```contract ```` 囲みの行の種類（全種類の一覧）
+### ```` ```contract ```` 囲みの行の種類（全 7 種類の一覧）
 
-文書の途中に置いた ```` ```contract ```` の囲みは、`lanes/tests/test-compat-contract.sh` が機械で読む契約一覧（1 行 1 項目、空行なし）です。行頭の種類の語は次のとおりです。
+文書の途中に置いた ```` ```contract ```` の囲みは、`lanes/tests/test-compat-contract.sh` が機械で読む契約一覧（1 行 1 項目、空行なし）です。行頭の種類の語は次の 7 種類だけです。
 
 | 行の形 | 約束か | 意味と確かめること |
 |---|---|---|
-| `setting <KEY>` | 約束する | 設定キーの名前と、既存の環境変数値を捨てない読み込み（例外キーは設定ファイル専用読込） |
+| `setting <KEY> [<TEST_FILE>]` | 約束する | 設定キーの名前と、既存の環境変数値を捨てない読み込み（例外キーは設定ファイル専用読込。優先順位の振る舞いを守る既存のテストがある行は末尾に `<TEST_FILE>` を添える） |
 | `env <FILE> <NAME>` | 約束する | 利用者の確認コマンドやレーン内のコマンドへ `<FILE>` が渡す環境変数の名前 |
 | `entry <FILE>` | 約束する | 利用者が直接呼ぶ入口のパス（通常のファイルで実行権限があること） |
-| `option <ENTRY> <OPT> [<RECEIVER>...]` | 約束する | `<ENTRY>` が受け付けるオプション。中の台本へ渡すものは実際に解釈する `<RECEIVER>` も並べる |
-| `exit <ENTRY> <CODE> <TEST_FILE> [<TOKEN>...]` | 約束する | `<ENTRY>` の終了コード `<CODE>` と、その条件を守っている既存のテスト `<TEST_FILE>`（および状態の語） |
-| `record <FILE> <TOKEN>` | 約束する | `<FILE>` が記録や標準出力に書き出す行頭・キー・固定語（書き手が複数ある語は全書き手を 1 行ずつ並べる） |
-| `behavior <ID> <TEST_FILE> <TOKEN>...` | 約束する | 設定の優先順位などの振る舞いと、それを守っている既存のテスト `<TEST_FILE>` |
+| `option <ENTRY> <OPT> [<RECEIVER>...]` | 約束する | `<ENTRY>` が受け付けるオプション。中の台本へ渡すものは渡す側の綴りと実際に解釈する `<RECEIVER>` も並べて確かめる |
+| `exit <ENTRY> <CODE> <TEST_FILE>` | 約束する | `<ENTRY>` の終了コード `<CODE>` と、その条件を守っている既存のテスト `<TEST_FILE>` |
+| `record <FILE> <TOKEN>` | 約束する | `<FILE>` がその記録の書き込み先へ出す行頭・キー・固定語（同じ書き込み先へ書く文が複数ある場合はその全部にあることを確かめ、別ファイルに書き手がある語は全書き手を 1 行ずつ並べる） |
 | `internal setting <KEY>` / `internal option <ENTRY> <OPT> [<RECEIVER>...]` | **約束しない** | 未分類の追加を赤にする逆向き検査で「内部用」と分けるためだけに載せる行（外からは使わない） |
 
 ---
@@ -85,9 +84,9 @@ setting LANES_REVIEW_REUSE_CHECKS
 setting LANES_REVIEW_REQUIRE_CHECKS
 setting LANES_CHECK_CMD
 setting LANES_SCREEN_QA_MAP
-setting LANES_VERCEL_PROJECT
+setting LANES_VERCEL_PROJECT lanes/tests/test-config-export.sh
 setting LANES_VERCEL_SCOPE
-setting LANES_GENERATED_EXTRA_DIRS
+setting LANES_GENERATED_EXTRA_DIRS lanes/tests/test-chk-run.sh
 setting LANES_STRIP_ENV_FILE
 setting LANES_REVIEW_MAX_ROUNDS
 setting LANES_CHECK_INTERVAL_MIN
@@ -98,8 +97,6 @@ setting LANES_DOWNLOADS_SCAN
 setting LANES_DETACH_QA
 setting LANES_CONF
 setting XDG_CONFIG_HOME
-behavior env-overrides-conf lanes/tests/test-config-export.sh LANES_VERCEL_PROJECT=other
-behavior conf-only-generated-extra-dirs lanes/tests/test-chk-run.sh LANES_GENERATED_EXTRA_DIRS="apps/*/dist"
 env lanes/chk-run.sh LANES_CHECK_PORT
 env lanes/chk-run.sh LANES_CHECK_OUTDIR
 env lanes/_common.sh LANES_SCRATCH
@@ -116,27 +113,27 @@ env lanes/run-gemini-review.sh TMPDIR
 
 ### 終了コードの約束の原則
 
-- **全入口共通**: どの入口も、`0` は「その入口の仕事が普通に終わった」こと、`0` 以外はそうでないことを表します。
+- **全入口共通**: どの入口も、`0` は「その入口の仕事が普通に終わった」ことを表します。**その逆（`0` 以外は失敗）は約束しません**。正常な問い合わせが `0` 以外を返す入口もあるため（例: `lanes/lanes-status.sh` の `10` = 動いている、`lanes/chk-run.sh --query` の `1` = 使い回せる記録が無い）、`0` 以外の意味は入口ごとの表で読んでください。
   - **注意（`--dry-run` などの試行実行）**: `--dry-run`（および `--apply` を付けない `cleanup-after-merge.sh` / `after-develop-merge.sh`）のように実際の仕事をしない呼び方の `0` は、「予定の表示や事前確認が終わった」ことだけを表し、**今回の判定や終了記録（`.done`・証跡）を書いたことを意味しません**。たとえば `run-review.sh --dry-run` は `0` で終わりますがレビューを実行せず `.done` も更新しないため、前回の `.done` が残っている作業ツリーで終了コード `0` だけを見て今回の判定が書かれたと扱わないでください。
 - **入口ごとの非 0 の数値**: 手順書（`README.md`・`docs/*.md`・`lanes/README.md`）で利用者に「この数値で処理を分けてよい」と案内しており、かつ既存の振る舞いテストがその数値と条件を確かめているものだけを下の表で約束します。それ以外の細かい終了コード（子の CLI の終了コードをそのまま返す経路など）は第 5 節の参考表を見てください。
 
 | 入口（キットからの相対パス） | 位置引数と約束するオプション | 約束する終了コード |
 |---|---|---|
-| `install.sh` | `[--dry-run] [--uninstall]` | `0` = 完了（`--dry-run` は予定表示のみ）/ `0` 以外 = 失敗 |
+| `install.sh` | `[--dry-run] [--uninstall]` | `0` = 完了（`--dry-run` は予定表示のみ。非 `0` は第 5 節の参考表） |
 | `selftest.sh` | `[--profile <名前>] [--test <相対パス> [--test <相対パス> ...]] [--every-profile]` | `0` = 全部緑または対象外 / `1` = 赤あり・キットのリポ変化 / `2` = 使い方・回せない環境 |
 | `lanes/lanes-doctor.sh` | `[--quiet] [<worktree>]` | `0` = 点検通過 / `2` = 不足・設定の誤り・使い方の誤り |
 | `lanes/lanes-roles.sh` | `[--print \| --env]` | `0` = 表示完了 / `2` = `LANES_TOOLS`・設定・引数の誤り |
-| `lanes/run-impl.sh` | Claude 用: `<worktree> <prompt.md> [label] [--engine claude] [--dry-run]`<br>Gemini 用: `<worktree> <prompt.md> [label] [--engine gemini] --verify "<cmd>" --allow-path <相対パス> [--allow-path <相対パス> ...] [--no-push] [--dry-run]`<br>（Gemini では `--verify` と最低 1 個の `--allow-path` が必須で、複数パスは `--allow-path` を繰り返す。`--no-push` は任意。Claude はこの 3 つを受け付けない） | `0` = 完了（`--dry-run` は予定表示のみで記録を書かない）/ `0` 以外 = 失敗（詳細は `.done` を見る） |
-| `lanes/run-review.sh` | `<worktree> <prompt.md> [label] [--mode auto\|full\|delta] [--base <sha\|branch>] [--round N] [--force] [--allow-missing-checks] [--engine codex\|gemini\|claude] [--impl-engine claude\|gemini\|codex] [--dry-run]` | `0` = 通常完走または同一 HEAD 再利用（合否は `.done` の `VERDICT:` で見る。ただし `--dry-run` の `0` は予定表示のみで今回の `.done`・判定を書かない）/ `0` 以外 = 未完走・失敗 |
-| `lanes/chk-run.sh` | `<worktree> <port> <outdir> [--merge <ref>] [--force]` または `<worktree> --query` | 通常: `0` = 成功・省略 / `1` = 確認失敗・fetch/merge 失敗・入力変化 / `2` = 使い方・確認コマンド未設定・設定や出力先の誤り<br>`--query`: `0` = `reuse=yes` / `1` = `reuse=no` / `2` = 使い方・設定の誤り |
+| `lanes/run-impl.sh` | Claude 用: `<worktree> <prompt.md> [label] [--engine claude] [--dry-run]`<br>Gemini 用: `<worktree> <prompt.md> [label] --engine gemini --verify "<cmd>" --allow-path <相対パス> [--allow-path <相対パス> ...] [--no-push] [--dry-run]`<br>（Claude 側の `--engine claude` だけが任意で、Gemini では `--engine gemini`・`--verify`・最低 1 個の `--allow-path` が必須。複数パスは `--allow-path` を繰り返し、`--no-push` は任意。Claude は `--verify`・`--allow-path`・`--no-push` を受け付けない） | `0` = 完了（`--dry-run` は予定表示のみで記録を書かない。非 `0` の詳細は `.done` と第 5 節の参考表） |
+| `lanes/run-review.sh` | `<worktree> <prompt.md> [label] [--mode auto\|full\|delta] [--base <sha\|branch>] [--round N] [--force] [--allow-missing-checks] [--engine codex\|gemini\|claude] [--impl-engine claude\|gemini\|codex] [--dry-run]` | `0` = 通常完走または同一 HEAD 再利用（合否は `.done` の `VERDICT:` で見る。ただし `--dry-run` の `0` は予定表示のみで今回の `.done`・判定を書かない。非 `0` は第 5 節の参考表） |
+| `lanes/chk-run.sh` | `<worktree> <port> <outdir> [--merge <ref>] [--force]` または `<worktree> --query` | 通常: `0` = 成功・省略 / `1` = 確認失敗・fetch/merge 失敗・入力変化 / `2` = 使い方・確認コマンド未設定・設定や出力先の誤り<br>`--query`: `0` = 使い回せる記録あり / `1` = 使い回せる記録なし / `2` = 使い方・設定の誤り（標準出力の行は第 5 節の参考） |
 | `lanes/lanes-status.sh` | `<worktree> [label] [--tail N]` | `0` = `DONE` / `2` = 使い方・設定の誤り / `10` = `RUNNING` / `13` = `FAILED` / `14` = `NONE`（全 6 状態の判定は出力行の先頭語を見る。`11`・`12` は第 5 節の参考表） |
-| `lanes/detach-run.sh` | `[--tmux <セッション名> [--linger <秒>]] <launch.log> <コマンド> [引数...]` | `0` = 切り離し起動完了（標準出力に pid を 1 行出す）/ `2` = 引数・起動ログ種別・`python3` や `tmux` 不在などでコマンドを起動せず拒否（その他の非 0 は参考表） |
-| `lanes/lanes-watch.sh` | `[--until-wake] [--interval <秒>] [--quick-interval <秒>] [--max-hours <時間>]` または `--check` | 見張り: `0` = `WAKE:` 検知（`--until-wake`）または `--max-hours` 到達 / `2` = 二重起動・引数・巡回失敗<br>`--check`: `0` = `WATCH OK` / `1` = `WATCH STALE` または `WATCH DEAD`（再起動が必要）/ `2` = 引数・設定エラー |
-| `lanes/lanes-monitor.sh` | `[--no-append] [--reset] [--allow-redeploy]` | `0` = 巡回完了（変化の有無は 1 行目の `WAKE:` / `QUIET` で見る）/ `0` 以外 = 失敗 |
+| `lanes/detach-run.sh` | `[--tmux <セッション名> [--linger <秒>]] <launch.log> <コマンド> [引数...]` | `0` = 切り離し起動完了（標準出力に pid を 1 行出す）/ `2` = 起動ログの名前はあるがコマンドが無い・`--tmux` の引数誤り・起動ログが通常ファイルでない・決め打ちの `python3` や `tmux` 不在・コマンド不在で起動せず拒否（引数なしや第 1 引数が空文字の `1` などは第 5 節の参考表） |
+| `lanes/lanes-watch.sh` | `[--until-wake] [--interval <秒>] [--quick-interval <秒>] [--max-hours <時間>]` または `--check` | 見張り: `0` = 変化を検知して終了（`--until-wake` で `WAKE:` を出したとき）または監視時間上限（`--max-hours`）到達 / `2` = 二重起動・引数・巡回失敗<br>`--check`: `0` = 見張りが動いており心拍も有効期限内 / `1` = 見張りが止まっているか心拍が期限切れ（再起動が必要）/ `2` = 引数・設定エラー |
+| `lanes/lanes-monitor.sh` | `[--no-append] [--reset] [--allow-redeploy]` | `0` = 巡回完了（変化があったときは 1 行目が `WAKE:` で始まる。変化なしの現在の表示や非 `0` は第 5 節の参考） |
 | `lanes/hooks/claude-stop-watch-guard.sh` | オプションなし（Claude Code の `Stop` フックとして標準入力に JSON を受ける） | `0` = 常に 0（止めるときは標準出力に `{"decision": "block", ...}` の JSON を出す） |
 | `lanes/cleanup-after-merge.sh` | `<worktree> [--apply] [--merged-commit <40桁SHA>]` | `0` = 完了（`--apply` 無しは予定表示のみ）/ `2` = 引数・設定・削除対象内 `cwd` / `4` = 未 commit・未追跡ファイル保全停止 / `5` = 未マージ・`--merged-commit` 照合不一致 / `7` = 実行中レーン・一時 PostgreSQL 停止失敗・枝先端変化 / `8` = 他は完了し停止未証明の scratch のみ保全 |
-| `lanes/after-develop-merge.sh` | `<feature-worktree> [--apply] [--skip-qa] [--no-deps] [--qa-prompt <path>] [--label <label>] [--repo <owner/name>] [--main-checkout <path> --feature-head <sha>] [--merged-commit <40桁SHA>]` | `0` = `--apply` 無しの予定表示・切り離し QA 起動・同期 QA 完走 / `0` 以外 = 失敗（内訳は参考表） |
-| `lanes/run-qa.sh` | `<worktree> <prompt.md> [label] [--dry-run]` | `0` = QA 完走（合否は `.done` の `VERDICT:` で見る。`--dry-run` の `0` は予定表示のみで `.done` を書かない）/ `0` 以外 = 未完走・失敗 |
+| `lanes/after-develop-merge.sh` | `<feature-worktree> [--apply] [--skip-qa] [--no-deps] [--qa-prompt <path>] [--label <label>] [--repo <owner/name>] [--main-checkout <path> --feature-head <sha>] [--merged-commit <40桁SHA>]` | `0` = `--apply` 無しの予定表示・`--apply --skip-qa` での後片付け完了（後片付けの成功だけで QA は始まっていない）・切り離し QA 起動・同期 QA 完走（非 `0` の内訳は第 5 節の参考表） |
+| `lanes/run-qa.sh` | `<worktree> <prompt.md> [label] [--dry-run]` | `0` = QA 完走（合否は `.done` の `VERDICT:` で見る。`--dry-run` の `0` は予定表示のみで `.done` を書かない。非 `0` は第 5 節の参考表） |
 | `lanes/prepare-screen-qa.sh` | `<checkout> [label] [--url <preview-url>] [--viewpoints <観点ファイル>]` | `0` = プロンプト生成完了 / `2` = URL 未決定・引数・`logs/` 検査の誤り |
 
 内部引き継ぎ専用の引数（`--_lanes-chk-internal`・`--tmux-pane`）、誤用案内用の拒否分岐（`run-qa.sh` の `--mode`・`--base`）、および対話用のヘルプ表示（`-h`・`--help`）は仕組みから頼る対象ではないため、下の一覧では `internal option` として「約束しない」ことを明示しています。
@@ -192,16 +189,16 @@ option lanes/chk-run.sh --merge
 option lanes/chk-run.sh --force
 option lanes/chk-run.sh --query
 internal option lanes/chk-run.sh --_lanes-chk-internal
-exit lanes/chk-run.sh 0 lanes/tests/test-chk-run.sh reuse=yes
-exit lanes/chk-run.sh 1 lanes/tests/test-chk-run.sh reuse=no
-exit lanes/chk-run.sh 2 lanes/tests/test-config-export.sh
+exit lanes/chk-run.sh 0 lanes/tests/test-chk-run.sh
+exit lanes/chk-run.sh 1 lanes/tests/test-chk-run.sh
+exit lanes/chk-run.sh 2 lanes/tests/test-chk-run.sh
 entry lanes/lanes-status.sh
 option lanes/lanes-status.sh --tail
-exit lanes/lanes-status.sh 0 lanes/tests/test-prompt-name.sh DONE
+exit lanes/lanes-status.sh 0 lanes/tests/test-prompt-name.sh
 exit lanes/lanes-status.sh 2 lanes/tests/test-strip-env.sh
-exit lanes/lanes-status.sh 10 lanes/tests/test-common-process.sh RUNNING
-exit lanes/lanes-status.sh 13 lanes/tests/test-prompt-name.sh FAILED
-exit lanes/lanes-status.sh 14 lanes/tests/test-prompt-name.sh NONE
+exit lanes/lanes-status.sh 10 lanes/tests/test-common-process.sh
+exit lanes/lanes-status.sh 13 lanes/tests/test-prompt-name.sh
+exit lanes/lanes-status.sh 14 lanes/tests/test-prompt-name.sh
 entry lanes/detach-run.sh
 option lanes/detach-run.sh --tmux
 option lanes/detach-run.sh --linger
@@ -216,9 +213,9 @@ option lanes/lanes-watch.sh --max-hours lanes/lanes_watch.py
 option lanes/lanes-watch.sh --check lanes/lanes_watch.py
 internal option lanes/lanes-watch.sh -h lanes/lanes_watch.py
 internal option lanes/lanes-watch.sh --help lanes/lanes_watch.py
-exit lanes/lanes-watch.sh 0 lanes/tests/test-lanes-watch.sh WATCH OK
-exit lanes/lanes-watch.sh 1 lanes/tests/test-lanes-watch.sh WATCH DEAD
-exit lanes/lanes-watch.sh 2 lanes/tests/test-lanes-watch.sh 既に実行中
+exit lanes/lanes-watch.sh 0 lanes/tests/test-lanes-watch.sh
+exit lanes/lanes-watch.sh 1 lanes/tests/test-lanes-watch.sh
+exit lanes/lanes-watch.sh 2 lanes/tests/test-lanes-watch.sh
 entry lanes/lanes-monitor.sh
 option lanes/lanes-monitor.sh --no-append
 option lanes/lanes-monitor.sh --reset
@@ -252,7 +249,7 @@ entry lanes/run-qa.sh
 option lanes/run-qa.sh --dry-run
 internal option lanes/run-qa.sh --mode
 internal option lanes/run-qa.sh --base
-exit lanes/run-qa.sh 0 lanes/tests/test-cleanup-qa.sh VERDICT: CLEAN
+exit lanes/run-qa.sh 0 lanes/tests/test-cleanup-qa.sh
 entry lanes/prepare-screen-qa.sh
 option lanes/prepare-screen-qa.sh --url
 option lanes/prepare-screen-qa.sh --viewpoints
@@ -298,10 +295,9 @@ exit lanes/prepare-screen-qa.sh 2 lanes/tests/test-prepare-screen-qa.sh
 
 ### 4.5 その他の機械可読出力
 
-- `lanes/chk-run.sh <worktree> --query`: `reuse=yes`（使い回せるとき、続けて `head=` が出る）・`reuse=no`（使えないとき）
-- `lanes/lanes-watch.sh --until-wake`: 変化検知時の先頭行 `WAKE:` と、終了直前の最終行 `RE-ARM:`
+- `lanes/lanes-watch.sh --until-wake`: 変化検知時の先頭行 `WAKE:`（`lanes/lanes-monitor.sh` 単発実行の変化あり先頭行も同じ）と、終了直前の最終行 `RE-ARM:`
 - `lanes/lanes-roles.sh --env`: `LANES_PROFILE=`・`LANES_ROLE_IMPL=`・`LANES_ROLE_REVIEW=`・`LANES_REVIEW_INDEPENDENT=` の 4 変数
-- `lanes/prepare-screen-qa.sh`: 生成プロンプト内で最終判定行として求める `SCREEN_VERDICT:`（`SCREEN_VERDICT: CLEAN` または `SCREEN_VERDICT: NEEDS_FIX`）
+- `lanes/prepare-screen-qa.sh`: 生成プロンプト（`<checkout>/logs/<label>.prompt.md`）内で最終判定行として求める `SCREEN_VERDICT: CLEAN` と `SCREEN_VERDICT: NEEDS_FIX` の 2 語
 
 ```contract
 record lanes/_common.sh EXIT:
@@ -341,9 +337,6 @@ record lanes/lanes-status.sh DONE
 record lanes/lanes-status.sh FAILED
 record lanes/lanes-status.sh DEAD
 record lanes/lanes-status.sh NONE
-record lanes/chk-run.sh reuse=yes
-record lanes/chk-run.sh reuse=no
-record lanes/chk-run.sh head=
 record lanes/lanes_monitor.py WAKE:
 record lanes/lanes_watch.py WAKE:
 record lanes/lanes_watch.py RE-ARM:
@@ -351,7 +344,8 @@ record lanes/lanes-roles.sh LANES_PROFILE=
 record lanes/lanes-roles.sh LANES_ROLE_IMPL=
 record lanes/lanes-roles.sh LANES_ROLE_REVIEW=
 record lanes/lanes-roles.sh LANES_REVIEW_INDEPENDENT=
-record lanes/prepare-screen-qa.sh SCREEN_VERDICT:
+record lanes/prepare-screen-qa.sh SCREEN_VERDICT: CLEAN
+record lanes/prepare-screen-qa.sh SCREEN_VERDICT: NEEDS_FIX
 ```
 
 ---
@@ -387,11 +381,11 @@ record lanes/prepare-screen-qa.sh SCREEN_VERDICT:
 | `lanes/run-review.sh` | 入口または振り分け先の起動前拒否（`LANES_REVIEW_REQUIRE_CHECKS=1` の記録不足を含む）は `2`、`VERDICT: NONE`（完走せず・`result` イベント欠落・`is_error`・最終行不正）または子の回収未確認は `3`、実行中の作業ツリー・git 制御ファイルや管理フォルダ変更・Gemini 監査違反は `4`、実行中の `logs/` 差し替えは `5`、Gemini 無出力停止は `8`、シグナルは `129` / `130` / `143`。なお Claude・Codex CLI 自身が非 0 で終わったときは原則として**その終了コードをそのまま返す**（作業ツリー等の変更検出で `4` に上書きされる場合などを除く） |
 | `lanes/chk-run.sh` | 子孫プロセスの回収を確認できなかったとき、内部の監督役は標準出力に `check=3（…）` を表示しますが、**`chk-run.sh` 入口自身の終了コードは `fail=1` として `1` を返します**（外側から終了コード `3` を待っても検出できません）。シグナル終了は `129`（HUP）/ `143`（TERM） |
 | `lanes/lanes-status.sh` | `11` = `STALLED` / `12` = `DEAD`（複数 label 指定時は `14 > 13 > 12 > 11 > 10 > 0` の最大値。既存の自動テストで終了コード数値を検証していないため参考扱い。状態そのものは第 4.4 節の先頭語で判定してください） |
-| `lanes/detach-run.sh` | `1` = 起動ログの親ディレクトリを作れない・参照できない / その他 = 切り離しに使う `python3` の入口自体が失敗したときの終了コード |
+| `lanes/detach-run.sh` | `1` = 引数なし・第 1 引数が空文字（`: "${1:?launch.log}"`）、または起動ログの親ディレクトリを作れない・参照できない / その他 = 切り離しに使う `python3` の入口自体が失敗したときの終了コード |
 | `lanes/lanes-watch.sh` | シグナル終了時は `128 + シグナル番号`（例: `130`・`143`） |
 | `lanes/lanes-monitor.sh` | `2` = 不明な引数・設定の誤り / その他 = `lanes_monitor.py` の異常終了 |
 | `lanes/cleanup-after-merge.sh` | `1` = 退避先ディレクトリの作成失敗 / `6` = linked worktree の `.env*` が本体 checkout と不一致で保全停止 |
-| `lanes/after-develop-merge.sh` | `1` = QA worktree の `.env*` 複製や依存導入の準備失敗、**または同期実行した `run-qa.sh`（Claude CLI）が `1` で失敗した場合**（数値 `1` だけでは両者を区別できません）/ `2` = 引数・前提の誤り / `5` = **後片付けや QA に進む前の自身の未マージ判定**、`cleanup-after-merge.sh` の未マージ、または `run-qa.sh` 中の `logs/` 差し替え / `4`・`6`・`7` = `cleanup-after-merge.sh` の保全停止（`--skip-qa` 無しでは `cleanup-after-merge.sh` の `8` は注意を出して QA へ進むため、`8` が返るのは `--skip-qa` 時のみ）/ その他 = 同期実行した `run-qa.sh` の終了コードをそのまま引き継ぐ |
+| `lanes/after-develop-merge.sh` | `1` = QA worktree の `.env*` 複製や依存導入の準備失敗、**または同期実行した `run-qa.sh`（Claude CLI）が `1` で失敗した場合**（数値 `1` だけでは両者を区別できません）/ `2` = 引数・前提の誤り / `5` = **後片付けや QA に進む前の自身の未マージ判定**、`cleanup-after-merge.sh` の未マージ、または `run-qa.sh` 中の `logs/` 差し替え / `4`・`6`・`7` = `cleanup-after-merge.sh` の保全停止（`--skip-qa` 無しでは `cleanup-after-merge.sh` の `8` は注意を出して QA へ進むため、**`cleanup-after-merge.sh` が返した `8` をそのまま返すのは `--skip-qa` のときだけ**です。なお同期実行した `run-qa.sh` では子の非 0 が引き継がれるため、子が `8` なら入口も `8` になりえます）/ その他 = 同期実行した `run-qa.sh` の終了コードをそのまま引き継ぐ |
 | `lanes/run-qa.sh` | 起動前拒否は `2`。Claude CLI が `0` で終わったうえで `VERDICT: NONE`（`result` 欠落・`is_error` を含む）になったときは `3`、実行中の作業ツリー・git 管理フォルダ変更は `4`、実行中の `logs/` 差し替えは `5`、子の回収未確認は `3`、シグナルは `129` / `130` / `143`。**Claude CLI が非 0（例: `1`）で終わったときは、作業ツリー変更で上書きされない限りその終了コードをそのまま返します** |
 
 ### 5.3 記録・証跡の参考項目（約束しない・現在のコードの動き）
@@ -407,6 +401,6 @@ record lanes/prepare-screen-qa.sh SCREEN_VERDICT:
   - レビューレーンで**同じ内容のレビューを省略した実行（`skip-same-head`）**: 出るのは `- VERDICT: …`・`- 対象:`・`- モード: skip-same-head…`・`- 必須検証:`・`- 実行:`・`- HEAD:` のみであり、**`- モデル:`・`- 作業場所（scratch）:`・`- 必須検証の成功確認:` に加えて `- ログ:` と `- 指摘: … / GATE: …` も出力されません**。
   - QA レーン（`run-qa.sh`）: `- HEAD:` ではなく `- レビュー中の HEAD 変化:` が出力され、`- 指摘:` や `- 必須検証:` の行はありません。
 - **その他の標準出力の参考項目**:
-  - `chk-run.sh`: `--query` の `recorded=`・`check=`・`fp=`・`reason=<no-check|no-record|cache-link|uncommitted|unresolvable|input-changed|state-error>`、および通常実行の `head=`・`check=`・`skip=same-tree`・`recorded=`・`record=no reason=…`。
+  - `chk-run.sh`: `--query` と通常実行が同じ標準出力を共有するため、再利用可否の機械分岐は第 3 節の終了コード（`0` / `1` / `2`）で行ってください。現在の標準出力行は、`--query` が `reuse=yes`（続けて `head=`・`recorded=`・`check=`・`fp=`）または `reuse=no reason=<no-check|no-record|cache-link|uncommitted|unresolvable|input-changed|state-error>`、通常実行が `head=`・`check=`・`skip=same-tree`・`recorded=`・`record=no reason=…` です。
   - `lanes-monitor.sh` / `lanes-watch.sh`: 変化なしの `QUIET`、`--check` の `WATCH OK`・`WATCH STALE`・`WATCH DEAD`・`LANES RUNNING`。
   - `prepare-screen-qa.sh`: 標準出力の `preview=`・`prompt=`・`meta=`・`viewpoints=`。
