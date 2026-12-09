@@ -6,10 +6,12 @@
 #   - GIT_DIR・GIT_WORK_TREE を付けて一時ディレクトリで git init する偽テスト（実際に起きた漏れ方。core.worktree が書かれる）→ 赤（exit 1・設定ファイルが変わった）
 #   - キットに未保存の変更を残す偽テスト → 赤（exit 1）
 #   - 既にある未保存の変更（追跡・未追跡）を、同じ「M」「??」のまま中身だけ上書きする偽テスト → 赤（中身の指紋）
-#   - 索引だけ変える（変更検知の省略の印）・同じ commit のまま枝を切り替える・枝やタグを作る・stash する・
-#     worktree を足す・info/exclude や hooks を書く・無視対象の logs/ に書く偽テスト → それぞれ赤
-#   - info/attributes・objects/info/alternates・hooks の下のフォルダに書く・リモート追跡の ref を作る・リモートへ push する・
-#     他の worktree で checkout 中の枝を進める偽テスト → それぞれ赤
+#   - 索引だけ変える（変更検知の省略の印）・同じ commit のまま枝を切り替える・checkout されていない枝を作る／動かす・タグを作る・stash する・
+#     テストの一時領域の下に worktree を足す・この作業ツリーを一覧から消す・共通 config に無害でない節や余分なキーを足す・
+#     info/exclude や hooks を書く・無視対象の logs/ に書く偽テスト → それぞれ赤
+#   - info/attributes・objects/info/alternates・hooks の下のフォルダに書く偽テスト → それぞれ赤
+#   - 同じリポのほかの作業ツリーでの普通の操作（worktree add -b・その作業ツリーでの commit・push や fetch によるリモート追跡 ref の更新・
+#     無害な [branch "<名前>"] 節の追加や削除）は緑（exit 0）のまま
 #   - テストへ渡す環境の GIT_ALLOW_PROTOCOL が file であること。TMPDIR がキットの中なら exit 2
 #   - テストから見える gh が偽物で、GitHub の認証関連の環境変数が外れていること
 #   - 出力に「LANES_PARTIAL: <理由>」を出した緑のテストは、表で「緑(一部)」になり、理由が表の下に出ること
@@ -182,13 +184,24 @@ rm -f "$copy/.git/hooks/post-checkout"
 expect_red test-zz-logs.sh status "無視対象の logs/ への書き込み"
 rm -rf "$copy/logs"
 
-# ---- 前後比較で見えなかった所（info/attributes・alternates・hooks の下のフォルダ・リモート追跡・他の worktree の枝・push）----
+# ---- 前後比較で見えなかった所（info/attributes・alternates・hooks の下のフォルダ）と、他の作業ツリーの普通の操作（Issue #123）----
 fake test-zz-attributes.sh 'print -r -- "* -text" >> "$KIT/.git/info/attributes"'
 fake test-zz-alternates.sh 'd="$(mktemp -d "${TMPDIR%/}/alt.XXXXXX")"; git init -q --bare "$d/o.git"; print -r -- "$d/o.git/objects" >> "$KIT/.git/objects/info/alternates"'
 fake test-zz-hooksub.sh 'mkdir -p "$KIT/.git/hooks/sub"; print -r -- "#!/bin/sh" > "$KIT/.git/hooks/sub/x"'
+fake test-zz-owt-add.sh 'git -C "$KIT" worktree add -q -b feat/owt-added "'"$T"'/owt-added" origin/main'
+fake test-zz-owt-commit.sh 'git -C "'"$T"'/owt-added" '"$G"' commit --allow-empty -qm "test: 他の作業ツリーで commit"'
+fake test-zz-owt-push.sh 'git -C "'"$T"'/owt-added" push -q -u origin feat/owt-added'
+fake test-zz-owt-fetch.sh 'git -C "'"$T"'/owt-added" fetch -q origin'
 fake test-zz-remote-ref.sh 'git -C "$KIT" update-ref refs/remotes/origin/zz HEAD'
-fake test-zz-push.sh 'git -C "$KIT" push -q origin HEAD:refs/heads/zz-pushed'
-fake test-zz-other-wt.sh 'git -C "'"$T"'/owt" '"$G"' commit --allow-empty -qm "test: 他の worktree の枝を進める"'
+fake test-zz-owt-adopt.sh 'git -C "$KIT" worktree add -q "'"$T"'/owt-adopt" feat/pre-idle && git -C "'"$T"'/owt-adopt" '"$G"' commit --allow-empty -qm "test: 既存枝を他 worktree で進める"'
+fake test-zz-owt-retire.sh 'git -C "'"$T"'/owt-adopt" '"$G"' commit --allow-empty -qm "test: 進めてから worktree を外す" && git -C "$KIT" worktree remove --force "'"$T"'/owt-adopt"'
+fake test-zz-move-idle-branch.sh 'c="$(git -C "$KIT" '"$G"' commit-tree "refs/heads/zz-idle^{tree}" -p refs/heads/zz-idle -m "test: 未 checkout 枝を進める")" && git -C "$KIT" update-ref refs/heads/zz-idle "$c"'
+fake test-zz-owt-tag.sh 'git -C "'"$T"'/owt-added" tag zz-owt-tag'
+fake test-zz-cfg-bad-sec.sh 'git -C "$KIT" config alias.zzst status'
+fake test-zz-cfg-extra-key.sh 'git -C "$KIT" config branch.feat/extra.remote origin && git -C "$KIT" config branch.feat/extra.merge refs/heads/main && git -C "$KIT" config branch.feat/extra.rebase true'
+fake test-zz-cfg-bad-remote.sh 'git -C "$KIT" config branch.feat/badrem.remote no-such-origin && git -C "$KIT" config branch.feat/badrem.merge refs/heads/main'
+fake test-zz-tmp-wt-branch.sh 'git -C "$KIT" worktree add -q -b zz-tmp-wt "$(mktemp -d "${TMPDIR%/}/wtb.XXXXXX")/w"'
+fake test-zz-drop-self-wt.sh 'common="$(git -C "$KIT" rev-parse --path-format=absolute --git-common-dir)" && rm -rf -- "$common/worktrees/self-linked"'
 
 expect_red test-zz-attributes.sh hooks "info/attributes への追記"
 rm -f "$copy/.git/info/attributes"
@@ -197,19 +210,123 @@ expect_red test-zz-alternates.sh hooks "objects/info/alternates への追記"
 rm -f "$copy/.git/objects/info/alternates"
 expect_red test-zz-hooksub.sh hooks "hooks の下のフォルダにファイルを置く"
 rm -rf "$copy/.git/hooks/sub"
-expect_red test-zz-remote-ref.sh refs "リモート追跡の ref を作る"
-git -C "$copy" update-ref -d refs/remotes/origin/zz
-# リモートの名前を使った push は、リモート追跡の ref が動くので赤になる（file のリモートなので通信は通る）
-git init -q --bare "$T/remote.git"
+
+# 同じリポのほかの作業ツリーでの普通の操作は緑（exit 0）のまま
+git init -q --bare -b main "$T/remote.git"
 git -C "$copy" remote add origin "$T/remote.git"
 git -C "$copy" push -q origin main
-expect_red test-zz-push.sh refs "リモートへの push"
-[[ -n "$(git -C "$T/remote.git" for-each-ref refs/heads/zz-pushed)" ]] || fail "偽テストが push できていない（テストの前提が崩れている）"
+cp -p "$copy/.git/config" "$T/cfg-with-origin.bak"
+
+# 1) ほかの場所に作業ツリーを足す（git worktree add -b ... origin/main。共通 config に無害な [branch] 節も書かれる）
+run_guard 0 test-zz-owt-add.sh
+[[ "$OUT" == *"キットのリポ: 変化なし"* && -d "$T/owt-added" && "$(git -C "$copy" config --get branch.feat/owt-added.remote)" == origin ]] \
+  || { print -r -- "$OUT" >&2; fail "ほかの場所への git worktree add -b で緑にならない"; }
+pass "同じリポのほかの場所に作業ツリーを足しても（git worktree add -b・上流の branch 節つき）緑のまま"
+
+# 2) その作業ツリーで commit する
+owt_head_before="$(git -C "$T/owt-added" rev-parse HEAD)"
+run_guard 0 test-zz-owt-commit.sh
+[[ "$OUT" == *"キットのリポ: 変化なし"* && "$(git -C "$T/owt-added" rev-parse HEAD)" != "$owt_head_before" ]] \
+  || { print -r -- "$OUT" >&2; fail "ほかの作業ツリーでの commit で緑にならない"; }
+pass "同じリポのほかの作業ツリーで commit しても緑のまま"
+
+# 3) リモート追跡の ref を動かす（一時の file リモートへの push と fetch、および refs/remotes/ の更新）
+run_guard 0 test-zz-owt-push.sh
+[[ "$OUT" == *"キットのリポ: 変化なし"* && -n "$(git -C "$T/remote.git" for-each-ref refs/heads/feat/owt-added)" \
+  && -n "$(git -C "$copy" for-each-ref refs/remotes/origin/feat/owt-added)" ]] \
+  || { print -r -- "$OUT" >&2; fail "一時の file リモートへの push（リモート追跡 ref 更新）で緑にならない"; }
+git clone -q -b main "$T/remote.git" "$T/peer-clone"
+git -C "$T/peer-clone" -c user.name="Test User" -c user.email=you@example.com -c commit.gpgSign=false commit --allow-empty -qm "test: リモート側の先行 commit"
+git -C "$T/peer-clone" push -q origin main
+rem_main_before="$(git -C "$copy" rev-parse refs/remotes/origin/main)"
+run_guard 0 test-zz-owt-fetch.sh
+[[ "$OUT" == *"キットのリポ: 変化なし"* && "$(git -C "$copy" rev-parse refs/remotes/origin/main)" != "$rem_main_before" ]] \
+  || { print -r -- "$OUT" >&2; fail "一時の file リモートからの fetch（リモート追跡 ref 更新）で緑にならない"; }
+rm -rf -- "$T/peer-clone"
+run_guard 0 test-zz-remote-ref.sh
+[[ "$OUT" == *"キットのリポ: 変化なし"* ]] || { print -r -- "$OUT" >&2; fail "refs/remotes/ の更新で緑にならない"; }
+git -C "$copy" update-ref -d refs/remotes/origin/zz
+pass "リモート追跡の ref を動かしても（push・fetch・refs/remotes/ 更新）緑のまま"
+
+# 4) 前か後の片方だけでほかの作業ツリーが checkout 中だった枝も比べない
+git -C "$copy" branch feat/pre-idle
+run_guard 0 test-zz-owt-adopt.sh
+[[ "$OUT" == *"キットのリポ: 変化なし"* ]] || { print -r -- "$OUT" >&2; fail "テスト中にほかの作業ツリーが checkout して進めた枝で緑にならない"; }
+run_guard 0 test-zz-owt-retire.sh
+[[ "$OUT" == *"キットのリポ: 変化なし"* && ! -e "$T/owt-adopt" ]] \
+  || { print -r -- "$OUT" >&2; fail "前にほかの作業ツリーで checkout 中だった枝を進めて外した場面で緑にならない"; }
+git -C "$copy" branch -q -D feat/pre-idle
+pass "前か後の片方だけでほかの作業ツリーが checkout 中だった枝の動きも緑のまま"
+
+# 対照（赤のままのはずの操作）: ほかの作業ツリーが並んでいる状態でも、キットのリポへの違反操作は今までどおり赤（exit 1）
+# a) どの作業ツリーでも checkout されていない枝を動かす
+git -C "$copy" branch zz-idle
+expect_red test-zz-move-idle-branch.sh refs "どの作業ツリーでも checkout されていない枝を動かす"
+git -C "$copy" branch -q -D zz-idle
+
+# b) タグを作る（ほかの作業ツリーから作っても共通のタグなので赤）
+expect_red test-zz-owt-tag.sh refs "タグを作る（ほかの作業ツリー経由を含む）"
+git -C "$copy" tag -d zz-owt-tag >/dev/null
+
+# c) この作業ツリーで commit する（ほかの作業ツリーが並んでいても head・refs が赤）
+head_with_owt="$(git -C "$copy" rev-parse HEAD)"
+run_guard 1 test-zz-leak-commit.sh
+[[ "$OUT" == *"キットのリポが変わった"*"head"*"refs"* ]] \
+  || { print -r -- "$OUT" >&2; fail "ほかの作業ツリーがある状態で、この作業ツリーへの commit が head・refs とも赤にならない"; }
+git -C "$copy" reset -q --soft "$head_with_owt"
+pass "ほかの作業ツリーが並んでいても、この作業ツリーでの commit で selftest.sh が赤になる（head・refs）"
+
+# d) 共通の config に無害でない節、または無害な節に remote・merge 以外のキー（や未定義 remote）を足す
+cp -p "$copy/.git/config" "$T/cfg-before-bad.bak"
+expect_red test-zz-cfg-bad-sec.sh config "共通の config に無害でない節を足す"
+cp -p "$T/cfg-before-bad.bak" "$copy/.git/config"
+expect_red test-zz-cfg-extra-key.sh config "共通の config の branch 節に remote・merge 以外のキーを足す"
+cp -p "$T/cfg-before-bad.bak" "$copy/.git/config"
+expect_red test-zz-cfg-bad-remote.sh config "共通の config の branch 節に未定義の remote を書く"
+cp -p "$T/cfg-before-bad.bak" "$copy/.git/config"
+
+# e) テストの一時領域の下に -b 付きで作業ツリーを足すと worktrees（および refs）で赤、この作業ツリーが一覧から消えても worktrees で赤
+run_guard 1 test-zz-tmp-wt-branch.sh
+[[ "$OUT" == *"キットのリポが変わった"*"refs"*"worktrees"* ]] \
+  || { print -r -- "$OUT" >&2; fail "テストの一時領域の下への worktree add -b で refs・worktrees が赤にならない"; }
+git -C "$copy" worktree list --porcelain | sed -n 's/^worktree //p' | while read -r w; do
+  [[ "${w:A}" == "${copy:A}" || "${w:A}" == "${T:A}/owt-added" ]] && continue
+  [[ "$w" == "$red_tmp"/* ]] || fail "偽テストの一時フォルダが差し替え先の下に無い（worktree -b）"
+  git -C "$copy" worktree remove --force "$w"
+done
+git -C "$copy" branch -q -D zz-tmp-wt
+pass "テストの一時領域の下に枝つきで worktree を足すと refs・worktrees の両方で赤になる"
+
+mkdir -p "$T/long-red-target"
+ln -s "$T/long-red-target" "$T/short-red-link"
+rc_symwt=0
+TMPDIR="$T/short-red-link" zsh -f "$copy/selftest.sh" --profile claude-only --test tests/test-zz-worktree.sh > "$T/symwt.out" 2>&1 || rc_symwt=$?
+OUT="$(< "$T/symwt.out")"
+(( rc_symwt == 1 )) && [[ "$OUT" == *"キットのリポが変わった"*"worktrees"* ]] \
+  || { print -r -- "$OUT" >&2; fail "シンボリックリンク経由の TMPDIR で一時領域下の worktree を赤にしない（rc=${rc_symwt}）"; }
+git -C "$copy" worktree list --porcelain | sed -n 's/^worktree //p' | while read -r w; do
+  [[ "${w:A}" == "${copy:A}" || "${w:A}" == "${T:A}/owt-added" ]] && continue
+  git -C "$copy" worktree remove --force "$w"
+done
+rm -rf -- "$T/short-red-link" "$T/long-red-target"
+pass "シンボリックリンク経由の TMPDIR でも、テストの一時領域の下にできた worktree で赤になる"
+
+git -C "$copy" worktree add -q -b feat/self-linked "$T/self-linked"
+rc_sl=0
+TMPDIR="$red_tmp" zsh -f "$T/self-linked/selftest.sh" --profile claude-only --test tests/test-zz-drop-self-wt.sh > "$T/self-linked.out" 2>&1 || rc_sl=$?
+OUT="$(< "$T/self-linked.out")"
+(( rc_sl == 1 )) && [[ "$OUT" == *"キットのリポが変わった"*"worktrees"* ]] \
+  || { print -r -- "$OUT" >&2; fail "この作業ツリーが一覧から消えたのに worktrees で赤にならない（rc=${rc_sl}）"; }
+rm -rf -- "$T/self-linked"
+git -C "$copy" worktree prune
+git -C "$copy" branch -q -D feat/self-linked
+pass "この作業ツリーが一覧から消えたら worktrees で赤になる"
+
+git -C "$copy" worktree remove --force "$T/owt-added"
+git -C "$copy" branch -q -D feat/owt-added
+cp -p "$T/cfg-with-origin.bak" "$copy/.git/config"
 git -C "$copy" remote remove origin
-# 他の worktree で checkout 中の枝を動かしても赤になる（前は並行作業と区別できないので見ていなかった）
-git -C "$copy" worktree add -q -b zz-wt "$T/owt"
-expect_red test-zz-other-wt.sh refs "他の worktree で checkout 中の枝を進める"
-git -C "$copy" worktree remove --force "$T/owt"; git -C "$copy" branch -q -D zz-wt
+rm -rf -- "$T/remote.git" "$T/cfg-with-origin.bak" "$T/cfg-before-bad.bak"
 
 # テストへ渡す環境で git の通信を file だけにする（呼び出し元に値が無くても、テストが自分で置き直さなくても）
 fake test-zz-proto.sh '[[ "${GIT_ALLOW_PROTOCOL:-}" == file ]]'
