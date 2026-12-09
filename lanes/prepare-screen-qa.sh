@@ -26,10 +26,12 @@ while (( $# )); do
 done
 [[ -n "$label" ]] || label="screen-qa"
 lanes_require_label "$label"
+[[ -e "$wt/.git" ]] && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+lanes_python_require "$wt"
 
 # URL から認証情報やクエリを除き、接続先名（host/owner/repo 等）だけを取り出す
 sanitize_origin_name() {
-  python3 - "${1:-}" <<'PY'
+  "$LANES_PY" -I -X utf8 - "${1:-}" <<'PY'
 import re, sys
 from urllib.parse import urlsplit
 
@@ -70,7 +72,6 @@ else:
 PY
 }
 
-[[ -e "$wt/.git" ]] && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 lanes_require_worktree "$wt"
 origin="$(git -C "$wt" remote get-url origin 2>/dev/null || true)"
 head="$(git -C "$wt" rev-parse --short=12 HEAD)"
@@ -97,7 +98,7 @@ if [[ -n "$origin" && -n "${LANES_SCREEN_QA_MAP:-}" ]]; then
   done
 fi
 if (( ! map_hit )); then
-  print -u2 -- "warn: LANES_SCREEN_QA_MAP に無い origin（$origin_name）。--url と --viewpoints で渡す"
+  print -u2 -- "warn: LANES_SCREEN_QA_MAP に無い origin（${origin_name}）。--url と --viewpoints で渡す"
 fi
 if [[ -z "$url" ]]; then
   print -u2 -- "error: Preview URL が決まらない。--url <preview-url> を渡すか、設定キー LANES_SCREEN_QA_MAP に「origin に含まれる文字列|Preview URL|観点ファイル」の行を足す"
@@ -110,7 +111,7 @@ if [[ -n "$viewpoints" ]]; then
 fi
 
 if [[ -n "$url" ]]; then
-  url="$(python3 - "$url" <<'PY'
+  url="$("$LANES_PY" -I -X utf8 - "$url" <<'PY'
 import re, sys
 from urllib.parse import urlsplit, urlunsplit
 raw = sys.argv[1].strip()
