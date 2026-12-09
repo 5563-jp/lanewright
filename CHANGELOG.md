@@ -6,6 +6,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.21] - 前回の重い指摘が解消済みなら round 3 以降の後回しで締められるようにし、確認をレーンと同じ環境で回し、並べたレーンでの誤検知と親の python3 の取り違えをなくす / Let reviews close with deferred followups once earlier blocking findings are resolved, run checks in the same environment as lanes, and stop false alarms across parallel lanes and wrong parent python3 picks
+
 ### 足したこと / Added
 - `lanes/_common.sh`（`lanes_parse_review`）・`lanes/review-dedup.zsh`・`lanes/run-codex-review.sh`・`lanes/run-claude-review.sh`・`lanes/run-gemini-review.sh`・`.lanes/accepted-limitations.md`: 前回 `NEEDS_FIX` の指摘を次の回へ持ち越して `VERDICT: NEEDS_FIX` にした理由が証跡と `.done` からすぐ分かり、また過去の回で `P0`/`P1` が出た系列でも解消済みなら round 3 以降の `P2`/`P3` 後回しを妨げないようにした（Issue #116）。
   (1) 前回 `NEEDS_FIX` で全件解消の宣言（`RESOLVED_PREVIOUS_FINDINGS: YES`）が無く、後回しにもせず次の回へ持ち越して `VERDICT: NEEDS_FIX` になったとき（前回記録の読み取り失敗・後回し票の保存失敗で `VERDICT: NONE` になった回は従来どおり除外）、証跡（`<label>.evidence.md`）に `- 前回の指摘を次の回へ持ち越す: <語>（<説明>）` を 1 行、`.done` の `note` の末尾に `previous=<語>` を出すようにした（レビュー本文の自由文は写さず、round 3 以降で後回しの前提を満たさない回でも `RESOLVED_PREVIOUS_BLOCKING: YES` の有無を先に見たうえで、上から順に最初に当たった固定の 4 語 `not-resolved` / `current-not-clean` / `previous-blocking` / `previous-unmarked` と語ごとの固定の日本語説明だけを `review-dedup.zsh` の 1 か所で決める）。
