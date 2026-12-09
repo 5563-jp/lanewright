@@ -1,17 +1,21 @@
 #!/bin/zsh -f
-# 互換性の約束（docs/compatibility.md の contract ブロック）とコードの整合テスト。
+# 互換性の約束（docs/compatibility.md の contract ブロック・lanes/tests/compat-baseline.txt）とコードの整合テスト。
 # 使い方: zsh -f lanes/tests/test-compat-contract.sh [<検査対象のキットルート>]
 # 確かめること:
-#   1. 前向き（一覧 → コード）:
-#      - entry   : 約束した入口のファイルが通常のファイルとして実在する
-#      - setting : 設定を読むコード（lanes/lanes.env または lanes/_common.sh の設定読込部）が実際に扱っている
-#      - option  : その入口（および exec で引数をそのまま委譲する本体）が引数として解釈している（コメントや usage 文字列は除く）
-#      - exit    : その入口（および exec 委譲先・共通部品）にその終了コードで終わる経路がある
-#      - record  : 名指ししたファイルがコメントや純粋な比較条件の外でその語を書き出している
-#   2. 逆向き（コード → 一覧）:
-#      - docs/config.md の表の設定キー（および lanes/lanes.env の既定値定義キー）が、全部 setting か internal にある
-#      - 約束した全入口（entry）が引数として解釈しているオプションが、全部 option か internal にある
-#   3. 外すと赤になること（引数なしの通常実行時、一時フォルダにキットを写して種類ごとに壊し、1 行の理由を出して赤になることを確かめる）
+#   1. ベースライン（lanes/tests/compat-baseline.txt）:
+#      - 写しにある約束行がすべて docs/compatibility.md の contract 囲みに残っている（追加は可、削除・変更は赤）
+#   2. 前向き（一覧 → コード・既存テスト）:
+#      - entry    : 通常のファイルとして実在し、かつ実行権限がある
+#      - setting  : lanes/lanes.env が既存値を捨てない展開で読む（例外キーは lanes/_common.sh が設定ファイルのみから読む）
+#      - env      : 名指ししたファイルが export / typeset -gx / コマンド前置代入でその環境変数を渡している
+#      - option   : 入口（および受け手として列挙した全ファイル）が引数として解釈している（Python は ast で複数行も解析し内部関数名に頼らない）
+#      - exit     : 入口（委譲先・_common.sh の実関数定義を含む）にその終了経路があり、状態語付きは同一分岐節で対応し、名指しした既存テストが実在してその値を確かめている
+#      - behavior : 名指しした既存の振る舞いテストが実在し、約束した検証文字列を含んでいる
+#      - record   : 名指ししたファイルの書き出し文（および出力文から参照される変数の右辺値）にキー境界一致でその語がある（コメント・比較式・未出力の代入や左辺名だけでは当てない）
+#   3. 逆向き（コード → 一覧）:
+#      - docs/config.md の表の設定キーと lanes/lanes.env の既定値定義キーが、すべて setting か internal setting にある
+#      - 全入口（および "$@" 丸ごと委譲先の .py）が解釈するオプションが、すべて option か internal option にある
+#   4. 検査器自体の破壊試験（小さな固定見本キットで、8 種類以上の破壊が赤になり、内部関数名の改名では緑のままであることを確かめる）
 # 本物の CLI・ネットワークには触らず、入口を起動せずにソースを読んで確かめる。構成（LANES_TOOLS）には左右されない。
 set -euo pipefail
 source "${0:A:h}/_git-isolate.sh"; lanes_test_conf_isolate "$0" "$@"; shift; lanes_test_git_isolate
@@ -29,6 +33,7 @@ PY_BIN=/Library/Developer/CommandLineTools/usr/bin/python3
 check_kit() {
   local kit_dir="$1"
   "${PY_BIN}" -I - "${kit_dir}" <<'PY'
+import ast
 import os
 import re
 import stat
@@ -37,6 +42,8 @@ import sys
 kit = sys.argv[1]
 compat_rel = "docs/compatibility.md"
 compat_path = os.path.join(kit, compat_rel)
+baseline_rel = "lanes/tests/compat-baseline.txt"
+baseline_path = os.path.join(kit, baseline_rel)
 errors = []
 
 
@@ -52,6 +59,14 @@ def is_regular_file(path):
     return stat.S_ISREG(st.st_mode)
 
 
+def is_executable_regular_file(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111) and os.access(path, os.X_OK)
+
+
 if not is_regular_file(compat_path):
     fail(f"{compat_rel}:1", "contract", "約束の文書（docs/compatibility.md）が通常のファイルとして存在しない")
     for e in errors:
@@ -65,12 +80,18 @@ in_block = False
 block_start = 0
 block_count = 0
 seen_items = {}
+promised_lines = set()
 
 entries = {}           # file -> lineno
 settings = {}          # key -> (lineno, is_internal)
-options = {}           # (file, opt) -> (lineno, is_internal)
-exits = {}             # (file, int_code) -> lineno
+envs = []              # (lineno, file, name)
+options = {}           # (entry, opt) -> (lineno, is_internal, receivers_tuple)
+exits = {}             # (entry, int_code) -> (lineno, test_rel, token_str)
 records = []           # (lineno, file, token)
+behaviors = []         # (lineno, beh_id, test_rel, token_str)
+
+VAR_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+OPT_TOKEN_RE = re.compile(r"^-(?:[A-Za-z0-9]|-[A-Za-z0-9_][A-Za-z0-9_-]*)$")
 
 for idx, raw in enumerate(compat_lines, 1):
     stripped = raw.strip()
@@ -93,58 +114,113 @@ for idx, raw in enumerate(compat_lines, 1):
 
     parts = stripped.split()
     kind = parts[0]
+    if kind != "internal":
+        promised_lines.add(stripped)
+
     if kind == "entry":
         if len(parts) != 2:
             fail(f"{compat_rel}:{idx}", stripped, "entry は 'entry <相対パス>' の 2 語で書く")
             continue
         entries[parts[1]] = idx
     elif kind == "setting":
-        if len(parts) != 2 or not re.fullmatch(r"[A-Z][A-Z0-9_]*", parts[1]):
+        if len(parts) != 2 or not VAR_NAME_RE.fullmatch(parts[1]):
             fail(f"{compat_rel}:{idx}", stripped, "setting は 'setting <KEY>' の形で書く")
             continue
         if parts[1] in settings:
             fail(f"{compat_rel}:{idx}", stripped, "同じキーが internal と重複している")
             continue
         settings[parts[1]] = (idx, False)
+    elif kind == "env":
+        if len(parts) != 3 or not VAR_NAME_RE.fullmatch(parts[2]):
+            fail(f"{compat_rel}:{idx}", stripped, "env は 'env <ファイル> <環境変数名>' の 3 語で書く")
+            continue
+        envs.append((idx, parts[1], parts[2]))
     elif kind == "option":
-        if len(parts) != 3 or not parts[2].startswith("-"):
-            fail(f"{compat_rel}:{idx}", stripped, "option は 'option <入口> <オプション>' の 3 語で書く")
+        if len(parts) < 3 or not OPT_TOKEN_RE.fullmatch(parts[2]):
+            fail(f"{compat_rel}:{idx}", stripped, "option は 'option <入口> <オプション> [<受け手>...]' で書く")
             continue
         if (parts[1], parts[2]) in options:
             fail(f"{compat_rel}:{idx}", stripped, "同じオプションが internal と重複している")
             continue
-        options[(parts[1], parts[2])] = (idx, False)
+        options[(parts[1], parts[2])] = (idx, False, tuple(parts[3:]))
     elif kind == "exit":
-        if len(parts) != 3 or not re.fullmatch(r"\d+", parts[2]):
-            fail(f"{compat_rel}:{idx}", stripped, "exit は 'exit <入口> <非負整数>' の 3 語で書く")
+        exit_parts = stripped.split(None, 4)
+        if len(exit_parts) < 4 or not re.fullmatch(r"\d+", exit_parts[2]):
+            fail(f"{compat_rel}:{idx}", stripped, "exit は 'exit <入口> <非負整数> <既存テストファイル> [<状態語>]' で書く")
             continue
-        exits[(parts[1], int(parts[2]))] = idx
+        tok = exit_parts[4] if len(exit_parts) == 5 else ""
+        key = (exit_parts[1], int(exit_parts[2]))
+        if key in exits:
+            fail(f"{compat_rel}:{idx}", stripped, "同じ入口・終了コードの exit 行が重複している")
+            continue
+        exits[key] = (idx, exit_parts[3], tok)
     elif kind == "record":
-        rec_parts = raw.strip().split(None, 2)
+        rec_parts = stripped.split(None, 2)
         if len(rec_parts) < 3 or not rec_parts[2]:
             fail(f"{compat_rel}:{idx}", stripped, "record は 'record <ファイル> <語>' の形で書く")
             continue
         records.append((idx, rec_parts[1], rec_parts[2]))
+    elif kind == "behavior":
+        beh_parts = stripped.split(None, 3)
+        if len(beh_parts) < 4 or not beh_parts[3]:
+            fail(f"{compat_rel}:{idx}", stripped, "behavior は 'behavior <名前> <既存テストファイル> <検証文字列>' で書く")
+            continue
+        behaviors.append((idx, beh_parts[1], beh_parts[2], beh_parts[3]))
     elif kind == "internal":
-        if len(parts) == 3 and parts[1] == "setting" and re.fullmatch(r"[A-Z][A-Z0-9_]*", parts[2]):
+        if len(parts) == 3 and parts[1] == "setting" and VAR_NAME_RE.fullmatch(parts[2]):
             if parts[2] in settings:
                 fail(f"{compat_rel}:{idx}", stripped, "同じキーが setting と重複している")
                 continue
             settings[parts[2]] = (idx, True)
-        elif len(parts) == 4 and parts[1] == "option" and parts[3].startswith("-"):
+        elif len(parts) >= 4 and parts[1] == "option" and OPT_TOKEN_RE.fullmatch(parts[3]):
             if (parts[2], parts[3]) in options:
                 fail(f"{compat_rel}:{idx}", stripped, "同じオプションが option と重複している")
                 continue
-            options[(parts[2], parts[3])] = (idx, True)
+            options[(parts[2], parts[3])] = (idx, True, tuple(parts[4:]))
         else:
-            fail(f"{compat_rel}:{idx}", stripped, "internal は 'internal setting <KEY>' または 'internal option <入口> <オプション>' で書く")
+            fail(
+                f"{compat_rel}:{idx}",
+                stripped,
+                "internal は 'internal setting <KEY>' または 'internal option <入口> <オプション> [<受け手>...]' で書く",
+            )
     else:
         fail(f"{compat_rel}:{idx}", stripped, f"未知の項目種別 '{kind}'")
 
 if in_block:
     fail(f"{compat_rel}:{block_start}", "```contract", "閉じていない contract 囲みがある")
-if block_count == 0 or not settings or not entries or not options or not exits or not records:
-    fail(f"{compat_rel}:1", "contract", "contract 囲みの必須種別（setting / entry / option / exit / record）が揃っていない")
+if block_count == 0 or not settings or not envs or not entries or not options or not exits or not records or not behaviors:
+    fail(
+        f"{compat_rel}:1",
+        "contract",
+        "contract 囲みの必須種別（setting / env / entry / option / exit / record / behavior）が揃っていない",
+    )
+
+
+# ---- ベースライン（compat-baseline.txt）の包含検査 ----
+if not is_regular_file(baseline_path):
+    fail(f"{baseline_rel}:1", "baseline", f"約束の写し（{baseline_rel}）が通常のファイルとして存在しない")
+else:
+    base_seen = {}
+    base_count = 0
+    for b_idx, b_raw in enumerate(open(baseline_path, encoding="utf-8").read().splitlines(), 1):
+        bs = b_raw.strip()
+        if bs.startswith("#"):
+            continue
+        if not bs:
+            fail(f"{baseline_rel}:{b_idx}", "baseline", "compat-baseline.txt に空行がある")
+            continue
+        if bs.startswith("internal "):
+            fail(f"{baseline_rel}:{b_idx}", bs, "compat-baseline.txt に約束しない internal 行は入れない")
+            continue
+        if bs in base_seen:
+            fail(f"{baseline_rel}:{b_idx}", bs, f"{baseline_rel}:{base_seen[bs]} と重複している")
+            continue
+        base_seen[bs] = b_idx
+        base_count += 1
+        if bs not in promised_lines:
+            fail(f"{baseline_rel}:{b_idx}", bs, f"写しにある約束が {compat_rel} の contract 囲みから消えている")
+    if base_count == 0:
+        fail(f"{baseline_rel}:1", "baseline", "compat-baseline.txt に約束の行が 1 件も無い")
 
 
 # ---- 共通のソース読み取り部品（クォート外のコメント除去・ヒアドキュメント分離）----
@@ -232,7 +308,7 @@ def split_clauses_outside_quotes(line):
                 cur = []
                 i += 2
                 continue
-            if ch == ";":
+            if ch in (";", "|"):
                 clauses.append("".join(cur))
                 cur = []
                 i += 1
@@ -246,7 +322,6 @@ def split_clauses_outside_quotes(line):
 def find_heredoc_tag(cleaned_line, remaining_lines):
     """クォート外の <<-? ['"]?TAG['"]? を探し、対応する終端行が後続に実在するときだけ (tag, strip_tabs) を返す。"""
     skel = mask_quotes(cleaned_line)
-    # ただし <<'TAG' のクォート内タグ名は元の行から取るため、skel 上の << の位置を使う
     for m in re.finditer(r"(?<!<)<<(-?)\s*", skel):
         if cleaned_line[m.start() : m.start() + 3] == "<<<":
             continue
@@ -263,14 +338,83 @@ def find_heredoc_tag(cleaned_line, remaining_lines):
     return None, False
 
 
+def extract_single_quoted_py_chunks(raw_text):
+    """関数名に一切頼らず、複数行シングルクォート内の埋め込み Python ソース（import sys/argparse 等を含む有効 AST）を抽出する。"""
+    chunks = []
+    in_sq = in_dq = esc = False
+    sq_start_line = 0
+    sq_buf = []
+    line_no = 1
+    i = 0
+    n = len(raw_text)
+    while i < n:
+        ch = raw_text[i]
+        if not in_sq and not in_dq and ch == "#":
+            if i == 0 or raw_text[i - 1] in (" ", "\t", "\n"):
+                while i < n and raw_text[i] != "\n":
+                    i += 1
+                continue
+        if esc:
+            if in_sq:
+                sq_buf.append(ch)
+            if ch == "\n":
+                line_no += 1
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and not in_sq:
+            esc = True
+            i += 1
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            i += 1
+            continue
+        if ch == "'" and not in_dq:
+            if not in_sq:
+                in_sq = True
+                sq_start_line = line_no
+                sq_buf = []
+            else:
+                in_sq = False
+                cand = "".join(sq_buf)
+                if cand.count("\n") >= 3:
+                    try:
+                        tree = ast.parse(cand)
+                    except SyntaxError:
+                        tree = None
+                    if tree is not None:
+                        imported = set()
+                        for node in ast.walk(tree):
+                            if isinstance(node, ast.Import):
+                                for alias in node.names:
+                                    imported.add(alias.name.split(".")[0])
+                            elif isinstance(node, ast.ImportFrom) and node.module:
+                                imported.add(node.module.split(".")[0])
+                        if imported & {"sys", "argparse"}:
+                            chunks.append((sq_start_line, cand))
+            i += 1
+            continue
+        if in_sq:
+            sq_buf.append(ch)
+        if ch == "\n":
+            line_no += 1
+        i += 1
+    return chunks
+
+
+SHELL_PARSE_CACHE = {}
+
+
 def parse_shell_file(rel):
-    """シェルスクリプトを走査し、(sh_lines[(lineno, cleaned, masked)], heredocs[(lineno, header_cleaned, body_lines)], detach_py_lines[(lineno, line)]) を返す。"""
+    """シェルスクリプトを走査し、(sh_lines[(lineno, cleaned, masked)], heredocs[(lineno, header_cleaned, body_lines)], embedded_py[(lineno, py_src)]) を返す。"""
+    if rel in SHELL_PARSE_CACHE:
+        return SHELL_PARSE_CACHE[rel]
     path = os.path.join(kit, rel)
     raw = open(path, encoding="utf-8").read()
     lines = raw.splitlines()
     sh_lines = []
     heredocs = []
-    detach_py = []
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -278,19 +422,11 @@ def parse_shell_file(rel):
         if line.lstrip().startswith("#"):
             i += 1
             continue
-        # detach-run.sh の detach_py_source() { print -r -- '...' } 埋め込み Python
-        if "detach_py_source()" in line and "'" in line:
-            i += 1
-            while i < len(lines) and not lines[i].strip().startswith("' }"):
-                detach_py.append((i + 1, lines[i]))
-                i += 1
-            i += 1
-            continue
-        # 複数行クォート（例: zsh -f -c '...' や LANES_PIDFILE_BASE="..."）を 1 論理行に結合
+        # バックスラッシュ継続行と複数行クォートを 1 論理行に結合
         logical = line
         end_i = i
         while True:
-            cl_try = strip_comment_outside_quotes(logical)
+            cl_try = "\n".join(strip_comment_outside_quotes(p) for p in logical.splitlines())
             in_sq = in_dq = esc = False
             for ch in cl_try:
                 if esc:
@@ -303,12 +439,16 @@ def parse_shell_file(rel):
                     in_sq = not in_sq
                 elif ch == '"' and not in_sq:
                     in_dq = not in_dq
-            if not in_sq and not in_dq:
+            trailing_bs = cl_try.endswith("\\") and not in_sq and not in_dq
+            if not in_sq and not in_dq and not trailing_bs:
                 break
             if end_i + 1 >= len(lines):
                 break
             end_i += 1
-            logical += "\n" + lines[end_i]
+            if trailing_bs:
+                logical = logical[:-1] + " " + lines[end_i]
+            else:
+                logical += "\n" + lines[end_i]
 
         cl = "\n".join(strip_comment_outside_quotes(part) for part in logical.splitlines())
         masked = mask_quotes(cl)
@@ -327,11 +467,24 @@ def parse_shell_file(rel):
                 i += 1
             heredocs.append((lineno, cl, body))
         i += 1 if tag else 0
-    return sh_lines, heredocs, detach_py
+
+    embedded_py = list(extract_single_quoted_py_chunks(raw))
+    for h_lineno, hdr, body in heredocs:
+        if any(k in hdr for k in ("python", "PYTHON", "LANES_PY", '"$py"', "<<'PY", "<<PY")):
+            py_src = "\n".join(l for _, l in body)
+            try:
+                ast.parse(py_src)
+                embedded_py.append((h_lineno, py_src))
+            except SyntaxError:
+                pass
+
+    res = (sh_lines, heredocs, embedded_py)
+    SHELL_PARSE_CACHE[rel] = res
+    return res
 
 
-# ---- 1. 設定キーの前向き・逆向き検査 ----
-def check_settings():
+# ---- 1. 設定キー（setting）と環境変数（env）の検査 ----
+def check_settings_and_envs():
     env_rel = "lanes/lanes.env"
     cmn_rel = "lanes/_common.sh"
     cfg_rel = "docs/config.md"
@@ -344,24 +497,30 @@ def check_settings():
         sh_l, _, _ = parse_shell_file(cmn_rel)
         cmn_code = "\n".join(cl for _, cl, _ in sh_l)
 
-    def key_handled_in_code(key):
-        # lanes/lanes.env での代入または既定値付き展開
-        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}=", env_code):
+    def key_preserves_override(key):
+        # 通常キー: lanes/lanes.env で既存の環境変数値を捨てない展開（${KEY:-...} / ${KEY-...} / ${+KEY}）をしていること
+        # KEY="fixed" のように既存値を捨てる固定代入に変えたら False（赤）になる
+        if re.search(rf"\$\{{{re.escape(key)}:?[-=]", env_code):
             return True
-        if re.search(rf"\$\{{{re.escape(key)}:?-", env_code):
+        if re.search(rf"\$\{{\+{re.escape(key)}\}}.*?(?:\|\||&&).*?\b{re.escape(key)}=", env_code):
             return True
-        # lanes/_common.sh で LANES_CONF を直接 source して読むキー（LANES_GENERATED_EXTRA_DIRS）
+        # 設定ファイル専用例外（LANES_GENERATED_EXTRA_DIRS）: _common.sh で環境変数を unset して LANES_CONF を読み直す
         if (
             re.search(rf"parameters\[{re.escape(key)}\]", cmn_code)
-            and re.search(rf"\$\{{{re.escape(key)}:?-", cmn_code)
+            and re.search(rf"\bunset\s+[^\n]*\b{re.escape(key)}\b", cmn_code)
+            and re.search(r'\bsource\s+"\$LANES_CONF"', cmn_code)
         ):
             return True
         return False
 
-    for key, (lineno, _is_int) in settings.items():
-        kind_label = "internal setting" if _is_int else "setting"
-        if not key_handled_in_code(key):
-            fail(f"{compat_rel}:{lineno}", f"{kind_label} {key}", "設定を読むコード（lanes/lanes.env 等）に定義・参照が無い")
+    for key, (lineno, is_int) in settings.items():
+        kind_label = "internal setting" if is_int else "setting"
+        if not key_preserves_override(key):
+            fail(
+                f"{compat_rel}:{lineno}",
+                f"{kind_label} {key}",
+                "既存値を優先する展開（${KEY:-...} 等）または設定ファイル専用読込がコードに無い",
+            )
 
     # 逆向き A: docs/config.md の全 Markdown 表の第 1 列にある設定キー
     if not is_regular_file(os.path.join(kit, cfg_rel)):
@@ -377,28 +536,117 @@ def check_settings():
                         if k not in settings:
                             fail(f"{cfg_rel}:{idx}", f"setting {k}", "docs/config.md の表のキーが docs/compatibility.md の setting / internal に無い")
 
-    # 逆向き B: lanes/lanes.env で既定値展開されている設定キー
+    # 逆向き B: lanes/lanes.env で既定値定義されている設定キー
     if is_regular_file(os.path.join(kit, env_rel)):
         sh_l, _, _ = parse_shell_file(env_rel)
         for lineno, cl, _ in sh_l:
-            for m in re.finditer(r"(?:^|[;\s])([A-Z][A-Z0-9_]*)=\"\$\{\1:?-", cl):
+            for m in re.finditer(r"(?:^|[;\s])([A-Z][A-Z0-9_]*)=[^\n]*\$\{\1:?[-=]", cl):
                 k = m.group(1)
                 if k not in settings:
                     fail(f"{env_rel}:{lineno}", f"setting {k}", "lanes/lanes.env の設定キーが docs/compatibility.md の setting / internal に無い")
 
+    # env: 利用者のコマンドへ渡す環境変数の export / typeset -gx / コマンド前置代入検査
+    for lineno, rel, name in envs:
+        path = os.path.join(kit, rel)
+        if not is_regular_file(path):
+            fail(f"{compat_rel}:{lineno}", f"env {rel} {name}", f"名指ししたファイル {rel} が通常のファイルとして存在しない")
+            continue
+        sh_l, _, _ = parse_shell_file(rel)
+        exported = False
+        for _, cl, _ in sh_l:
+            for clause in split_clauses_outside_quotes(cl):
+                cs = clause.strip()
+                # 1) export ... NAME ...
+                if re.match(r"^export\s+", cs) and re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?:=|\s|$)", cs):
+                    exported = True
+                    break
+                # 2) typeset / declare に -x を含むフラグ付きで NAME=
+                if re.match(r"^(?:typeset|declare)\s+(?:-[A-Za-z]*x[A-Za-z]*\s+)+", cs) and re.search(
+                    rf"(?<![A-Za-z0-9_]){re.escape(name)}=", cs
+                ):
+                    exported = True
+                    break
+                # 3) コマンド起動行の前置環境変数代入: [VAR=val ...] NAME=val [VAR=val ...] <cmd>
+                m_pre = re.match(
+                    r"""^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+(.+)$""",
+                    cs,
+                )
+                if m_pre and re.search(rf"(?:^|\s){re.escape(name)}=", cs):
+                    rest_cmd = m_pre.group(1).strip()
+                    if rest_cmd and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", rest_cmd):
+                        exported = True
+                        break
+            if exported:
+                break
+        if not exported:
+            fail(f"{compat_rel}:{lineno}", f"env {rel} {name}", f"{rel} に {name} を export またはコマンド前置で渡す箇所が無い")
 
-# ---- 2. 入口・オプションの前向き・逆向き検査 ----
-OPT_TOKEN_RE = re.compile(r"-(?:[A-Za-z0-9]|-[A-Za-z0-9_][A-Za-z0-9_-]*)")
+
+# ---- 2. 入口・オプション（受け手と Python AST を含む）の検査 ----
+def extract_py_ast_options(py_src, src_rel, base_lineno=1):
+    opts = {}
+    try:
+        tree = ast.parse(py_src)
+    except SyntaxError:
+        return opts
+    for node in ast.walk(tree):
+        lno = base_lineno + getattr(node, "lineno", 1) - 1
+        if isinstance(node, ast.Call):
+            fn_name = ""
+            if isinstance(node.func, ast.Attribute):
+                fn_name = node.func.attr
+            elif isinstance(node.func, ast.Name):
+                fn_name = node.func.id
+            if fn_name == "add_argument":
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and OPT_TOKEN_RE.fullmatch(arg.value):
+                        opts.setdefault(arg.value, (src_rel, lno))
+            elif fn_name == "ArgumentParser":
+                add_help = True
+                for kw in node.keywords:
+                    if kw.arg == "add_help" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
+                        add_help = False
+                if add_help:
+                    opts.setdefault("-h", (src_rel, lno))
+                    opts.setdefault("--help", (src_rel, lno))
+        elif isinstance(node, ast.Assign):
+            if isinstance(node.value, (ast.Tuple, ast.List, ast.Set)):
+                vals = [
+                    e.value
+                    for e in node.value.elts
+                    if isinstance(e, ast.Constant) and isinstance(e.value, str)
+                ]
+                if vals and all(OPT_TOKEN_RE.fullmatch(v) for v in vals):
+                    for v in vals:
+                        opts.setdefault(v, (src_rel, lno))
+        elif isinstance(node, ast.Compare):
+            seg = ast.get_source_segment(py_src, node) or ""
+            if "argv" in seg or "rest" in seg:
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and OPT_TOKEN_RE.fullmatch(sub.value):
+                        opts.setdefault(sub.value, (src_rel, lno))
+    return opts
 
 
-def extract_entry_options(rel):
-    """入口ファイルが引数として解釈しているオプション opt -> (file, lineno) を返す。"""
+FILE_OPTS_CACHE = {}
+
+
+def extract_file_own_options(rel):
+    """単一ファイル（.sh / .py）自身が引数として解釈しているオプション opt -> (file, lineno) を返す。"""
+    if rel in FILE_OPTS_CACHE:
+        return FILE_OPTS_CACHE[rel]
     opts = {}
     path = os.path.join(kit, rel)
     if not is_regular_file(path):
+        FILE_OPTS_CACHE[rel] = opts
         return opts
-    sh_lines, _, detach_py = parse_shell_file(rel)
+    if rel.endswith(".py"):
+        py_src = open(path, encoding="utf-8").read()
+        opts = extract_py_ast_options(py_src, rel, 1)
+        FILE_OPTS_CACHE[rel] = opts
+        return opts
 
+    sh_lines, _, embedded_py = parse_shell_file(rel)
     in_case = 0
     for lineno, cl, masked in sh_lines:
         for sub_cl, sub_mk in zip(cl.splitlines(), masked.splitlines()):
@@ -429,58 +677,126 @@ def extract_entry_options(rel):
                         tok = tok.strip().strip("\"'")
                         if OPT_TOKEN_RE.fullmatch(tok):
                             opts.setdefault(tok, (rel, lineno))
-            # 位置引数との直接比較（[ "$1" = "--foo" ], [ "${1-}" = "--foo" ], [ "$2" = "--query" ], " $* " != *" --foo "* 等）
             for m in re.finditer(
-                r"""\$(?:\{?[123@*]\}?|\{[123][:-][^}]*\}|apply)"?\s*(?:=|==|!=)\s*\S*?"(--[A-Za-z0-9_][A-Za-z0-9_-]*|-[A-Za-z0-9])\s*\"""" ,
+                r"""\$(?:\{?[123@*]\}?|\{[123][:-][^}]*\})"?\s*(?:=|==|!=)\s*\S*?"(--[A-Za-z0-9_][A-Za-z0-9_-]*|-[A-Za-z0-9])\s*\"""" ,
                 sub_cl,
             ):
                 opts.setdefault(m.group(1), (rel, lineno))
 
-    # Python 委譲先（exec python3 ... "${0:A:h}/foo.py" "$@"）および detach-run.sh の埋め込み Python
-    py_sources = []
-    if detach_py:
-        py_sources.append((rel, detach_py))
-    for _, cl, _ in sh_lines:
-        m_exec = re.search(r"""exec\s+python3\b.*?(?:\$\{0:A:h\}|\$LANES_DIR)/([A-Za-z0-9_.-]+\.py)"\s+"\$@"\s*$""", cl.strip())
-        if m_exec:
-            comp_rel = os.path.normpath(os.path.join(os.path.dirname(rel), m_exec.group(1)))
-            comp_path = os.path.join(kit, comp_rel)
-            if is_regular_file(comp_path):
-                comp_lines = list(enumerate(open(comp_path, encoding="utf-8").read().splitlines(), 1))
-                py_sources.append((comp_rel, comp_lines))
+    # 同一ファイル内の埋め込み Python（sys.argv を直接読むもののみ）
+    for base_lno, py_src in embedded_py:
+        if "argv" in py_src or "ArgumentParser" in py_src:
+            for k, v in extract_py_ast_options(py_src, rel, base_lno).items():
+                opts.setdefault(k, v)
 
-    for src_rel, numbered_lines in py_sources:
-        for lno, pl in numbered_lines:
-            if pl.lstrip().startswith("#"):
-                continue
-            pl_nc = strip_comment_outside_quotes(pl)
-            if "add_argument(" in pl_nc:
-                for m in re.finditer(r"""["'](--[A-Za-z0-9_][A-Za-z0-9_-]*|-[A-Za-z0-9])["']""", pl_nc):
-                    opts.setdefault(m.group(1), (src_rel, lno))
-            if "ArgumentParser(" in pl_nc and "add_help=False" not in pl_nc:
-                opts.setdefault("-h", (src_rel, lno))
-                opts.setdefault("--help", (src_rel, lno))
-            if any(k in pl_nc for k in ("sys.argv", "TMUX_WORDS", "rest[:1]")):
-                for m in re.finditer(r"""["'](--[A-Za-z0-9_][A-Za-z0-9_-]*|-[A-Za-z0-9])["']""", pl_nc):
-                    opts.setdefault(m.group(1), (src_rel, lno))
+    FILE_OPTS_CACHE[rel] = opts
     return opts
 
 
-# ---- 3. 終了コードの前向き検査 ----
-def extract_py_exits(numbered_lines):
+def find_passthrough_delegates(rel):
+    """入口が exec ... <target> "$@" で引数を丸ごとそのまま委譲している先の一覧を返す。"""
+    path = os.path.join(kit, rel)
+    if not is_regular_file(path) or rel.endswith(".py"):
+        return []
+    sh_lines, _, _ = parse_shell_file(rel)
+    targets = []
+    for _, cl, _ in sh_lines:
+        m = re.search(
+            r"""exec\s+(?:/bin/)?(?:zsh|bash|python3)\b[^\n]*?(?:\$LANES_DIR|\$SCRIPT_DIR|\$\{0:A:h\})/([A-Za-z0-9_.-]+\.(?:sh|py))"\s+"\$@"\s*$""",
+            cl.strip(),
+        )
+        if m:
+            targets.append(os.path.normpath(os.path.join(os.path.dirname(rel), m.group(1))))
+    return targets
+
+
+# ---- 3. 終了コードと振る舞いテストの検査 ----
+COMMON_FN_EXITS_CACHE = None
+
+
+def get_common_fn_exits():
+    """lanes/_common.sh の関数定義を実際に読み、関数ごとの明示 exit コード集合を返す（関数名での数値決め打ちはしない）。"""
+    global COMMON_FN_EXITS_CACHE
+    if COMMON_FN_EXITS_CACHE is not None:
+        return COMMON_FN_EXITS_CACHE
+    fn_exits = {}
+    cmn_rel = "lanes/_common.sh"
+    if not is_regular_file(os.path.join(kit, cmn_rel)):
+        COMMON_FN_EXITS_CACHE = fn_exits
+        return fn_exits
+    _, _, _ = parse_shell_file(cmn_rel)
+    raw_lines = open(os.path.join(kit, cmn_rel), encoding="utf-8").read().splitlines()
+    cur_fn = None
+    brace_depth = 0
+    for raw in raw_lines:
+        if raw.lstrip().startswith("#"):
+            continue
+        cl = strip_comment_outside_quotes(raw)
+        mk = mask_quotes(cl)
+        if cur_fn is None:
+            m_start = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{(.*)$", mk)
+            if m_start:
+                fn = m_start.group(1)
+                rest = m_start.group(2)
+                codes = {int(m.group(1)) for m in re.finditer(r"(?<![A-Za-z0-9_-])exit\s+(\d+)\b", rest)}
+                delta = 1 + rest.count("{") - rest.count("}")
+                if delta <= 0:
+                    if codes:
+                        fn_exits[fn] = codes
+                else:
+                    cur_fn = fn
+                    brace_depth = delta
+                    fn_exits.setdefault(fn, set()).update(codes)
+        else:
+            codes = {int(m.group(1)) for m in re.finditer(r"(?<![A-Za-z0-9_-])exit\s+(\d+)\b", mk)}
+            fn_exits[cur_fn].update(codes)
+            brace_depth += mk.count("{") - mk.count("}")
+            if brace_depth <= 0:
+                cur_fn = None
+                brace_depth = 0
+    COMMON_FN_EXITS_CACHE = fn_exits
+    return fn_exits
+
+
+def extract_py_ast_exits(py_src):
     codes = set()
-    cleaned = [strip_comment_outside_quotes(l) for _, l in numbered_lines if not l.lstrip().startswith("#")]
-    full = "\n".join(cleaned)
-    for m in re.finditer(r"\bsys\.exit\((\d+)\)", full):
-        codes.add(int(m.group(1)))
-    if "sys.exit(main())" in full:
-        for m in re.finditer(r"\breturn\s+(\d+)\b", full):
-            codes.add(int(m.group(1)))
-        if re.search(r"\breturn\s+code\b", full):
-            for m in re.finditer(r"\bcode\s*=\s*(?:[^=\n]+,\s*)?(\d+)\b", full):
-                codes.add(int(m.group(1)))
-    if re.search(r"\bprint\(p\.pid\)\s*$", full.strip()):
-        codes.add(0)
+    try:
+        tree = ast.parse(py_src)
+    except SyntaxError:
+        return codes
+    has_main_exit = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn_name = ""
+            if isinstance(node.func, ast.Attribute):
+                fn_name = node.func.attr
+            elif isinstance(node.func, ast.Name):
+                fn_name = node.func.id
+            if fn_name == "exit":
+                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, int):
+                    codes.add(node.args[0].value)
+                elif node.args and isinstance(node.args[0], ast.Call):
+                    has_main_exit = True
+    if has_main_exit:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Return) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, int):
+                codes.add(node.value.value)
+            elif isinstance(node, ast.Return) and isinstance(node.value, ast.Name):
+                ret_var = node.value.id
+                for sub in ast.walk(tree):
+                    if isinstance(sub, ast.Assign):
+                        for t in sub.targets:
+                            if isinstance(t, ast.Name) and t.id == ret_var and isinstance(sub.value, ast.Constant) and isinstance(sub.value.value, int):
+                                codes.add(sub.value.value)
+                            elif isinstance(t, ast.Tuple) and isinstance(sub.value, ast.Tuple):
+                                for te, ve in zip(t.elts, sub.value.elts):
+                                    if isinstance(te, ast.Name) and te.id == ret_var and isinstance(ve, ast.Constant) and isinstance(ve.value, int):
+                                        codes.add(ve.value)
+    # 末尾に print(...) 等があって正常終了到達する場合
+    if tree.body and not isinstance(tree.body[-1], ast.Raise):
+        last_src = ast.get_source_segment(py_src, tree.body[-1]) or ""
+        if "sys.exit" not in last_src:
+            codes.add(0)
     return codes
 
 
@@ -494,19 +810,16 @@ def extract_entry_exits(rel, visited=None):
     if not is_regular_file(path):
         return set()
     if rel.endswith(".py"):
-        numbered = list(enumerate(open(path, encoding="utf-8").read().splitlines(), 1))
-        return extract_py_exits(numbered)
+        return extract_py_ast_exits(open(path, encoding="utf-8").read())
 
-    sh_lines, _, detach_py = parse_shell_file(rel)
+    sh_lines, _, embedded_py = parse_shell_file(rel)
     sh_clean = "\n".join(cl for _, cl, _ in sh_lines)
     sh_masked = "\n".join(mk for _, _, mk in sh_lines)
     codes = set()
 
-    # クォート外の明示の exit <N>
     for m in re.finditer(r"(?<![A-Za-z0-9_-])exit\s+(\d+)\b", sh_masked):
         codes.add(int(m.group(1)))
 
-    # 変数による exit $var / exit "$var"（クォート内も含むため sh_clean の行末・単文で確認）
     exit_vars = set()
     for _, cl, _ in sh_lines:
         for clause in split_clauses_outside_quotes(cl):
@@ -526,7 +839,6 @@ def extract_entry_exits(rel, visited=None):
         for m in re.finditer(rf"\b{re.escape(v)}=(\d+)\b", sh_masked):
             codes.add(int(m.group(1)))
 
-    # 関数戻り値のそのままの exit: func_name || exit $?
     for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\|\|\s*exit\s+\$\?", sh_clean):
         fn = m.group(1)
         m_fn = re.search(rf"^{re.escape(fn)}\(\)\s*\{{(.*?)^\}}", sh_masked, re.M | re.S)
@@ -534,24 +846,31 @@ def extract_entry_exits(rel, visited=None):
             for rm in re.finditer(r"\breturn\s+(\d+)\b", m_fn.group(1)):
                 codes.add(int(rm.group(1)))
 
-    # _common.sh の共通終了ヘルパー
     if "_common.sh" in sh_clean:
-        if re.search(r"\b(?:lanes_die|die)\b", sh_masked):
-            codes.add(2)
-        if re.search(r"\blanes_logdir_check\b", sh_masked):
-            codes.add(5)
+        for fn, fn_codes in get_common_fn_exits().items():
+            if re.search(rf"\b{re.escape(fn)}\b", sh_masked):
+                codes |= fn_codes
+        if re.search(r"\bdie\b", sh_masked) and re.search(r"die\(\)\s*\{[^\n]*lanes_die", sh_masked):
+            codes |= get_common_fn_exits().get("lanes_die", set())
 
-    # 末尾到達による正常終了（0）
+    if "lanes.env" in sh_clean or "_strip-env.zsh" in sh_clean or "_common.sh" in sh_clean:
+        env_path = os.path.join(kit, "lanes/lanes.env")
+        if is_regular_file(env_path):
+            _, _, _ = parse_shell_file("lanes/lanes.env")
+            env_mk = "\n".join(mk for _, _, mk in SHELL_PARSE_CACHE["lanes/lanes.env"][0])
+            for m in re.finditer(r"(?<![A-Za-z0-9_-])(?:return|exit)\s+(\d+)\b", env_mk):
+                codes.add(int(m.group(1)))
+
     non_empty = [mk.strip() for _, _, mk in sh_lines if mk.strip()]
     if non_empty:
         last_stmt = non_empty[-1]
         if not re.match(r"^(?:exit|exec)\b", last_stmt) and "exec " not in last_stmt:
             codes.add(0)
 
-    if detach_py:
-        codes |= extract_py_exits(detach_py)
+    for _, py_src in embedded_py:
+        if "argv" in py_src or "sys.exit" in py_src:
+            codes |= extract_py_ast_exits(py_src)
 
-    # exec / 委譲先スクリプトの終了コード合流
     delegated = set()
     for m in re.finditer(
         r"""exec\s+(?:/bin/)?(?:zsh|bash|python3)\b[^\n]*?(?:\$LANES_DIR|\$SCRIPT_DIR|\$\{0:A:h\})/([A-Za-z0-9_.-]+\.(?:sh|py))""",
@@ -569,112 +888,444 @@ def extract_entry_exits(rel, visited=None):
     return codes
 
 
-# ---- 4. 記録の語（record）の前向き検査 ----
-def extract_writer_text(rel):
-    """コメント・docstring・純粋な読み取り比較単文を除いた、書き出し・代入側のコード全文を返す。"""
+def verify_state_code_pairing_in_source(ent_rel, code, token):
+    """状態語 token が入口（または "$@" 委譲先 .py）の分岐リテラルにある場合、同じ制御分岐節に code が対応していることを確かめる。"""
+    if not token:
+        return True
+    targets = [ent_rel, *find_passthrough_delegates(ent_rel)]
+    for rel in targets:
+        path = os.path.join(kit, rel)
+        if not is_regular_file(path):
+            continue
+        if rel.endswith(".py"):
+            raw = open(path, encoding="utf-8").read()
+            if token not in raw:
+                continue
+            try:
+                tree = ast.parse(raw)
+            except SyntaxError:
+                continue
+            # token を文字列定数として持つ最小の文（Assign / Return / Expr）またはその直近の複数文ブロックに code があるか
+            matched_stmts = []
+            for parent in ast.walk(tree):
+                body = getattr(parent, "body", None)
+                orelse = getattr(parent, "orelse", None)
+                for suite in (body, orelse):
+                    if not isinstance(suite, list):
+                        continue
+                    suite_src = "\n".join(ast.get_source_segment(raw, s) or "" for s in suite)
+                    # 子ブロック（内側の if 等）を除いた直接の文だけで見る
+                    direct_src = "\n".join(
+                        ast.get_source_segment(raw, s) or ""
+                        for s in suite
+                        if not isinstance(s, (ast.If, ast.For, ast.While, ast.FunctionDef, ast.Try))
+                    )
+                    if token in direct_src:
+                        matched_stmts.append(direct_src if re.search(r"\b\d+\b", direct_src) else suite_src)
+            if matched_stmts:
+                if not any(re.search(rf"(?<![A-Za-z0-9_]){code}(?![A-Za-z0-9_])", seg) for seg in matched_stmts):
+                    return False
+        else:
+            sh_lines, _, _ = parse_shell_file(rel)
+            sh_clean = "\n".join(cl for _, cl, _ in sh_lines)
+            if f'"{token}"' not in sh_clean and f"'{token}'" not in sh_clean and f'"{token} ' not in sh_clean:
+                continue
+            # if / then / elif / else / fi で節に分割し、出力・代入で token リテラルを持つ節に code があるか見る
+            segments = re.split(r"(?:^|[;\s])(?:if|then|elif|else|fi)(?:\s|;|$)", sh_clean, flags=re.M)
+            cand_segs = []
+            for seg in segments:
+                # 条件比較式 [[ ... "$token" ... ]] だけの節は除外
+                non_cond = [
+                    c.strip()
+                    for c in split_clauses_outside_quotes(seg)
+                    if c.strip() and not re.match(r"^(?:!\s*)*(?:\[\[|\[)(?:\s|$)", c.strip())
+                ]
+                joined = " ; ".join(non_cond)
+                if (
+                    f'"{token}"' in joined
+                    or f"'{token}'" in joined
+                    or re.search(rf'"{re.escape(token)}(?:\s|")', joined)
+                ):
+                    cand_segs.append(joined)
+            if cand_segs:
+                # 節の中に明示の整数（exit N または var=N）がある場合は code と一致する節が少なくとも 1 つ必要
+                segs_with_int = [s for s in cand_segs if re.search(r"(?:\bexit\s+|=)\d+\b", s)]
+                if segs_with_int and not any(
+                    re.search(rf"(?:\bexit\s+|=){code}\b", s) for s in segs_with_int
+                ):
+                    return False
+    return True
+
+
+TEST_CLEAN_CACHE = {}
+
+
+def read_test_non_comment(test_rel):
+    if test_rel in TEST_CLEAN_CACHE:
+        return TEST_CLEAN_CACHE[test_rel]
+    path = os.path.join(kit, test_rel)
+    if not is_regular_file(path):
+        TEST_CLEAN_CACHE[test_rel] = None
+        return None
+    out = []
+    for line in open(path, encoding="utf-8").read().splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        out.append(line)
+    txt = "\n".join(out)
+    TEST_CLEAN_CACHE[test_rel] = txt
+    return txt
+
+
+# ---- 4. 記録の語（record）の書き出し文・キー境界検査 ----
+def token_boundary_regex(token):
+    start_b = r"(?:^|(?<=[\s\"'`]))"
+    if token.endswith(("=", ":")):
+        end_b = r""
+    elif token.startswith("## "):
+        end_b = r"(?:$|(?=[\s（(\"']))"
+    else:
+        end_b = r"(?:$|(?=[\s\"'`);]))"
+    return re.compile(start_b + re.escape(token) + end_b, re.M)
+
+
+def collect_py_ast_print_strings(py_src):
+    """Python AST から print(...)（stderr 除外）で実際に出力される文字列式（参照変数の右辺値・文字列連結を含む）を抽出する。"""
+    try:
+        tree = ast.parse(py_src)
+    except SyntaxError:
+        return ""
+
+    var_exprs = {}
+
+    def record_assign(name, val_node):
+        var_exprs.setdefault(name, []).append(val_node)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    record_assign(t.id, node.value)
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            record_assign(node.target.id, node.value)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in ("append", "extend") and isinstance(node.func.value, ast.Name) and node.args:
+                record_assign(node.func.value.id, node.args[0])
+
+    def eval_strings(expr, depth=0, seen_vars=None):
+        if depth > 8 or expr is None:
+            return []
+        if seen_vars is None:
+            seen_vars = set()
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+            return [expr.value]
+        if isinstance(expr, ast.JoinedStr):
+            parts = [""]
+            for v in expr.values:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    parts = [p + v.value for p in parts]
+                else:
+                    parts = [p + "{}" for p in parts]
+            return parts
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+            lefts = eval_strings(expr.left, depth + 1, seen_vars) or [""]
+            rights = eval_strings(expr.right, depth + 1, seen_vars) or [""]
+            return [l + r for l in lefts[:8] for r in rights[:8]]
+        if isinstance(expr, ast.IfExp):
+            return eval_strings(expr.body, depth + 1, seen_vars) + eval_strings(expr.orelse, depth + 1, seen_vars)
+        if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+            res = []
+            for e in expr.elts:
+                res.extend(eval_strings(e, depth + 1, seen_vars))
+            return res
+        if isinstance(expr, ast.ListComp):
+            return eval_strings(expr.elt, depth + 1, seen_vars)
+        if isinstance(expr, ast.Call):
+            res = []
+            if isinstance(expr.func, ast.Attribute):
+                # "\n".join(out) や output.rstrip()
+                res.extend(eval_strings(expr.func.value, depth + 1, seen_vars))
+            for a in expr.args:
+                res.extend(eval_strings(a, depth + 1, seen_vars))
+            return res
+        if isinstance(expr, ast.Name) and expr.id not in seen_vars:
+            res = []
+            next_seen = seen_vars | {expr.id}
+            for rhs in var_exprs.get(expr.id, []):
+                res.extend(eval_strings(rhs, depth + 1, next_seen))
+            return res
+        return []
+
+    printed = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print":
+            is_stderr = False
+            for kw in node.keywords:
+                if kw.arg == "file":
+                    seg = ast.get_source_segment(py_src, kw.value) or ""
+                    if "stderr" in seg:
+                        is_stderr = True
+            if is_stderr:
+                continue
+            for arg in node.args:
+                printed.extend(eval_strings(arg))
+    return "\n".join(printed)
+
+
+def split_words_outside_quotes(s):
+    words = []
+    cur = []
+    in_sq = in_dq = esc = False
+    for ch in s:
+        if esc:
+            cur.append(ch)
+            esc = False
+            continue
+        if ch == "\\" and not in_sq:
+            cur.append(ch)
+            esc = True
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            cur.append(ch)
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            cur.append(ch)
+            continue
+        if ch in (" ", "\t") and not in_sq and not in_dq:
+            if cur:
+                words.append("".join(cur))
+                cur = []
+            continue
+        cur.append(ch)
+    if cur:
+        words.append("".join(cur))
+    return words
+
+
+def unquote_shell_rhs(rhs):
+    s = rhs.strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+        return s[1:-1]
+    return s
+
+
+def extract_writer_output_text(rel):
+    """コメント・比較式・stderr・内部 .lane リダイレクト・未出力の代入や左辺名を除き、実際の出力文に届く文字列だけを返す。"""
     path = os.path.join(kit, rel)
     if not is_regular_file(path):
         return None
     if rel.endswith(".py"):
-        raw = open(path, encoding="utf-8").read()
-        out = []
-        in_doc = False
-        doc_delim = None
-        for line in raw.splitlines():
-            s = line.strip()
-            if not in_doc:
-                if s.startswith("#"):
-                    continue
-                if s.startswith(('"""', "'''")):
-                    delim = s[:3]
-                    if s.count(delim) == 1:
-                        in_doc = True
-                        doc_delim = delim
-                    continue
-                cl = strip_comment_outside_quotes(line)
-                if re.match(r"^(?:if|elif)\b", cl.strip()) and "print(" not in cl:
-                    continue
-                if any(fn in cl for fn in ("re.match(", "re.search(", "re.fullmatch(")):
-                    continue
-                out.append(cl)
-            else:
-                if doc_delim in s:
-                    in_doc = False
-        return "\n".join(out)
+        return collect_py_ast_print_strings(open(path, encoding="utf-8").read())
 
-    sh_lines, heredocs, detach_py = parse_shell_file(rel)
-    out = []
-    for _, cl, _ in sh_lines:
+    sh_lines, heredocs, embedded_py = parse_shell_file(rel)
+    var_rhs = {}      # var_name -> list of RHS strings (左辺の var_name= は含めない)
+    out_payloads = [] # 出力コマンドに渡された引数文字列のみ
+
+    for _, cl, mk in sh_lines:
+        # 内部メタファイル .lane への書き出しや macOS 通知 osascript の行は記録対象外
+        if re.search(r'>\s*"[^"]*\.lane"', cl) or "osascript" in mk:
+            continue
         for clause in split_clauses_outside_quotes(cl):
             cs = clause.strip()
             cs = re.sub(r"^(?:then|else|do|\{|\()\s+", "", cs)
+            cs = re.sub(r"\s*(?:\}|\))\s*$", "", cs).strip()
             if not cs:
                 continue
+            # 条件式は除外
             if re.match(r"^(?:if\s+|elif\s+|while\s+|!\s*)*(?:\[\[|\[)(?:\s|$)", cs):
                 continue
-            if re.match(r"^(?:grep|sed|awk|case)\b", cs):
+
+            # 変数代入の右辺収集（local a="$1" b="$2" のような複数宣言も語ごとに分割し、左辺の VAR= は一切入れない）
+            if not re.match(r"^(?:print|echo|printf|lanes_mark_done)\b", cs):
+                is_decl = bool(re.match(r"^(?:typeset|local|declare)\b", cs))
+                words = split_words_outside_quotes(cs)
+                if is_decl:
+                    for w in words[1:]:
+                        if w.startswith("-") or w.startswith("+"):
+                            continue
+                        mw = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", w, re.S)
+                        if mw:
+                            var_rhs.setdefault(mw.group(1), []).append(unquote_shell_rhs(mw.group(2)))
+                    continue
+                if words and all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", w, re.S) for w in words):
+                    for w in words:
+                        mw = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", w, re.S)
+                        if mw:
+                            var_rhs.setdefault(mw.group(1), []).append(unquote_shell_rhs(mw.group(2)))
+                    continue
+
+            # 標準エラーへのリダイレクト付き単文は除外
+            cs_mk = mask_quotes(cs)
+            if re.search(r"(?:^|\s)(?:1?>&2|2>&1\s+>&2)\b", cs_mk):
                 continue
-            if re.match(r"^[^=()]+?\)\s*$", cs):
+
+            # リダイレクト部分を末尾から除去したコマンド本体
+            cs_no_redir = re.sub(r"""\s+\d*>>?\s*(?:"[^"]*"|'[^']*'|\S+)\s*$""", "", cs).strip()
+
+            # 1) lanes_mark_done <rc> <verdict> [<note>] -> 第 2 引数（verdict）が出力対象
+            if re.match(r"^lanes_mark_done\s+", cs_no_redir):
+                m_md = re.match(
+                    r"""^lanes_mark_done\s+(?:"[^"]*"|'[^']*'|\S+)\s+("[^"]*"|'[^']*'|\S+)""",
+                    cs_no_redir,
+                )
+                if m_md:
+                    out_payloads.append(unquote_shell_rhs(m_md.group(1)))
                 continue
-            out.append(cs)
+
+            # 2) print / echo / printf（-u2 / -ru2 / -u <fd> のログ・エラー出力は除外）
+            m_pr = re.match(r"^(print|echo|printf)\b(.*)$", cs_no_redir, re.S)
+            if m_pr:
+                cmd, rest = m_pr.group(1), m_pr.group(2).strip()
+                if cmd == "print":
+                    if re.match(r"^-(?:[A-Za-z]*u2\b|u\s)", rest):
+                        continue
+                    while True:
+                        m_fl = re.match(r"^-(?:[rnl]+|-)\s+(.*)$", rest, re.S)
+                        if not m_fl:
+                            break
+                        rest = m_fl.group(1).strip()
+                elif cmd == "echo":
+                    while True:
+                        m_fl = re.match(r"^-[neE]+\s+(.*)$", rest, re.S)
+                        if not m_fl:
+                            break
+                        rest = m_fl.group(1).strip()
+                out_payloads.append(unquote_shell_rhs(rest))
+
+    # cat ヒアドキュメント本体
     for _, hdr, body in heredocs:
-        if re.search(r"\bcat\s+<<", hdr):
-            out.extend(l for _, l in body)
-        elif any(k in hdr for k in ("python", "PYTHON", "LANES_PY", '"$py"', "<<'PY", "<<PY")):
-            for _, bl in body:
-                if bl.lstrip().startswith("#"):
-                    continue
-                bcl = strip_comment_outside_quotes(bl)
-                if re.match(r"^(?:if|elif)\b", bcl.strip()) and "print(" not in bcl:
-                    continue
-                out.append(bcl)
-    for _, pl in detach_py:
-        if not pl.lstrip().startswith("#"):
-            out.append(strip_comment_outside_quotes(pl))
-    return "\n".join(out)
+        if re.search(r"\bcat\s+<<", hdr) and ">&2" not in mask_quotes(hdr):
+            out_payloads.extend(l for _, l in body)
+
+    # 埋め込み Python の print 出力（stderr 除外）
+    for _, py_src in embedded_py:
+        py_out = collect_py_ast_print_strings(py_src)
+        if py_out:
+            out_payloads.append(py_out)
+
+    # 出力引数から参照されている変数（$VAR / ${VAR...}）の右辺値だけを展開合流（最大 2 段）
+    referenced_vars = set()
+    for p in list(out_payloads):
+        for m in re.finditer(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:[:#%/-][^}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))", p):
+            referenced_vars.add(m.group(1) or m.group(2))
+    for _ in range(2):
+        added = set()
+        for v in referenced_vars:
+            for rhs in var_rhs.get(v, []):
+                out_payloads.append(rhs)
+                for m in re.finditer(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:[:#%/-][^}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))", rhs):
+                    cand = m.group(1) or m.group(2)
+                    if cand not in referenced_vars:
+                        added.add(cand)
+        if not added:
+            break
+        referenced_vars |= added
+
+    return "\n".join(out_payloads)
 
 
 # ---- 実行 ----
-check_settings()
+check_settings_and_envs()
 
-entry_opts_cache = {}
+entry_own_opts = {}
+entry_all_opts = {}
 entry_exits_cache = {}
+
 for ent, lineno in entries.items():
-    if not is_regular_file(os.path.join(kit, ent)):
+    ent_path = os.path.join(kit, ent)
+    if not is_regular_file(ent_path):
         fail(f"{compat_rel}:{lineno}", f"entry {ent}", "入口のファイルが通常のファイルとして存在しない")
         continue
-    entry_opts_cache[ent] = extract_entry_options(ent)
+    if not is_executable_regular_file(ent_path):
+        fail(f"{compat_rel}:{lineno}", f"entry {ent}", "入口のファイルに実行権限が無い")
+        continue
+    own = extract_file_own_options(ent)
+    entry_own_opts[ent] = own
+    combined = dict(own)
+    for d_rel in find_passthrough_delegates(ent):
+        for opt, loc in extract_file_own_options(d_rel).items():
+            combined.setdefault(opt, loc)
+    entry_all_opts[ent] = combined
     entry_exits_cache[ent] = extract_entry_exits(ent)
 
-for (ent, opt), (lineno, is_int) in options.items():
+for (ent, opt), (lineno, is_int, receivers) in options.items():
     kind_label = "internal option" if is_int else "option"
+    item_label = f"{kind_label} {ent} {opt}"
     if ent not in entries:
-        fail(f"{compat_rel}:{lineno}", f"{kind_label} {ent} {opt}", f"{ent} が entry に登録されていない")
+        fail(f"{compat_rel}:{lineno}", item_label, f"{ent} が entry に登録されていない")
         continue
-    if ent in entry_opts_cache and opt not in entry_opts_cache[ent]:
-        fail(f"{compat_rel}:{lineno}", f"{kind_label} {ent} {opt}", f"{ent} の引数解釈箇所に {opt} が無い")
+    if ent not in entry_own_opts:
+        continue
+    passthroughs = set(find_passthrough_delegates(ent))
+    if not receivers:
+        if opt not in entry_own_opts[ent]:
+            fail(f"{compat_rel}:{lineno}", item_label, f"{ent} の引数解釈箇所に {opt} が無い")
+    else:
+        # 丸ごと "$@" 委譲でない振り分け入口は、入口自身も opt を受け取っている必要がある
+        if not (set(receivers) <= passthroughs) and opt not in entry_own_opts[ent]:
+            fail(f"{compat_rel}:{lineno}", item_label, f"入口 {ent} 自身の引数解釈箇所に {opt} が無い")
+        for recv in receivers:
+            recv_path = os.path.join(kit, recv)
+            if not is_regular_file(recv_path):
+                fail(f"{compat_rel}:{lineno}", item_label, f"受け手のファイル {recv} が通常のファイルとして存在しない")
+                continue
+            if recv in passthroughs and recv not in find_passthrough_delegates(ent):
+                fail(f"{compat_rel}:{lineno}", item_label, f"{ent} から {recv} への引数委譲が無い")
+                continue
+            recv_opts = extract_file_own_options(recv)
+            if opt not in recv_opts:
+                fail(f"{compat_rel}:{lineno}", item_label, f"受け手 {recv} の引数解釈箇所に {opt} が無い")
 
-for ent, found_opts in entry_opts_cache.items():
+for ent, found_opts in entry_all_opts.items():
     for opt, (src_rel, src_line) in sorted(found_opts.items()):
         if (ent, opt) not in options:
-            fail(f"{src_rel}:{src_line}", f"option {ent} {opt}", "入口が解釈するオプションが docs/compatibility.md の option / internal に無い")
+            fail(f"{src_rel}:{src_line}", f"option {ent} {opt}", "入口（または委譲先）が解釈するオプションが docs/compatibility.md の option / internal に無い")
 
-for (ent, code), lineno in exits.items():
+for (ent, code), (lineno, test_rel, tok) in exits.items():
+    item_label = f"exit {ent} {code}"
     if ent not in entries:
-        fail(f"{compat_rel}:{lineno}", f"exit {ent} {code}", f"{ent} が entry に登録されていない")
+        fail(f"{compat_rel}:{lineno}", item_label, f"{ent} が entry に登録されていない")
         continue
     if ent in entry_exits_cache and code not in entry_exits_cache[ent]:
-        fail(f"{compat_rel}:{lineno}", f"exit {ent} {code}", f"{ent} に終了コード {code} で終わる経路が無い")
+        fail(f"{compat_rel}:{lineno}", item_label, f"{ent} に終了コード {code} で終わる経路が無い")
+        continue
+    if ent in entry_exits_cache and tok and not verify_state_code_pairing_in_source(ent, code, tok):
+        fail(f"{compat_rel}:{lineno}", item_label, f"{ent} の '{tok}' を扱う分岐が終了コード {code} と対応していない")
+        continue
+    t_txt = read_test_non_comment(test_rel)
+    if t_txt is None:
+        fail(f"{compat_rel}:{lineno}", item_label, f"振る舞いを守るテスト {test_rel} が通常のファイルとして存在しない")
+        continue
+    ent_base = os.path.basename(ent)
+    if ent_base not in t_txt:
+        fail(f"{compat_rel}:{lineno}", item_label, f"テスト {test_rel} が {ent_base} を呼んでいない")
+        continue
+    if code > 0 and not re.search(rf"(?<![A-Za-z0-9_]){code}(?![A-Za-z0-9_])", t_txt):
+        fail(f"{compat_rel}:{lineno}", item_label, f"テスト {test_rel} に終了コード {code} の検証が見当たらない")
+        continue
+    if tok and tok not in t_txt:
+        fail(f"{compat_rel}:{lineno}", item_label, f"テスト {test_rel} に状態の語 '{tok}' の検証が見当たらない")
+
+for lineno, beh_id, test_rel, tok in behaviors:
+    item_label = f"behavior {beh_id}"
+    t_txt = read_test_non_comment(test_rel)
+    if t_txt is None:
+        fail(f"{compat_rel}:{lineno}", item_label, f"振る舞いを守るテスト {test_rel} が通常のファイルとして存在しない")
+        continue
+    if tok not in t_txt:
+        fail(f"{compat_rel}:{lineno}", item_label, f"テスト {test_rel} に '{tok}' の検証が見当たらない")
 
 writer_cache = {}
 for lineno, rel, token in records:
     if rel not in writer_cache:
-        writer_cache[rel] = extract_writer_text(rel)
+        writer_cache[rel] = extract_writer_output_text(rel)
     text = writer_cache[rel]
     if text is None:
         fail(f"{compat_rel}:{lineno}", f"record {rel} {token}", f"名指ししたファイル {rel} が通常のファイルとして存在しない")
-    elif token not in text:
-        fail(f"{compat_rel}:{lineno}", f"record {rel} {token}", f"{rel} の出力・代入コードに '{token}' が無い")
+    elif not token_boundary_regex(token).search(text):
+        fail(f"{compat_rel}:{lineno}", f"record {rel} {token}", f"{rel} の書き出し文にキー境界一致の '{token}' が無い")
 
 if errors:
     for e in errors:
@@ -682,8 +1333,8 @@ if errors:
     sys.exit(1)
 
 print(
-    f"OK: settings={len(settings)} entries={len(entries)} "
-    f"options={len(options)} exits={len(exits)} records={len(records)}"
+    f"OK: settings={len(settings)} envs={len(envs)} entries={len(entries)} "
+    f"options={len(options)} exits={len(exits)} records={len(records)} behaviors={len(behaviors)}"
 )
 PY
 }
@@ -698,66 +1349,197 @@ if (( $# == 1 )); then
   exit 0
 fi
 
-# 1. 現在のキットで前向き・逆向きの契約検査がすべて通ること
+# 1. 現在のキットでベースライン・前向き・逆向きの契約検査がすべて通ること
 summary="$(check_kit "${TARGET_KIT}")" || exit 1
-pass "現在のキットが docs/compatibility.md の契約と一致（${summary}）"
+pass "現在のキットが docs/compatibility.md・compat-baseline.txt の契約と一致（${summary}）"
 
-# 2. 外すと赤になることを確かめる（一時フォルダに検査対象だけを写し、種類ごとに 1 つずつ壊して赤と 1 行の理由を見る）
+# 2. 検査器自体の破壊試験（小さな固定見本キットを一時フォルダに作り、本体コードの内部整形に依存せず全検査軸の赤・緑を確かめる）
 scratch_base="${LANES_SCRATCH:-${TMPDIR:-}}"
 [[ -n "${scratch_base}" && -d "${scratch_base}" ]] || die_test "LANES_SCRATCH か TMPDIR の既存ディレクトリが必要"
 M="$(mktemp -d "${scratch_base%/}/compat-contract.XXXXXX")"
 trap 'st=$?; (( st != 0 )) || rm -rf -- "${M}"' EXIT
 
-copy_kit_subset() {
+build_sample_kit() {
   local dst="$1"
-  mkdir -p "${dst}/docs" "${dst}/lanes/hooks"
-  cp "${TARGET_KIT}/install.sh" "${TARGET_KIT}/selftest.sh" "${dst}/"
-  cp "${TARGET_KIT}/docs/"*.md "${dst}/docs/"
-  cp "${TARGET_KIT}/lanes/"*.sh "${TARGET_KIT}/lanes/"*.zsh "${TARGET_KIT}/lanes/"*.py "${TARGET_KIT}/lanes/lanes.env" "${dst}/lanes/"
-  cp "${TARGET_KIT}/lanes/hooks/"*.sh "${dst}/lanes/hooks/"
+  mkdir -p "${dst}/docs" "${dst}/lanes/tests"
+  cat > "${dst}/docs/config.md" <<'EOF'
+| キー | 既定 | 意味 |
+|---|---|---|
+| `LANES_TOOLS` | `claude` | 道具 |
+EOF
+  cat > "${dst}/lanes/lanes.env" <<'EOF'
+LANES_TOOLS="${LANES_TOOLS:-claude}"
+EOF
+  cat > "${dst}/lanes/_common.sh" <<'EOF'
+lanes_die() { print -ru2 -- "ERROR: $*"; exit 2; }
+write_pid() {
+  local logdir="$1" pid="123" lane="sample"
+  typeset -g PID_BODY="pid=$$
+lane=$lane
+child_pid=$pid"
+  print -r -- "$PID_BODY" > "$logdir/a.pid"
+  { print -r -- "lane=sample"; } > "$2/.lane"
+}
+export_scratch() {
+  typeset -gx LANES_SCRATCH="$1"
+}
+EOF
+  cat > "${dst}/lanes/run-entry.sh" <<'EOF'
+#!/bin/zsh -f
+LANES_DIR="${0:A:h}"; source "$LANES_DIR/_common.sh"
+embed_py_helper() { print -r -- '
+import sys
+if sys.argv[1:2] == ["--embedded"]:
+    sys.exit(0)
+' }
+while (( $# )); do
+  case "$1" in
+    --dry-run) shift ;;
+    --verify) shift 2 ;;
+    *) break ;;
+  esac
+done
+if [[ "${1:-}" == "run" ]]; then
+  st_word="RUNNING"; rc_out=10
+else
+  st_word="DONE"; rc_out=0
+fi
+printf '%-8s\n' "$st_word"
+exit $rc_out
+EOF
+  cat > "${dst}/lanes/run-worker.sh" <<'EOF'
+#!/bin/zsh -f
+while (( $# )); do
+  case "$1" in
+    --verify) shift 2 ;;
+    *) break ;;
+  esac
+done
+exit 0
+EOF
+  cat > "${dst}/lanes/watch-entry.sh" <<'EOF'
+#!/bin/zsh -f
+exec python3 -B "${0:A:h}/watch_core.py" "$@"
+EOF
+  cat > "${dst}/lanes/watch_core.py" <<'EOF'
+import argparse
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--check", action="store_true")
+    parser.parse_args()
+    msg = "WAKE: ok"
+    print(msg)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+EOF
+  chmod +x "${dst}/lanes/run-entry.sh" "${dst}/lanes/run-worker.sh" "${dst}/lanes/watch-entry.sh"
+  cat > "${dst}/lanes/tests/test-sample.sh" <<'EOF'
+#!/bin/zsh -f
+# LANES_TOOLS=override で環境変数が設定ファイルに勝つ
+out="$(LANES_TOOLS=override zsh -f lanes/run-entry.sh run)"; rc=$?
+[[ $rc == 10 && "$out" == RUNNING* ]]
+out2="$(zsh -f lanes/run-entry.sh)"; rc2=$?
+[[ $rc2 == 0 && "$out2" == DONE* ]]
+zsh -f lanes/watch-entry.sh --check
+EOF
+  cat > "${dst}/lanes/tests/compat-baseline.txt" <<'EOF'
+setting LANES_TOOLS
+behavior env-override lanes/tests/test-sample.sh LANES_TOOLS=override
+env lanes/_common.sh LANES_SCRATCH
+entry lanes/run-entry.sh
+option lanes/run-entry.sh --dry-run
+option lanes/run-entry.sh --verify lanes/run-worker.sh
+option lanes/run-entry.sh --embedded
+exit lanes/run-entry.sh 0 lanes/tests/test-sample.sh DONE
+exit lanes/run-entry.sh 10 lanes/tests/test-sample.sh RUNNING
+entry lanes/watch-entry.sh
+option lanes/watch-entry.sh --check lanes/watch_core.py
+exit lanes/watch-entry.sh 0 lanes/tests/test-sample.sh
+record lanes/_common.sh pid=
+record lanes/_common.sh child_pid=
+record lanes/run-entry.sh RUNNING
+record lanes/run-entry.sh DONE
+record lanes/watch_core.py WAKE:
+EOF
+  {
+    print -r -- '# 見本'
+    print -r -- '```contract'
+    cat "${dst}/lanes/tests/compat-baseline.txt"
+    print -r -- '```'
+  } > "${dst}/docs/compatibility.md"
 }
 
-copy_kit_subset "${M}/base"
-check_kit "${M}/base" >/dev/null || die_test "写した直後の未変更キットで赤になった"
+S="${M}/sample"
+build_sample_kit "${S}"
+check_kit "${S}" >/dev/null || die_test "未変更の見本キットで赤になった"
 
-assert_red_with_edit() {
-  local case_name="$1" rel_file="$2" expected_substr="$3" py_edit="$4"
-  local target="${M}/base/${rel_file}" backup="${M}/backup" out_file="${M}/${case_name}.err" rc=0
-  cp "${target}" "${backup}"
-  "${PY_BIN}" -I -c "${py_edit}" "${target}"
-  check_kit "${M}/base" >/dev/null 2>"${out_file}" || rc=$?
-  cp "${backup}" "${target}"
-  rm -f "${backup}"
+assert_sample_red() {
+  local case_name="$1" expected_substr="$2"
+  shift 2
+  local work="${M}/case-${case_name}" out_file="${M}/${case_name}.err" rc=0
+  cp -R "${S}" "${work}"
+  "$@" "${work}"
+  check_kit "${work}" >/dev/null 2>"${out_file}" || rc=$?
+  rm -rf -- "${work}"
   (( rc == 1 )) || { cat "${out_file}" >&2; die_test "壊した場面（${case_name}）で赤（exit 1）にならない（rc=${rc}）"; }
   grep -q '^FAIL \[' "${out_file}" && grep -qF -- "${expected_substr}" "${out_file}" \
     || { cat "${out_file}" >&2; die_test "壊した場面（${case_name}）の理由行に '${expected_substr}' が無い"; }
   pass "外すと赤になる（${case_name}）: $(grep -m1 '^FAIL \[' "${out_file}")"
 }
 
-# 壊す 1: 設定キーの名前を変える（lanes/lanes.env の LANES_TOOLS を別名に変える。_common.sh に参照が残っていても赤になること）
-assert_red_with_edit "mut-setting" "lanes/lanes.env" "setting LANES_TOOLS:" \
-  'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("LANES_TOOLS","LANES_TOOL_LIST"); open(p,"w",encoding="utf-8").write(s)'
+# 1) 設定キーの名前を変える / 固定代入にして上書きを壊す
+mut_setting_rename() { "${PY_BIN}" -I -c 'import sys; p=sys.argv[1]+"/lanes/lanes.env"; open(p,"w").write("LANES_TOOL_LIST=\"${LANES_TOOL_LIST:-claude}\"\n")' "$1"; }
+assert_sample_red "setting-rename" "setting LANES_TOOLS:" mut_setting_rename
 
-# 壊す 2: オプションを消す（lanes/run-impl.sh の引数解釈から --verify を消す。usage 文字列に残っていても赤になること）
-assert_red_with_edit "mut-opt-del" "lanes/run-impl.sh" "option lanes/run-impl.sh --verify:" \
-  'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("--verify|--allow-path)","--allow-path)"); open(p,"w",encoding="utf-8").write(s)'
+mut_setting_fixed() { "${PY_BIN}" -I -c 'import sys; p=sys.argv[1]+"/lanes/lanes.env"; open(p,"w").write("LANES_TOOLS=\"claude\"\n")' "$1"; }
+assert_sample_red "setting-no-override" "setting LANES_TOOLS:" mut_setting_fixed
 
-# 壊す 3: 記録の語を変える（lanes/lanes-status.sh の書き出し state="DONE" を変える。比較式に DONE が残っていても赤になること）
-assert_red_with_edit "mut-record" "lanes/lanes-status.sh" "record lanes/lanes-status.sh DONE:" \
-  'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("state=\"DONE\"","state=\"FINISHED\""); open(p,"w",encoding="utf-8").write(s)'
+# 2) 入口のオプションを消す
+mut_opt_del() { "${PY_BIN}" -I -c 'import sys; p=sys.argv[1]+"/lanes/run-entry.sh"; s=open(p).read().replace("--dry-run) shift ;;\n",""); open(p,"w").write(s)' "$1"; }
+assert_sample_red "option-delete" "option lanes/run-entry.sh --dry-run:" mut_opt_del
 
-# 壊す 4: 約束していないオプションを足す（逆向き。シェルの case と Python 委譲の argparse の両方）
-assert_red_with_edit "mut-opt-add" "lanes/run-impl.sh" "option lanes/run-impl.sh --unlisted-flag:" \
-  'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("--dry-run)","--unlisted-flag) shift ;;\n    --dry-run)"); open(p,"w",encoding="utf-8").write(s)'
+# 3) 受け手のオプションだけを消す（入口はそのまま）
+mut_recv_opt_del() { "${PY_BIN}" -I -c 'import sys; p=sys.argv[1]+"/lanes/run-worker.sh"; s=open(p).read().replace("--verify)","--renamed-verify)"); open(p,"w").write(s)' "$1"; }
+assert_sample_red "receiver-option-delete" "option lanes/run-entry.sh --verify:" mut_recv_opt_del
 
-assert_red_with_edit "mut-opt-add-py" "lanes/lanes_watch.py" "option lanes/lanes-watch.sh --unlisted-watch:" \
-  'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("\"--check\"","\"--unlisted-watch\", action=\"store_true\")\n    parser.add_argument(\"--check\""); open(p,"w",encoding="utf-8").write(s)'
+# 4) 記録の語を変える（child_pid= や local pid= が同じファイルに残っていても pid= 消失で赤になること）
+mut_record_pid() { "${PY_BIN}" -I -c 'import sys; p=sys.argv[1]+"/lanes/_common.sh"; s=open(p).read().replace("pid=$$","parent=$$"); open(p,"w").write(s)' "$1"; }
+assert_sample_red "record-pid-boundary" "record lanes/_common.sh pid=:" mut_record_pid
 
-# 壊す 5: 終了コードを変える（lanes/lanes-status.sh の STALLED の code=11 を変える）および docs/config.md に未記載キーを足す（逆向き）
-assert_red_with_edit "mut-exit" "lanes/lanes-status.sh" "exit lanes/lanes-status.sh 11:" \
-  'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("code=11","code=99"); open(p,"w",encoding="utf-8").write(s)'
+# 5) 写し（compat-baseline.txt）にある行を文書から消す
+mut_baseline_drop() { "${PY_BIN}" -I -c 'import sys; p=sys.argv[1]+"/docs/compatibility.md"; s=open(p).read().replace("record lanes/watch_core.py WAKE:\n",""); open(p,"w").write(s)' "$1"; }
+assert_sample_red "baseline-line-removed" "record lanes/watch_core.py WAKE::" mut_baseline_drop
 
-assert_red_with_edit "mut-cfg-add" "docs/config.md" "setting LANES_UNLISTED_KEY:" \
-  'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read()+"\n| `LANES_UNLISTED_KEY` | 空 | 未記載のキー |\n"; open(p,"w",encoding="utf-8").write(s)'
+# 6) 入口の実行権限を外す
+mut_chmod_x() { chmod -x "$1/lanes/run-entry.sh"; }
+assert_sample_red "entry-not-executable" "entry lanes/run-entry.sh:" mut_chmod_x
+
+# 7) 約束していないオプションを足す（複数行の Python add_argument でも赤になること）
+mut_multiline_py_opt() { "${PY_BIN}" -I -c 'import sys; p=sys.argv[1]+"/lanes/watch_core.py"; s=open(p).read().replace("parser.parse_args()","parser.add_argument(\n        \"--unlisted-multi\",\n        action=\"store_true\",\n    )\n    parser.parse_args()"); open(p,"w").write(s)' "$1"; }
+assert_sample_red "unlisted-multiline-py-opt" "option lanes/watch-entry.sh --unlisted-multi:" mut_multiline_py_opt
+
+# 8) 振る舞いの約束が名指しするテストのファイルを消す / 状態と終了コードを入れ替える / env の export を消す
+mut_del_behavior_test() { rm -f "$1/lanes/tests/test-sample.sh"; }
+assert_sample_red "missing-behavior-test" "lanes/tests/test-sample.sh" mut_del_behavior_test
+
+mut_swap_status_exit() { "${PY_BIN}" -I -c 'import sys; p=sys.argv[1]+"/lanes/run-entry.sh"; s=open(p).read().replace("rc_out=10","rc_out=99").replace("rc_out=0","rc_out=10").replace("rc_out=99","rc_out=0"); open(p,"w").write(s)' "$1"; }
+assert_sample_red "swap-state-exit-code" "exit lanes/run-entry.sh 10:" mut_swap_status_exit
+
+mut_drop_env_export() { "${PY_BIN}" -I -c 'import sys; p=sys.argv[1]+"/lanes/_common.sh"; s=open(p).read().replace("typeset -gx LANES_SCRATCH","local LANES_SCRATCH"); open(p,"w").write(s)' "$1"; }
+assert_sample_red "drop-env-export" "env lanes/_common.sh LANES_SCRATCH:" mut_drop_env_export
+
+# 9) 中の関数の名前を変えるだけの直しでは緑のままであること
+W_GREEN="${M}/green-rename"
+cp -R "${S}" "${W_GREEN}"
+"${PY_BIN}" -I -c 'import sys; p=sys.argv[1]+"/lanes/run-entry.sh"; s=open(p).read().replace("embed_py_helper","renamed_internal_helper"); open(p,"w").write(s)' "${W_GREEN}"
+check_kit "${W_GREEN}" >/dev/null || die_test "内部関数名の改名だけで赤になった"
+rm -rf -- "${W_GREEN}"
+pass "内部関数名の改名だけでは緑のまま通る"
 
 print -r -- "PASS: ${count} 件"

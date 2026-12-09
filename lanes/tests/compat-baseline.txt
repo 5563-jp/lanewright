@@ -1,0 +1,198 @@
+# 1.x で維持する互換性の約束の一覧（docs/compatibility.md の contract 囲みの約束行の写し）。
+# 文書に約束を足す（1.x の拡張）のはよいが、ここにある行が文書から消えたら test-compat-contract.sh が赤になる。
+setting LANES_TOOLS
+setting LANES_COMMANDER
+setting LANES_BASE_BRANCH
+setting LANES_RUNS_ROOT
+setting LANES_ARCHIVE_ROOT
+setting LANES_SCRATCH_ROOT
+setting CLAUDE_BIN
+setting CODEX_BIN
+setting GEMINI_BIN
+setting CLAUDE_MODEL
+setting CODEX_MODEL
+setting GEMINI_MODEL
+setting CLAUDE_EFFORT
+setting CODEX_EFFORT
+setting GEMINI_EFFORT
+setting CLAUDE_IMPL_PERMISSION_MODE
+setting CLAUDE_IMPL_ALLOWED_TOOLS
+setting CODEX_IMPL_SANDBOX
+setting CODEX_REVIEW_SANDBOX
+setting CLAUDE_REVIEW_TOOLS
+setting CLAUDE_REVIEW_DENY
+setting GEMINI_REVIEW_DENY
+setting LANES_REVIEW_GEMINI_PCT
+setting LANES_REVIEW_REUSE_CHECKS
+setting LANES_REVIEW_REQUIRE_CHECKS
+setting LANES_CHECK_CMD
+setting LANES_SCREEN_QA_MAP
+setting LANES_VERCEL_PROJECT
+setting LANES_VERCEL_SCOPE
+setting LANES_GENERATED_EXTRA_DIRS
+setting LANES_STRIP_ENV_FILE
+setting LANES_REVIEW_MAX_ROUNDS
+setting LANES_CHECK_INTERVAL_MIN
+setting LANES_STALL_MINUTES
+setting LANES_NOTIFY
+setting LANES_PROMPT_MAX_BYTES
+setting LANES_DOWNLOADS_SCAN
+setting LANES_DETACH_QA
+setting LANES_CONF
+setting XDG_CONFIG_HOME
+behavior env-overrides-conf lanes/tests/test-config-export.sh LANES_VERCEL_PROJECT=other
+behavior conf-only-generated-extra-dirs lanes/tests/test-chk-run.sh LANES_GENERATED_EXTRA_DIRS="apps/*/dist"
+env lanes/chk-run.sh LANES_CHECK_PORT
+env lanes/chk-run.sh LANES_CHECK_OUTDIR
+env lanes/_common.sh LANES_SCRATCH
+env lanes/_common.sh TMPDIR
+env lanes/run-gemini-review.sh LANES_SCRATCH
+env lanes/run-gemini-review.sh TMPDIR
+entry install.sh
+option install.sh --dry-run
+option install.sh --uninstall
+exit install.sh 0 tests/test-install.sh
+entry selftest.sh
+option selftest.sh --profile
+option selftest.sh --test
+option selftest.sh --every-profile
+exit selftest.sh 0 tests/test-selftest-guard.sh
+exit selftest.sh 1 tests/test-selftest-guard.sh
+exit selftest.sh 2 tests/test-selftest-guard.sh
+entry lanes/lanes-doctor.sh
+option lanes/lanes-doctor.sh --quiet
+exit lanes/lanes-doctor.sh 0 lanes/tests/test-doctor.sh
+exit lanes/lanes-doctor.sh 2 lanes/tests/test-doctor.sh
+entry lanes/lanes-roles.sh
+option lanes/lanes-roles.sh --print
+option lanes/lanes-roles.sh --env
+exit lanes/lanes-roles.sh 0 lanes/tests/test-roles.sh
+exit lanes/lanes-roles.sh 2 lanes/tests/test-roles.sh
+entry lanes/run-impl.sh
+option lanes/run-impl.sh --engine
+option lanes/run-impl.sh --dry-run lanes/run-claude.sh lanes/run-gemini.sh
+option lanes/run-impl.sh --verify lanes/run-gemini.sh
+option lanes/run-impl.sh --allow-path lanes/run-gemini.sh
+option lanes/run-impl.sh --no-push lanes/run-gemini.sh
+exit lanes/run-impl.sh 0 lanes/tests/test-roles.sh
+entry lanes/run-review.sh
+option lanes/run-review.sh --mode lanes/run-codex-review.sh lanes/run-claude-review.sh lanes/run-gemini-review.sh
+option lanes/run-review.sh --base lanes/run-codex-review.sh lanes/run-claude-review.sh lanes/run-gemini-review.sh
+option lanes/run-review.sh --round lanes/run-codex-review.sh lanes/run-claude-review.sh lanes/run-gemini-review.sh
+option lanes/run-review.sh --force lanes/run-codex-review.sh lanes/run-claude-review.sh lanes/run-gemini-review.sh
+option lanes/run-review.sh --allow-missing-checks lanes/run-codex-review.sh lanes/run-claude-review.sh lanes/run-gemini-review.sh
+option lanes/run-review.sh --engine
+option lanes/run-review.sh --impl-engine
+option lanes/run-review.sh --dry-run lanes/run-codex-review.sh lanes/run-claude-review.sh lanes/run-gemini-review.sh
+exit lanes/run-review.sh 0 lanes/tests/test-roles.sh
+entry lanes/chk-run.sh
+option lanes/chk-run.sh --merge
+option lanes/chk-run.sh --force
+option lanes/chk-run.sh --query
+exit lanes/chk-run.sh 0 lanes/tests/test-chk-run.sh reuse=yes
+exit lanes/chk-run.sh 1 lanes/tests/test-chk-run.sh reuse=no
+exit lanes/chk-run.sh 2 lanes/tests/test-config-export.sh
+entry lanes/lanes-status.sh
+option lanes/lanes-status.sh --tail
+exit lanes/lanes-status.sh 0 lanes/tests/test-prompt-name.sh DONE
+exit lanes/lanes-status.sh 2 lanes/tests/test-strip-env.sh
+exit lanes/lanes-status.sh 10 lanes/tests/test-common-process.sh RUNNING
+exit lanes/lanes-status.sh 13 lanes/tests/test-prompt-name.sh FAILED
+exit lanes/lanes-status.sh 14 lanes/tests/test-prompt-name.sh NONE
+entry lanes/detach-run.sh
+option lanes/detach-run.sh --tmux
+option lanes/detach-run.sh --linger
+exit lanes/detach-run.sh 0 lanes/tests/test-detach-run-helper.sh
+exit lanes/detach-run.sh 2 lanes/tests/test-detach-run-helper.sh
+entry lanes/lanes-watch.sh
+option lanes/lanes-watch.sh --until-wake lanes/lanes_watch.py
+option lanes/lanes-watch.sh --interval lanes/lanes_watch.py
+option lanes/lanes-watch.sh --quick-interval lanes/lanes_watch.py
+option lanes/lanes-watch.sh --max-hours lanes/lanes_watch.py
+option lanes/lanes-watch.sh --check lanes/lanes_watch.py
+exit lanes/lanes-watch.sh 0 lanes/tests/test-lanes-watch.sh WATCH OK
+exit lanes/lanes-watch.sh 1 lanes/tests/test-lanes-watch.sh WATCH DEAD
+exit lanes/lanes-watch.sh 2 lanes/tests/test-lanes-watch.sh 既に実行中
+entry lanes/lanes-monitor.sh
+option lanes/lanes-monitor.sh --no-append
+option lanes/lanes-monitor.sh --reset
+option lanes/lanes-monitor.sh --allow-redeploy
+exit lanes/lanes-monitor.sh 0 lanes/tests/test-lanes-monitor.sh
+entry lanes/hooks/claude-stop-watch-guard.sh
+exit lanes/hooks/claude-stop-watch-guard.sh 0 lanes/tests/test-stop-guard.sh
+entry lanes/cleanup-after-merge.sh
+option lanes/cleanup-after-merge.sh --apply
+option lanes/cleanup-after-merge.sh --merged-commit
+exit lanes/cleanup-after-merge.sh 0 lanes/tests/test-cleanup-safety.sh
+exit lanes/cleanup-after-merge.sh 2 lanes/tests/test-cleanup-safety.sh
+exit lanes/cleanup-after-merge.sh 4 lanes/tests/test-cleanup-safety.sh
+exit lanes/cleanup-after-merge.sh 5 lanes/tests/test-cleanup-safety.sh
+exit lanes/cleanup-after-merge.sh 7 lanes/tests/test-cleanup-safety.sh
+exit lanes/cleanup-after-merge.sh 8 lanes/tests/test-cleanup-safety.sh
+entry lanes/after-develop-merge.sh
+option lanes/after-develop-merge.sh --apply lanes/cleanup-after-merge.sh
+option lanes/after-develop-merge.sh --skip-qa
+option lanes/after-develop-merge.sh --no-deps
+option lanes/after-develop-merge.sh --qa-prompt
+option lanes/after-develop-merge.sh --label
+option lanes/after-develop-merge.sh --repo
+option lanes/after-develop-merge.sh --main-checkout
+option lanes/after-develop-merge.sh --feature-head
+option lanes/after-develop-merge.sh --merged-commit lanes/cleanup-after-merge.sh
+exit lanes/after-develop-merge.sh 0 lanes/tests/test-cleanup-qa.sh
+entry lanes/run-qa.sh
+option lanes/run-qa.sh --dry-run
+exit lanes/run-qa.sh 0 lanes/tests/test-cleanup-qa.sh VERDICT: CLEAN
+entry lanes/prepare-screen-qa.sh
+option lanes/prepare-screen-qa.sh --url
+option lanes/prepare-screen-qa.sh --viewpoints
+exit lanes/prepare-screen-qa.sh 0 lanes/tests/test-fifo-writes.sh
+exit lanes/prepare-screen-qa.sh 2 lanes/tests/test-prepare-screen-qa.sh
+record lanes/_common.sh EXIT:
+record lanes/_common.sh finished=
+record lanes/_common.sh note=
+record lanes/_common.sh VERDICT: CLEAN
+record lanes/_common.sh VERDICT: NEEDS_FIX
+record lanes/_common.sh VERDICT: NONE
+record lanes/run-codex-review.sh VERDICT: CLEAN
+record lanes/run-codex-review.sh VERDICT: NEEDS_FIX
+record lanes/run-codex-review.sh VERDICT: NONE
+record lanes/run-claude-review.sh VERDICT: CLEAN
+record lanes/run-claude-review.sh VERDICT: NEEDS_FIX
+record lanes/run-claude-review.sh VERDICT: NONE
+record lanes/run-gemini-review.sh VERDICT: CLEAN
+record lanes/run-gemini-review.sh VERDICT: NEEDS_FIX
+record lanes/run-gemini-review.sh VERDICT: NONE
+record lanes/run-qa.sh VERDICT: CLEAN
+record lanes/run-qa.sh VERDICT: NEEDS_FIX
+record lanes/run-qa.sh VERDICT: NONE
+record lanes/run-codex.sh VERDICT: NEEDS_FIX
+record lanes/run-gemini.sh VERDICT: NONE
+record lanes/_common.sh pid=
+record lanes/_common.sh lane=
+record lanes/_common.sh worktree=
+record lanes/_common.sh child_pid=
+record lanes/run-claude.sh ## Claude 実装証跡
+record lanes/run-gemini.sh ## Gemini 実装証跡
+record lanes/run-codex.sh ## Codex 実装証跡
+record lanes/run-codex-review.sh ## Codex レビュー証跡
+record lanes/run-claude-review.sh ## Claude レビュー証跡
+record lanes/run-gemini-review.sh ## Gemini レビュー証跡
+record lanes/run-qa.sh ## QA レビュー証跡
+record lanes/lanes-status.sh RUNNING
+record lanes/lanes-status.sh STALLED
+record lanes/lanes-status.sh DONE
+record lanes/lanes-status.sh FAILED
+record lanes/lanes-status.sh DEAD
+record lanes/lanes-status.sh NONE
+record lanes/chk-run.sh reuse=yes
+record lanes/chk-run.sh reuse=no
+record lanes/chk-run.sh head=
+record lanes/lanes_monitor.py WAKE:
+record lanes/lanes_watch.py WAKE:
+record lanes/lanes_watch.py RE-ARM:
+record lanes/lanes-roles.sh LANES_PROFILE=
+record lanes/lanes-roles.sh LANES_ROLE_IMPL=
+record lanes/lanes-roles.sh LANES_ROLE_REVIEW=
+record lanes/lanes-roles.sh LANES_REVIEW_INDEPENDENT=
+record lanes/prepare-screen-qa.sh SCREEN_VERDICT:
