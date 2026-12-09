@@ -152,20 +152,6 @@ record lanes/_common.sh note=
 record lanes/_common.sh VERDICT: CLEAN
 record lanes/_common.sh VERDICT: NEEDS_FIX
 record lanes/_common.sh VERDICT: NONE
-record lanes/run-codex-review.sh VERDICT: CLEAN
-record lanes/run-codex-review.sh VERDICT: NEEDS_FIX
-record lanes/run-codex-review.sh VERDICT: NONE
-record lanes/run-claude-review.sh VERDICT: CLEAN
-record lanes/run-claude-review.sh VERDICT: NEEDS_FIX
-record lanes/run-claude-review.sh VERDICT: NONE
-record lanes/run-gemini-review.sh VERDICT: CLEAN
-record lanes/run-gemini-review.sh VERDICT: NEEDS_FIX
-record lanes/run-gemini-review.sh VERDICT: NONE
-record lanes/run-qa.sh VERDICT: CLEAN
-record lanes/run-qa.sh VERDICT: NEEDS_FIX
-record lanes/run-qa.sh VERDICT: NONE
-record lanes/run-codex.sh VERDICT: NEEDS_FIX
-record lanes/run-gemini.sh VERDICT: NONE
 record lanes/_common.sh pid=
 record lanes/_common.sh lane=
 record lanes/_common.sh worktree=

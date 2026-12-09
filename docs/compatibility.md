@@ -12,7 +12,7 @@
 
 - **変えない・消さない（2.0 まで維持）**: この文書で約束した設定キー、利用者のコマンドへ渡す環境変数、入口のパスと受け付けるオプション、終了コード、および記録の決まった行頭・キー・固定語。これらを壊す変更や削除は `2.0.0` でのみ行います。
 - **1.x の中で足してよいもの**: 新しい設定キー、新しい入口、既存の入口の新しい任意オプション、記録の新しいキーや行（既存のキーや固定語の意味を変えない追加）。足したときは、この文書と ```` ```contract ```` の一覧にも一緒に足します。
-- **守るテストが無いものは約束しない**: 約束の 1 行ずつに、それを守るテストがあります。**名前**（設定キー・利用者へ渡す環境変数・実行できる入口・オプションと受け手および渡す綴り・記録の語）は `lanes/tests/test-compat-contract.sh` がコードに対して確かめ、**振る舞い**（設定の上書きの優先順位・終了コードを返す条件）は `tests/`・`lanes/tests/` にある既存の振る舞いテストが `selftest.sh` で緑になることで確かめます。既存のテストで守られていない振る舞いや、書き込み先だけでは分岐を見分けられない出力は約束に入れず、第 5 節「約束しないもの（参考）」に載せます。名指しの振る舞いテストについては、そのファイルが実在して `selftest.sh` の対象（`tests/test-*.sh`・`lanes/tests/test-*.sh`）であることだけを契約テストで確かめ、テスト内部の値や数字は文字列検索しないため、名指しのテストそのものを弱める変更は意図的な変更としてレビューで見る線とします。また、既存の約束が一覧からうっかり消えないよう、`lanes/tests/compat-baseline.txt`（約束する行の写し）の全行がこの文書の一覧にあることもテストで確かめます。
+- **守るテストが無いものは約束しない**: 約束の 1 行ずつに、それを守るテストがあります。**名前**（設定キー・利用者へ渡す環境変数・実行できる入口・オプションと受け手および渡す綴り・記録の語）は `lanes/tests/test-compat-contract.sh` がコードに対して確かめ、**振る舞い**（設定の上書きの優先順位・終了コードを返す条件）は `tests/`・`lanes/tests/` にある既存の振る舞いテストが `selftest.sh` で緑になることで確かめます。`lanes/tests/test-compat-contract.sh` の役目は、約束した名前が**読む側の使う形で**ソースに残っていること（名前のうっかり変更の検出）だけに絞り、片方の枝だけの書き換え・ブロック内の 1 文だけの出力先変更・再監視通知の枝ごとの削除といった枝ごとの取りこぼしは名指しの振る舞いテストと人のレビューで確かめます（`.lanes/accepted-limitations.md` 参照）。既存のテストで守られていない振る舞いや、契約テストで守る手段が無い項目は約束に入れず、第 5 節「約束しないもの（参考）」に載せます。また、既存の約束が一覧からうっかり消えないよう、`lanes/tests/compat-baseline.txt`（約束する行の写し）の全行がこの文書の一覧にあることもテストで確かめます。
 
 ### ```` ```contract ```` 囲みの行の種類（全 7 種類の一覧）
 
@@ -24,8 +24,8 @@
 | `env <FILE> <NAME>` | 約束する | 利用者の確認コマンドやレーン内のコマンドへ `<FILE>` が渡す環境変数の名前 |
 | `entry <FILE>` | 約束する | 利用者が直接呼ぶ入口のパス（通常のファイルで実行権限があること） |
 | `option <ENTRY> <OPT> [<RECEIVER>...]` | 約束する | `<ENTRY>` が受け付けるオプション。中の台本へ渡すものは渡す側の綴りと実際に解釈する `<RECEIVER>` も並べて確かめる |
-| `exit <ENTRY> <CODE> <TEST_FILE>` | 約束する | `<ENTRY>` の終了コード `<CODE>` と、その条件を守っている既存のテスト `<TEST_FILE>` |
-| `record <FILE> <TOKEN>` | 約束する | `<FILE>` がその記録の書き込み先へ出す行頭・キー・固定語（同じ書き込み先へ書く文が複数ある場合はその全部にあることを確かめ、別ファイルに書き手がある語は全書き手を 1 行ずつ並べる） |
+| `exit <ENTRY> <CODE> <TEST_FILE>` | 約束する | `<ENTRY>` の終了コード `<CODE>` と、その条件を守っている既存のテスト `<TEST_FILE>`（契約テストは `<ENTRY>` の登録と `<TEST_FILE>` が実在する `selftest.sh` 対象であることだけを確かめる） |
+| `record <FILE> <TOKEN>` | 約束する | `<FILE>` が書き出す記録の行頭・キー・固定語（書き出す文字列が読む側の使う形で始まること、画面 QA の判定語は語全体が残っていることを確かめる） |
 | `internal setting <KEY>` / `internal option <ENTRY> <OPT> [<RECEIVER>...]` | **約束しない** | 未分類の追加を赤にする逆向き検査で「内部用」と分けるためだけに載せる行（外からは使わない） |
 
 ---
@@ -127,7 +127,7 @@ env lanes/run-gemini-review.sh TMPDIR
 | `lanes/run-review.sh` | `<worktree> <prompt.md> [label] [--mode auto\|full\|delta] [--base <sha\|branch>] [--round N] [--force] [--allow-missing-checks] [--engine codex\|gemini\|claude] [--impl-engine claude\|gemini\|codex] [--dry-run]` | `0` = 通常完走または同一 HEAD 再利用（合否は `.done` の `VERDICT:` で見る。ただし `--dry-run` の `0` は予定表示のみで今回の `.done`・判定を書かない。非 `0` は第 5 節の参考表） |
 | `lanes/chk-run.sh` | `<worktree> <port> <outdir> [--merge <ref>] [--force]` または `<worktree> --query` | 通常: `0` = 成功・省略 / `1` = 確認失敗・fetch/merge 失敗・入力変化 / `2` = 使い方・確認コマンド未設定・設定や出力先の誤り<br>`--query`: `0` = 使い回せる記録あり / `1` = 使い回せる記録なし / `2` = 使い方・設定の誤り（標準出力の行は第 5 節の参考） |
 | `lanes/lanes-status.sh` | `<worktree> [label] [--tail N]` | `0` = `DONE` / `2` = 使い方・設定の誤り / `10` = `RUNNING` / `13` = `FAILED` / `14` = `NONE`（全 6 状態の判定は出力行の先頭語を見る。`11`・`12` は第 5 節の参考表） |
-| `lanes/detach-run.sh` | `[--tmux <セッション名> [--linger <秒>]] <launch.log> <コマンド> [引数...]` | `0` = 切り離し起動完了（標準出力に pid を 1 行出す）/ `2` = 起動ログの名前はあるがコマンドが無い・`--tmux` の引数誤り・起動ログが通常ファイルでない・決め打ちの `python3` や `tmux` 不在・コマンド不在で起動せず拒否（引数なしや第 1 引数が空文字の `1` などは第 5 節の参考表） |
+| `lanes/detach-run.sh` | `[--tmux <セッション名> [--linger <秒>]] <launch.log> <コマンド> [引数...]` | `0` = 切り離し起動完了（標準出力に pid を 1 行出す）/ `2` = 起動ログの名前はあるがコマンドが無い（標準エラーが開いているとき）・決め打ちの `python3` 不在・コマンド不在で起動せず拒否（引数なし・起動ログ名が空・コマンド無しで標準エラーが閉じているときの `1` や、起動ログが普通のファイルでない場合の扱いなどは第 5 節の参考表） |
 | `lanes/lanes-watch.sh` | `[--until-wake] [--interval <秒>] [--quick-interval <秒>] [--max-hours <時間>]` または `--check` | 見張り: `0` = 変化を検知して終了（`--until-wake` で `WAKE:` を出したとき）または監視時間上限（`--max-hours`）到達 / `2` = 二重起動・引数・巡回失敗<br>`--check`: `0` = 見張りが動いており心拍も有効期限内 / `1` = 見張りが止まっているか心拍が期限切れ（再起動が必要）/ `2` = 引数・設定エラー |
 | `lanes/lanes-monitor.sh` | `[--no-append] [--reset] [--allow-redeploy]` | `0` = 巡回完了（変化があったときは 1 行目が `WAKE:` で始まる。変化なしの現在の表示や非 `0` は第 5 節の参考） |
 | `lanes/hooks/claude-stop-watch-guard.sh` | オプションなし（Claude Code の `Stop` フックとして標準入力に JSON を受ける） | `0` = 常に 0（止めるときは標準出力に `{"decision": "block", ...}` の JSON を出す） |
@@ -266,7 +266,7 @@ exit lanes/prepare-screen-qa.sh 2 lanes/tests/test-prepare-screen-qa.sh
 ### 4.1 終了の記録（`<worktree>/logs/<label>.done`）
 
 - `EXIT:<整数>`: ランチャの終了コード。
-- `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` / `VERDICT: NONE`: レビュー・QA・Codex 実装、および起動前の誤りや途中終了での判定行（Claude・Gemini の実装レーンが通常の手順まで進んだときの 2 行目は `EXIT:<整数>` です）。
+- `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` / `VERDICT: NONE`: レビュー・QA・Codex 実装、および起動前の誤りや途中終了での判定行（Claude・Gemini の実装レーンが通常の手順まで進んだときの 2 行目は `EXIT:<整数>` です。ランチャ別の出し分けは第 5 節の参考を参照してください）。
 - `finished=<日時>`: 終了時刻の行。
 - `note=<補足>`: 補足があるときに出る行。**`note=` の行頭があることだけを約束します**（中のキーや日本語文言は第 5 節の参考を参照してください）。
 
@@ -306,20 +306,6 @@ record lanes/_common.sh note=
 record lanes/_common.sh VERDICT: CLEAN
 record lanes/_common.sh VERDICT: NEEDS_FIX
 record lanes/_common.sh VERDICT: NONE
-record lanes/run-codex-review.sh VERDICT: CLEAN
-record lanes/run-codex-review.sh VERDICT: NEEDS_FIX
-record lanes/run-codex-review.sh VERDICT: NONE
-record lanes/run-claude-review.sh VERDICT: CLEAN
-record lanes/run-claude-review.sh VERDICT: NEEDS_FIX
-record lanes/run-claude-review.sh VERDICT: NONE
-record lanes/run-gemini-review.sh VERDICT: CLEAN
-record lanes/run-gemini-review.sh VERDICT: NEEDS_FIX
-record lanes/run-gemini-review.sh VERDICT: NONE
-record lanes/run-qa.sh VERDICT: CLEAN
-record lanes/run-qa.sh VERDICT: NEEDS_FIX
-record lanes/run-qa.sh VERDICT: NONE
-record lanes/run-codex.sh VERDICT: NEEDS_FIX
-record lanes/run-gemini.sh VERDICT: NONE
 record lanes/_common.sh pid=
 record lanes/_common.sh lane=
 record lanes/_common.sh worktree=
@@ -381,7 +367,7 @@ record lanes/prepare-screen-qa.sh SCREEN_VERDICT: NEEDS_FIX
 | `lanes/run-review.sh` | 入口または振り分け先の起動前拒否（`LANES_REVIEW_REQUIRE_CHECKS=1` の記録不足を含む）は `2`、`VERDICT: NONE`（完走せず・`result` イベント欠落・`is_error`・最終行不正）または子の回収未確認は `3`、実行中の作業ツリー・git 制御ファイルや管理フォルダ変更・Gemini 監査違反は `4`、実行中の `logs/` 差し替えは `5`、Gemini 無出力停止は `8`、シグナルは `129` / `130` / `143`。なお Claude・Codex CLI 自身が非 0 で終わったときは原則として**その終了コードをそのまま返す**（作業ツリー等の変更検出で `4` に上書きされる場合などを除く） |
 | `lanes/chk-run.sh` | 子孫プロセスの回収を確認できなかったとき、内部の監督役は標準出力に `check=3（…）` を表示しますが、**`chk-run.sh` 入口自身の終了コードは `fail=1` として `1` を返します**（外側から終了コード `3` を待っても検出できません）。シグナル終了は `129`（HUP）/ `143`（TERM） |
 | `lanes/lanes-status.sh` | `11` = `STALLED` / `12` = `DEAD`（複数 label 指定時は `14 > 13 > 12 > 11 > 10 > 0` の最大値。既存の自動テストで終了コード数値を検証していないため参考扱い。状態そのものは第 4.4 節の先頭語で判定してください） |
-| `lanes/detach-run.sh` | `1` = 引数なし・第 1 引数が空文字（`: "${1:?launch.log}"`）、または起動ログの親ディレクトリを作れない・参照できない / その他 = 切り離しに使う `python3` の入口自体が失敗したときの終了コード |
+| `lanes/detach-run.sh` | `1` = 引数なし・第 1 引数（起動ログ名）が空文字（`: "${1:?launch.log}"`）・起動ログの名前はあるがコマンドが無く標準エラーが閉じているとき・または起動ログの親ディレクトリを作れない・参照できないとき / `2` = 起動ログが普通のファイル（ハードリンクでないもの）でない場合の拒否（シンボリックリンク・ハードリンク・名前付きパイプ〔FIFO〕・ディレクトリなどは起動せず `2` で拒む。ただし `/dev/null` などの文字デバイスは許可され `0` で起動できる）・`--tmux` の引数誤りや決め打ちの `tmux` 不在・呼び出し元の環境変数を受け取れないとき / その他 = 切り離しに使う `python3` の入口自体が失敗したときの終了コード |
 | `lanes/lanes-watch.sh` | シグナル終了時は `128 + シグナル番号`（例: `130`・`143`） |
 | `lanes/lanes-monitor.sh` | `2` = 不明な引数・設定の誤り / その他 = `lanes_monitor.py` の異常終了 |
 | `lanes/cleanup-after-merge.sh` | `1` = 退避先ディレクトリの作成失敗 / `6` = linked worktree の `.env*` が本体 checkout と不一致で保全停止 |
@@ -390,7 +376,8 @@ record lanes/prepare-screen-qa.sh SCREEN_VERDICT: NEEDS_FIX
 
 ### 5.3 記録・証跡の参考項目（約束しない・現在のコードの動き）
 
-- **`.done` のその他の行と `note=` の中身**:
+- **`.done` のその他の行・ランチャ別の 2 行目・`note=` の中身**:
+  - ランチャ別の 2 行目（完了関数へ渡す値）: レビュー 3 種（`run-codex-review.sh`・`run-claude-review.sh`・`run-gemini-review.sh`）と QA（`run-qa.sh`）は `VERDICT: CLEAN` / `VERDICT: NEEDS_FIX` / `VERDICT: NONE`、Codex 実装（`run-codex.sh`）は `lanes_extract_verdict` の判定（制御ファイル変更検出時は `VERDICT: NEEDS_FIX`）、Claude・Gemini 実装（`run-claude.sh`・`run-gemini.sh`）は通常手順まで進んだときは `EXIT:<整数>`（起動前エラーや途中終了・シグナル時は `VERDICT: NONE`）。
   - `elapsed_min=<整数>`（経過分数）。
   - `note=` に入る主な補足語: レビュー通常実行の `rc=<整数>`・`gate=<CLEAN|FIX|MERGE_WITH_FOLLOWUP|STOP_P0P1|ESCALATE>`・`P0:<数> P1:<数> P2:<数> P3:<数>`、Codex レビュー `VERDICT: NONE` 時の `reason=<固定語>`、前回指摘持ち越し時の `previous=<not-resolved|current-not-clean|previous-blocking|previous-unmarked>`、同一 HEAD 再利用時の `skip-same-head round=<整数>`、QA 通常実行の `claude rc=<整数>`。
 - **`.pid` のその他のキー**:
