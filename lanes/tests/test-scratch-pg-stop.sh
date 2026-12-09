@@ -188,13 +188,13 @@ if _is_stop_pg_proc():
             _f.write("loaded\n")
 PY
 
-# cleanup-after-merge.sh の親補助 Python は "$LANES_PY" -I で動くため PYTHONPATH を読まない（Issue #109）。
-# 入口から LANES_PY_FIXED でこの包み役を渡し、stop_scratch_pg（-I - <…/postmaster.pid> <0|1> <pg_ctl>）のときだけ
-# -I を保ったまま sitecustomize を読み込んで標準入力を __main__ として実行する。それ以外はそのまま本物の Python へ exec する。
+# cleanup-after-merge.sh の親補助 Python は "$LANES_PY" -I -X utf8 で動くため PYTHONPATH を読まない（Issue #109）。
+# 入口から LANES_PY_FIXED でこの包み役を渡し、stop_scratch_pg（-I -X utf8 - <…/postmaster.pid> <0|1> <pg_ctl>）のときだけ
+# -I -X utf8 を保ったまま sitecustomize を読み込んで標準入力を __main__ として実行する。それ以外はそのまま本物の Python へ exec する。
 cat > "$WRAP_PY" <<'WRAP'
 #!/bin/zsh -f
-if (( $# == 5 )) && [[ "$1" == "-I" && "$2" == "-" && "$3" == */postmaster.pid && ( "$4" == "0" || "$4" == "1" ) ]]; then
-  exec "$PG_REAL_PYTHON" -I -c '
+if (( $# == 7 )) && [[ "$1" == "-I" && "$2" == "-X" && "$3" == "utf8" && "$4" == "-" && "$5" == */postmaster.pid && ( "$6" == "0" || "$6" == "1" ) ]]; then
+  exec "$PG_REAL_PYTHON" -I -X utf8 -c '
 def _run():
     import os, sys
     b = __builtins__
@@ -212,7 +212,7 @@ def _run():
     g.update({"__name__": "__main__", "__doc__": None, "__package__": None, "__loader__": None, "__spec__": None, "__builtins__": b})
     exec(code, g)
 _run()
-' "$3" "$4" "$5"
+' "$5" "$6" "$7"
 fi
 exec "$PG_REAL_PYTHON" "$@"
 WRAP
