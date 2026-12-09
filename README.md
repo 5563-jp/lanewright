@@ -152,9 +152,9 @@ Mac に入れた Claude Code・Codex・Gemini（Antigravity CLI `agy`）の CLI�
    さらに 1 本だけなら `--test lanes/tests/test-roles.sh` のようにキットからの相対パスで指定します（複数指定可）。
    表の「対象外」（テストの終了コード 77）は、その構成では使わない道具のテストで、代わりに「その構成ではきちんと止まること」を確かめています。
    表の `緑(一部)` は、その構成では一部を停止の確認だけにしたものです（理由は表の下に出ます）。
-   赤が 1 つでもあれば exit 1 で、ログの場所を出します。テストの前後でキットのリポ（HEAD・枝・ref（リモート追跡・他の worktree の枝も）・stash・worktree・ファイルの中身・索引・設定・info/ と alternates・hooks）が変わったときも赤になります
+   赤が 1 つでもあれば exit 1 で、ログの場所を出します。テストの前後でキットのリポ（この作業ツリーの HEAD や枝・どこでも checkout されていない枝・タグ・stash・この作業ツリーの消失やテストの一時領域の下にできた worktree・ファイルの中身・索引・設定〔共通の `.git/config` は無害な上流枝の `[branch "<名前>"]` 節を除く〕・`info/`〔git が自動で書く共通の `info/refs` は比べない〕と `alternates`・`hooks`）が変わったときも赤になります
    （テストが一時リポの外の git を書き換えた疑い）。そのため、自己テストを回している間はキットのファイルを編集しないでください。
-   同じリポで別の作業が枝や worktree を動かしたり fetch したりしている間も赤になるので、そのときは clone した場所で回してください。
+   同じリポの実在するほかの作業ツリーでの普通の操作（`git worktree add -b`・その作業ツリーでの commit・上流枝の無害な `[branch]` 設定）とリモート追跡の ref（`refs/remotes/`）の更新では赤になりませんが、どこでも checkout されていない枝の更新や `fetch` によるタグの取得は赤になります。キット自身をレーンで直すときはレーンごとに別の clone から worktree を分け、確認が回っている clone では `fetch` しないでください。
    一時領域（`TMPDIR`）がキットの中にあると使い方の誤り（exit 2）で止まるので、キットの外の一時フォルダを `TMPDIR` にしてください。
    公開前のチェックなどで自分固有の名前・ドメイン・組織名の混入も検査したいときは、キットの外に禁止語ファイル（1 行 1 パターン）を作って `LANES_PRIVATE_DENYLIST=/path/to/denylist.txt` を渡せます（`selftest.sh` でも `zsh <kit>/tests/test-no-private.sh` 単体でも効きます）。公開前はこれで禁止語も調べてください。
 6. （任意）PATH（コマンドを探す場所の一覧）に足す: `~/.zshrc` に `export PATH="<kit>/lanes:$PATH"`。足すと `lanes-status.sh ...` のように名前だけで呼べます。
