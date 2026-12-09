@@ -111,21 +111,21 @@ if [[ -n "$QA_PROMPT" ]]; then
   lanes_require_prompt "$QA_PROMPT"
 fi
 if [[ -d "$FEATURE_WT" ]]; then
-  _top="$(git -C "$FEATURE_WT" rev-parse --path-format=absolute --show-toplevel 2>/dev/null || true)"
-  [[ -z "$_top" ]] || FEATURE_WT="$_top"
-  unset _top
-  lanes_python_require "$FEATURE_WT"
+  lanes_python_root "$FEATURE_WT"; FEATURE_WT="$REPLY"
+  lanes_git_abs_dir "$FEATURE_WT" --git-common-dir || lanes_die "git の管理フォルダを確かめられない: $FEATURE_WT"
+  MAIN_CHECKOUT="${REPLY:h}"
+  if [[ -n "$MAIN_OVERRIDE" ]]; then
+    lanes_python_root "$MAIN_OVERRIDE"
+    [[ "$REPLY" == "$MAIN_CHECKOUT" || "${MAIN_OVERRIDE:A}" == "$MAIN_CHECKOUT" ]] || lanes_die "--main-checkout が対象リポジトリと一致しない"
+  fi
+  lanes_python_require "$FEATURE_WT" "$MAIN_CHECKOUT"
   lanes_require_worktree "$FEATURE_WT"
-  FEATURE_WT="$(git -C "$FEATURE_WT" rev-parse --path-format=absolute --show-toplevel)"
-  _common_dir="$(git -C "$FEATURE_WT" rev-parse --path-format=absolute --git-common-dir)"
-  MAIN_CHECKOUT="${_common_dir:h}"
   FEATURE_HEAD="$(git -C "$FEATURE_WT" rev-parse HEAD)"
   [[ -z "$HEAD_OVERRIDE" || "$HEAD_OVERRIDE" == "$FEATURE_HEAD" ]] || lanes_die "--feature-head が実際の HEAD と一致しない"
-  [[ -z "$MAIN_OVERRIDE" || "${MAIN_OVERRIDE:A}" == "$MAIN_CHECKOUT" ]] || lanes_die "--main-checkout が対象リポジトリと一致しない"
 else
   [[ -n "$MAIN_OVERRIDE" && "$HEAD_OVERRIDE" =~ '^[0-9a-fA-F]{40}$' ]] || lanes_die "削除済み feature は --main-checkout と --feature-head（40桁）が必要"
-  MAIN_CHECKOUT="${MAIN_OVERRIDE:A}"
-  lanes_python_require "$MAIN_CHECKOUT"
+  lanes_python_root "$MAIN_OVERRIDE"; MAIN_CHECKOUT="$REPLY"
+  lanes_python_require "$FEATURE_WT" "$MAIN_CHECKOUT"
   lanes_require_worktree "$MAIN_CHECKOUT"
   FEATURE_HEAD="$(git -C "$MAIN_CHECKOUT" rev-parse --verify "$HEAD_OVERRIDE^{commit}")" || lanes_die "指定した feature HEAD が無い"
 fi
@@ -195,33 +195,37 @@ _resolve_merged_pr() {
   PR_NUMBER=""; PR_TITLE=""; PR_URL=""; PR_BASE=""; CHANGED_FILES=(); CHANGED_FILES_NOTE=""
   local api_json="" parsed="" list_json=""
   [[ -n "$REPO_SLUG" ]] && api_json="$(gh api -H 'Accept: application/vnd.github+json' "repos/${REPO_SLUG}/commits/${FEATURE_HEAD}/pulls" 2>/dev/null || true)"
-  parsed="$(print -r -- "$api_json" | "$LANES_PY" -I -c '
+  parsed="$(print -r -- "$api_json" | "$LANES_PY" -I -X utf8 -c '
 import json,sys
-try: data=json.load(sys.stdin)
-except (ValueError,TypeError): sys.exit(0)
+try: data=json.loads(sys.stdin.buffer.read().decode("utf-8"))
+except UnicodeError: sys.exit(1)
+except (json.JSONDecodeError,TypeError): sys.exit(0)
 feature,merge,base_ref=sys.argv[1:]
-candidates=[p for p in data if p.get("merged_at") and (p.get("base") or {}).get("ref")==base_ref and
+candidates=[p for p in data if isinstance(p,dict) and p.get("merged_at") and (p.get("base") or {}).get("ref")==base_ref and
             (p.get("head") or {}).get("sha")==feature and p.get("merge_commit_sha")==merge] if isinstance(data,list) else []
 if len(candidates)==1:
     p=candidates[0]
-    print(p["number"]); print((p.get("title") or "").replace("\n"," ")); print(p.get("html_url") or "")
-    print((p.get("base") or {}).get("sha") or "")
-' "$FEATURE_HEAD" "$MERGE_SHA" "$BASE_BRANCH")"
+    out="\n".join([str(p["number"]),(p.get("title") or "").replace("\n"," "),p.get("html_url") or "",(p.get("base") or {}).get("sha") or ""])
+    try: sys.stdout.buffer.write((out+"\n").encode("utf-8"))
+    except UnicodeError: sys.exit(1)
+' "$FEATURE_HEAD" "$MERGE_SHA" "$BASE_BRANCH")" || lanes_die "PR 情報の文字コード（UTF-8）を読み取れない"
   if [[ -z "$parsed" && -n "$REPO_SLUG" ]]; then
     list_json="$(gh pr list -R "$REPO_SLUG" --base "$BASE_BRANCH" --state merged --limit 100 --json number,title,url,mergeCommit,headRefOid,baseRefOid 2>/dev/null || true)"
     # パイプ左辺への環境変数代入では Python に届かないため、固定値は引数で渡す。
-    parsed="$(print -r -- "$list_json" | "$LANES_PY" -I -c '
+    parsed="$(print -r -- "$list_json" | "$LANES_PY" -I -X utf8 -c '
 import json,sys
-try: data=json.load(sys.stdin)
-except (ValueError,TypeError): sys.exit(0)
+try: data=json.loads(sys.stdin.buffer.read().decode("utf-8"))
+except UnicodeError: sys.exit(1)
+except (json.JSONDecodeError,TypeError): sys.exit(0)
 feature,merge=sys.argv[1:]
-candidates=[p for p in data if (p.get("mergeCommit") or {}).get("oid")==merge and
+candidates=[p for p in data if isinstance(p,dict) and (p.get("mergeCommit") or {}).get("oid")==merge and
             p.get("headRefOid",feature)==feature] if isinstance(data,list) else []
 if len(candidates)==1:
     p=candidates[0]
-    print(p["number"]); print((p.get("title") or "").replace("\n"," ")); print(p.get("url") or "")
-    print(p.get("baseRefOid") or "")
-' "$FEATURE_HEAD" "$MERGE_SHA")"
+    out="\n".join([str(p["number"]),(p.get("title") or "").replace("\n"," "),p.get("url") or "",p.get("baseRefOid") or ""])
+    try: sys.stdout.buffer.write((out+"\n").encode("utf-8"))
+    except UnicodeError: sys.exit(1)
+' "$FEATURE_HEAD" "$MERGE_SHA")" || lanes_die "PR 情報の文字コード（UTF-8）を読み取れない"
   fi
   if [[ -n "$parsed" ]]; then
     PR_NUMBER="$(print -r -- "$parsed" | sed -n '1p')"
@@ -276,7 +280,7 @@ _changed_files() {
   # 取り込み前の位置が分からないときは、少なくとも対象 commit の分を出し、一部の可能性を明記する。
   CHANGED_FILES=("${(@f)$(git -C "$MAIN_CHECKOUT" show --format= --name-only "$MERGE_SHA" 2>/dev/null || true)}")
   CHANGED_FILES=("${(@)CHANGED_FILES:#}")
-  CHANGED_FILES_NOTE="取り込み前の統合先（$BASE_BRANCH）の位置を特定できず、\`${MERGE_SHA[1,12]}\` 1 commit 分のみ（一部の可能性あり。\`git log\` で補完する）"
+  CHANGED_FILES_NOTE="取り込み前の統合先（${BASE_BRANCH}）の位置を特定できず、\`${MERGE_SHA[1,12]}\` 1 commit 分のみ（一部の可能性あり。\`git log\` で補完する）"
 }
 
 _default_label() { print -r -- "qa-auto-${PR_NUMBER:-${MERGE_SHA[1,12]}}"; }
@@ -284,7 +288,7 @@ _default_label() { print -r -- "qa-auto-${PR_NUMBER:-${MERGE_SHA[1,12]}}"; }
 # 未起動 QA の巻き戻し用。無視された追加物も含め、別の処理が触った場所は撤去しない。
 # 依存（node_modules/）はここで入れた生成物なので比較から外す（巨大な木を毎回読まない）。
 _pending_qa_snapshot() {
-  "$LANES_PY" -I - "$QA_WORKTREE" <<'PY_PENDING'
+  "$LANES_PY" -I -X utf8 - "$QA_WORKTREE" <<'PY_PENDING'
 import hashlib, os, pathlib, stat, subprocess, sys
 root = pathlib.Path(sys.argv[1])
 def git(*args):
@@ -314,7 +318,7 @@ PY_PENDING
 
 # 親リンクも解決し、書き込み先が QA 専用 worktree 内に収まる場合だけ準備を続ける。
 _qa_require_local_path() {
-  "$LANES_PY" -I - "$QA_WORKTREE" "$1" <<'PY_QA_PATH' || { print -u2 -- "QA 領域外／解決不能の準備先: $1"; return 1; }
+  "$LANES_PY" -I -X utf8 - "$QA_WORKTREE" "$1" <<'PY_QA_PATH' || { print -u2 -- "QA 領域外／解決不能の準備先: $1"; return 1; }
 import pathlib, sys
 try:
     root = pathlib.Path(sys.argv[1]).resolve(strict=True)
@@ -411,8 +415,8 @@ _install_qa_deps() {
     log="$QA_WORKTREE/logs/qa-deps-$name.log"
     _qa_require_local_path "$log" || return 1
     lanes_records_claim "$QA_WORKTREE/logs" "file:${log:t}"   # 書く前にランチャの記録の台帳へ載せる（chk-run.sh が入力に数えない）
-    print -- "QA worktree: 依存を用意: ${name}（${cmd[*]}。ログ $log）"
-    ( cd "$d" && "${cmd[@]}" ) > "$log" 2>&1 || { print -u2 -- "依存の用意に失敗: $d（$log）"; return 1; }
+    print -- "QA worktree: 依存を用意: ${name}（${cmd[*]}。ログ ${log}）"
+    ( cd "$d" && "${cmd[@]}" ) > "$log" 2>&1 || { print -u2 -- "依存の用意に失敗: ${d}（${log}）"; return 1; }
   done
   return 0
 }
@@ -466,8 +470,8 @@ _sweep_finished_qa() {
       summaries+=("$item")
       [[ "$ex" == "0" && "$vd" == "VERDICT: CLEAN" ]] || alerts+=("$item")
     done
-    print -r -- "終わった QA worktree を後片付け: $qpath（${(j:, :)summaries}）"
-    (( ! ${#alerts} )) || print -r -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: $qpath（${(j:, :)alerts}）— 未対応ならログ（退避先、後片付け停止時は元の logs/）を確認して対処する"
+    print -r -- "終わった QA worktree を後片付け: ${qpath}（${(j:, :)summaries}）"
+    (( ! ${#alerts} )) || print -r -- "要対応: 片付ける QA worktree に CLEAN 以外の結果あり: ${qpath}（${(j:, :)alerts}）— 未対応ならログ（退避先、後片付け停止時は元の logs/）を確認して対処する"
     rc=0; LANES_PY_FIXED="$LANES_PY" zsh -f "$SCRIPT_DIR/cleanup-after-merge.sh" "$qpath" --apply || rc=$?
     if (( rc == 0 )); then n=$(( n + 1 )); else print -u2 -- "注意: QA worktree の後片付けが EXIT:$rc で止まった（残したまま進む）: $qpath"; fi
   done

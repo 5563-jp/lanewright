@@ -353,35 +353,71 @@ lanes_now() { date '+%Y-%m-%d %H:%M:%S %Z'; }
 # 起動前点検（lanes-doctor.sh）・必須検証の問い合わせ（chk-run.sh --query）へ LANES_PY_FIXED で渡す（設定キーではない）。
 # 渡されたら PATH から選び直さず、作業ツリーの外の実在する実行ファイルであることだけ確かめる（作業ツリーの中・実行できないなら
 # 使わずに止める）。受け取ったらすぐ環境から外す（CLI の子にも、chk-run.sh の環境の指紋にも入れない）
-unset LANES_PY
-typeset -g +x LANES_PY=""
+unset LANES_PY _LANES_PY_PINNED
+typeset -g +x LANES_PY="" _LANES_PY_PINNED=0
 typeset -g +x LANES_PY_GIVEN="${LANES_PY_FIXED:-}"
 unset LANES_PY_FIXED
-lanes_python_pin() {   # [worktree] → 0 = LANES_PY を固定した / 1 = 使える python3 が無い（LANES_PY は空）
-  local root="" dir py exe probe
+# <python3 のパス> <末尾 / を除いた実パスの最上位...>: 親フォルダまたは実体がどれかの最上位の中なら 0（中）、すべて外なら 1（外）
+_lanes_py_in_roots() {
+  local py_dir="${1:h:A}" py_real="${1:A}" r; shift
+  for r in "$@"; do
+    if [[ "$py_dir/" == "$r/"* || "$py_real/" == "$r/"* ]]; then return 0; fi
+  done
+  return 1
+}
+# <パス>: Python 除外用の最上位を Git だけで求めて REPLY に入れる（Python は使わない）。
+# フォルダは在るのに最上位を求められないときは候補の Python を起動する前に lanes_die で止め、フォルダが無いときは絶対パスを使う。
+lanes_python_root() {
+  local target="${1:-}" top=""
+  [[ -n "$target" ]] || lanes_die "作業ツリーのパスが空"
+  if [[ ! -d "$target" ]]; then
+    typeset -g REPLY="${target:A}"
+    return 0
+  fi
+  if top="$(git -C "$target" rev-parse --path-format=absolute --show-toplevel 2>/dev/null && print -n .)"; then
+    top="${top%.}"
+    top="${top%$'\n'}"
+  else
+    top=""
+  fi
+  [[ -n "$top" && -d "$top" ]] || lanes_die "git 作業ツリーの最上位を確かめられない（git 作業ツリーではない）: ${target:A}"
+  typeset -g REPLY="$top"
+}
+lanes_python_pin() {   # [worktree...] → 0 = LANES_PY を固定した / 1 = 使える python3 が無い（LANES_PY は空）
+  local arg r dir py exe probe skip
+  local -aU roots
   local -a outside
-  [[ -z "${1:-}" ]] || root="${1:A}"
+  for arg in "$@"; do
+    [[ -n "$arg" ]] || continue
+    roots+=("${${arg:A}%/}")
+  done
   LANES_PY=""
+  _LANES_PY_PINNED=0
   if [[ -n "$LANES_PY_GIVEN" ]]; then
     py="$LANES_PY_GIVEN"
     [[ "$py" == /* && -f "$py" && -x "$py" ]] || return 1
-    if [[ -n "$root" ]] && [[ "${py:h:A}/" == "$root/"* || "${py:A}/" == "$root/"* ]]; then return 1; fi
+    if (( ${#roots} )) && _lanes_py_in_roots "$py" "${roots[@]}"; then return 1; fi
     LANES_PY="$py"
+    (( ! ${#roots} )) || _LANES_PY_PINNED=1
     return 0
   fi
   # 作業ツリーを知っているときは、PATH の python3 が使う Python を選び直すプログラム（pyenv の shim など）でも、後で元の PATH
   # （作業ツリーの中の .venv/bin など）から選び直さないよう、実体の絶対パスを確かめてから固定する。確かめるときは作業ツリーの
   # 外の絶対パスのフォルダだけの PATH・cd /・PYENV_VERSION / PYENV_DIR なしで呼ぶ（作業ツリーの中の python3 や .python-version を
   # 選ばせない）。実体（sys.executable の実パス）が作業ツリーの外の実行ファイルでなければ、その候補は使わない
-  if [[ -n "$root" ]]; then
+  if (( ${#roots} )); then
     for dir in "${path[@]}"; do
-      [[ "$dir" == /* && "${dir:A}/" != "$root/"* ]] || continue
-      # 探索先の python3 が作業ツリー内の実行ファイルへのリンクなら、このフォルダも使わない
-      # （pyenv の振り分けプログラムが、実体を確かめる前にそのプログラムを動かさない）
+      [[ "$dir" == /* ]] || continue
       probe="$dir/python3"
-      if [[ -e "$probe" && "${probe:A}/" == "$root/"* ]]; then
-        continue
-      fi
+      skip=0
+      for r in "${roots[@]}"; do
+        # 探索先の python3 が作業ツリー内の実行ファイルへのリンクなら、このフォルダも使わない
+        # （pyenv の振り分けプログラムが、実体を確かめる前にそのプログラムを動かさない）
+        if [[ "${dir:A}/" == "$r/"* ]] || [[ -e "$probe" && "${probe:A}/" == "$r/"* ]]; then
+          skip=1; break
+        fi
+      done
+      (( ! skip )) || continue
       outside+=("$dir")
     done
   fi
@@ -389,22 +425,38 @@ lanes_python_pin() {   # [worktree] → 0 = LANES_PY を固定した / 1 = 使�
     [[ "$dir" == /* ]] || continue
     py="$dir/python3"
     [[ -f "$py" && -x "$py" ]] || continue
-    if [[ -n "$root" ]] && [[ "${dir:A}/" == "$root/"* || "${py:A}/" == "$root/"* ]]; then continue; fi
-    if [[ -n "$root" ]]; then
+    if (( ${#roots} )) && _lanes_py_in_roots "$py" "${roots[@]}"; then continue; fi
+    if (( ${#roots} )); then
       exe="$( unset PYENV_VERSION PYENV_DIR; path=("${outside[@]}"); cd / && "$py" -I -c 'import sys; print(sys.executable)' < /dev/null 2>/dev/null )" || continue
       [[ "$exe" == /* ]] || continue
       py="${exe:A}"
-      [[ -f "$py" && -x "$py" && "$py/" != "$root/"* ]] || continue
+      [[ -f "$py" && -x "$py" ]] && ! _lanes_py_in_roots "$py" "${roots[@]}" || continue
     fi
     LANES_PY="$py"
+    (( ! ${#roots} )) || _LANES_PY_PINNED=1
     return 0
   done
   return 1
 }
-lanes_python_require() {   # <worktree>: 作業ツリーの外の python3 に固定し直す（入口から渡されていれば確かめるだけ）。無ければ止める
-  lanes_python_pin "$1" && return 0
-  [[ -z "$LANES_PY_GIVEN" ]] || lanes_die "入口から渡された python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: ${LANES_PY_GIVEN}（作業ツリー: ${1}）"
-  lanes_die "作業ツリーの外に python3 が無い（作業ツリーの中の python3 は親の補助処理に使わない。PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: $1"
+lanes_python_require() {   # <worktree> [<worktree>...]: 作業ツリーの外の python3 に固定する（固定済み・入口指定時は外にあることだけ確かめる）
+  local arg prev_py="$LANES_PY" label_wt="${(j:, :)@}"
+  local -aU roots
+  for arg in "$@"; do
+    [[ -n "$arg" ]] || continue
+    roots+=("${${arg:A}%/}")
+  done
+  if (( _LANES_PY_PINNED )) && [[ -n "$prev_py" ]]; then
+    if [[ "$prev_py" == /* && -f "$prev_py" && -x "$prev_py" ]] && { (( ! ${#roots} )) || ! _lanes_py_in_roots "$prev_py" "${roots[@]}"; }; then
+      return 0
+    fi
+    LANES_PY=""
+    _LANES_PY_PINNED=0
+    [[ -z "$LANES_PY_GIVEN" ]] || lanes_die "入口から渡された python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: ${LANES_PY_GIVEN}（作業ツリー: ${label_wt}）"
+    lanes_die "固定済みの python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: ${prev_py}（作業ツリー: ${label_wt}）"
+  fi
+  lanes_python_pin "$@" && return 0
+  [[ -z "$LANES_PY_GIVEN" ]] || lanes_die "入口から渡された python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: ${LANES_PY_GIVEN}（作業ツリー: ${label_wt}）"
+  lanes_die "作業ツリーの外に python3 が無い（作業ツリーの中の python3 は親の補助処理に使わない。PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: ${label_wt}"
 }
 lanes_python_pin || lanes_die "使える python3 が無い（PATH の絶対パスのフォルダに置く。入口から渡された python3 が実行できないときも止める）"
 

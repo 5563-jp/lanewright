@@ -27,7 +27,7 @@ done
 wt="${wt:A}"
 [[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
 lanes_require_label "$label"
-lanes_python_require "$wt"
+lanes_python_root "$wt"; lanes_python_require "$REPLY"
 logdir="$wt/logs"
 lanes_require_prompt_name "$logdir" "$label" "$prompt" last.md
 prompt="$REPLY"
@@ -76,7 +76,7 @@ if [[ "$CODEX_IMPL_SANDBOX" == workspace-write ]]; then
   else
     git_roots=("${git_dir:A}" "${git_common:A}/objects" "${git_common:A}/refs" "${git_common:A}/logs")
   fi
-  roots="$("$LANES_PY" -I -c 'import json, sys; print(json.dumps(sorted(set(sys.argv[1:]))))' "${git_roots[@]}")"
+  roots="$("$LANES_PY" -I -X utf8 -c 'import json, sys; print(json.dumps(sorted(set(sys.argv[1:]))))' "${git_roots[@]}")"
   sandbox_args+=(-c "sandbox_workspace_write.writable_roots=$roots")
 fi
 

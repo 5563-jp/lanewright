@@ -45,7 +45,7 @@ while (( $# > 0 )); do
       ;;
     -*) lanes_die "不明なオプション: $1 / $usage" ;;
     *)
-      [[ -z "$wt" ]] || lanes_die "worktree が 2 回指定された（余分な引数: $1）/ $usage"
+      [[ -z "$wt" ]] || lanes_die "worktree が 2 回指定された（余分な引数: ${1}）/ $usage"
       wt="$1"; shift
       ;;
   esac
@@ -57,23 +57,17 @@ lanes_generated_load || exit 2
 # 対応する scratch が残っていれば現世代の停止を証明できないため消さずに保全し、終了コード 8 で知らせる。
 # 無ければ Downloads の見張り（LANES_DOWNLOADS_SCAN=1 のとき）だけ行う。
 missing_wt=0
-if [[ ! -d "$wt" ]]; then
-  missing_wt=1; wt="${wt:A}"
-else
-  _top="$(git -C "$wt" rev-parse --path-format=absolute --show-toplevel 2>/dev/null || true)"
-  [[ -z "$_top" ]] || wt="$_top"
-  unset _top
-fi
+[[ -d "$wt" ]] || missing_wt=1
+lanes_python_root "$wt"; wt="$REPLY"
 lanes_python_require "$wt"
 if (( ! missing_wt )); then
   lanes_require_worktree "$wt"
-  wt="$(git -C "$wt" rev-parse --path-format=absolute --show-toplevel)"
 fi   # サブディレクトリを渡されても toplevel に正規化
 say() { if (( apply )); then print -- "[apply] $*"; else print -- "[dry-run] $*"; fi; }
 g() { git -c core.quotePath=false -C "$wt" "$@"; }                       # 非 ASCII ファイル名をそのまま出す
 
 # 生存情報は worktree と削除する scratch の外に置く。途中で worktree が消えても再確認できる。
-guard_key="$("$LANES_PY" -I -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$wt")"
+guard_key="$("$LANES_PY" -I -X utf8 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$wt")"
 guard_dir="$LANES_SCRATCH_ROOT/.cleanup-guards/$guard_key"
 [[ "${guard_dir:A}/" != "${wt:A}/"* ]] || lanes_die "生存情報の退避先が削除対象の中にある"
 check_active_lanes() {
@@ -84,7 +78,7 @@ check_active_lanes() {
       blocked=1
       if (( apply )) && [[ "${pf:h}" != "$guard_dir" ]]; then
         mkdir -p "$guard_dir"
-        key="$("$LANES_PY" -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$pf")"
+        key="$("$LANES_PY" -I -X utf8 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$pf")"
         saved="$guard_dir/$key.pid"
         cp -p "$pf" "$saved"
       fi
@@ -100,7 +94,7 @@ stop_scratch_pg() {
   local pmf="$1" pgctl
   pgctl="$(command -v pg_ctl 2>/dev/null || true)"
   [[ -n "$pgctl" ]] || pgctl="$(print -l /opt/homebrew/opt/postgresql@*/bin/pg_ctl(N) /usr/local/opt/postgresql@*/bin/pg_ctl(N) | tail -1)"
-  "$LANES_PY" -I - "$pmf" "$apply" "$pgctl" <<'PG'
+  "$LANES_PY" -I -X utf8 - "$pmf" "$apply" "$pgctl" <<'PG'
 import calendar, datetime, os, pathlib, subprocess, sys, time
 pmf, apply, pgctl = pathlib.Path(sys.argv[1]), sys.argv[2] == "1", sys.argv[3]
 env = dict(os.environ, LC_ALL="C", TZ="UTC")
@@ -265,7 +259,7 @@ sweep_downloads() {
 check_active_lanes || exit $?
 
 if (( missing_wt )); then
-  print -- "worktree : $wt（もう無い。枝の削除・退避はしない。scratch と（設定があれば）~/Downloads の確認だけ）"
+  print -- "worktree : ${wt}（もう無い。枝の削除・退避はしない。scratch と（設定があれば）~/Downloads の確認だけ）"
   cleanup_scratch
   prune_cleanup_guards
   sweep_downloads
@@ -293,9 +287,9 @@ fi
 # H1: 呼び出し元 cwd が削除対象 worktree だと Bot Shell が spawn /bin/zsh ENOENT になる
 if [[ "${PWD:A}/" == "${wt:A}/"* ]]; then
   if (( apply && ! is_main )); then
-    lanes_die "cwd（$PWD）が削除対象 worktree の中。cd $main_repo してから再実行する"
+    lanes_die "cwd（${PWD}）が削除対象 worktree の中。cd $main_repo してから再実行する"
   fi
-  print -u2 -- "warn: cwd（$PWD）が対象 worktree の中。--apply すると Bot Shell が ENOENT になるので cd $main_repo してから"
+  print -u2 -- "warn: cwd（${PWD}）が対象 worktree の中。--apply すると Bot Shell が ENOENT になるので cd $main_repo してから"
 fi
 
 if (( apply )); then
@@ -310,7 +304,7 @@ is_merged_into_base() { lanes_merged_into "$main_repo" "origin/$base" "$1" "$mer
 merged=0; is_merged_into_base "$head" && merged=1
 
 print -- "worktree : $wt"
-print -- "repo     : $repo_name（本体 $main_repo）"
+print -- "repo     : ${repo_name}（本体 ${main_repo}）"
 print -- "branch   : $branch @ ${head:0:12}  merged_into_origin/$base=$merged  main_checkout=$is_main"
 print -- "archive  : $dest"
 
@@ -324,7 +318,7 @@ if (( ! is_main && ! merged )); then
   fi
   exit 5
 fi
-(( ! is_main )) && is_permanent "$branch" && lanes_die "永久枝（main / master / $base）の worktree は消さない（退避もしない）"
+(( ! is_main )) && is_permanent "$branch" && lanes_die "永久枝（main / master / ${base}）の worktree は消さない（退避もしない）"
 
 # 2. tracked 変更（staged 含む）は捨てない
 tracked=("${(@f)$(g status --porcelain --untracked-files=no)}"); tracked=("${(@)tracked:#}")
@@ -440,7 +434,7 @@ if (( ${#archive} )); then
     fi
     mkdir -p "${dest:h}" && mkdir "$dest" || { print -u2 -- "error: 退避先を新しく作れない: $dest"; exit 1; }
     for f in "${archive[@]}"; do mkdir -p "$dest/${f:h}"; cp -pP "$wt/$f" "$dest/$f"; done   # symlink は辿らずリンクのまま退避（外のファイルの中身を写さない）
-    print -- "  退避完了 → $dest（$(du -sh "$dest" | cut -f1)）"
+    print -- "  退避完了 → ${dest}（$(du -sh "$dest" | cut -f1)）"
   fi
 else
   print -- "退避対象なし"
@@ -488,7 +482,7 @@ elif [[ "$branch" != "detached" ]]; then
   remote_rc=0; remote_out="$(git -C "$main_repo" ls-remote --exit-code origin "refs/heads/$branch" 2>/dev/null)" || remote_rc=$?
   remote_sha="${remote_out%%$'\t'*}"
   if (( remote_rc != 0 && remote_rc != 2 )); then
-    print -- "→ リモート照会に失敗（exit $remote_rc、オフライン?）。リモート枝は触らない"
+    print -- "→ リモート照会に失敗（exit ${remote_rc}、オフライン?）。リモート枝は触らない"
   elif [[ -n "$remote_sha" ]]; then
     git -C "$main_repo" fetch -q origin "refs/heads/$branch" 2>/dev/null || true
     if is_merged_into_base "$remote_sha"; then
@@ -501,7 +495,7 @@ elif [[ "$branch" != "detached" ]]; then
         }
       fi
     else
-      print -- "→ リモート枝 $branch（${remote_sha[1,12]}）に origin/$base 未マージの commit あり。リモートは消さない"
+      print -- "→ リモート枝 ${branch}（${remote_sha[1,12]}）に origin/$base 未マージの commit あり。リモートは消さない"
     fi
   else
     print -- "リモート枝なし（GitHub 側で削除済み）"

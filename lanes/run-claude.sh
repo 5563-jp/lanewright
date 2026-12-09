@@ -27,7 +27,7 @@ done
 wt="${wt:A}"
 [[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
 lanes_require_label "$label"
-lanes_python_require "$wt"
+lanes_python_root "$wt"; lanes_python_require "$REPLY"
 logdir="$wt/logs"
 lanes_require_prompt_name "$logdir" "$label" "$prompt" prompt.md dry-run.prompt.md stderr.log json
 prompt="$REPLY"
@@ -59,10 +59,10 @@ head="$(git -C "$wt" rev-parse --short=12 HEAD)"
 preamble=""
 if [[ "${CLAUDE_NO_PREAMBLE:-0}" != "1" ]]; then
   preamble="$LANES_DIR/templates/claude-impl-preamble.md"
-  [[ -s "$preamble" ]] || lanes_die "前置きテンプレが無い: $preamble（不要なら CLAUDE_NO_PREAMBLE=1）"
+  [[ -s "$preamble" ]] || lanes_die "前置きテンプレが無い: ${preamble}（不要なら CLAUDE_NO_PREAMBLE=1）"
 fi
 {
-  print -- "# Claude 実装（$label）"
+  print -- "# Claude 実装（${label}）"
   print -- "worktree: $wt"
   print -- "branch: $branch"
   print -- "HEAD: $head"
@@ -95,7 +95,7 @@ if [[ -n "$CLAUDE_MODEL" ]]; then cmd+=(--model "$CLAUDE_MODEL"); fi
 if [[ -n "$CLAUDE_EFFORT" ]]; then cmd+=(--effort "$CLAUDE_EFFORT"); fi
 cmd+=(--output-format stream-json --verbose -p)
 if (( dry )); then
-  print -- "[dry-run] scratch: $scratch（TMPDIR / LANES_SCRATCH。プロンプト先頭に置き場所の指示あり）"
+  print -- "[dry-run] scratch: ${scratch}（TMPDIR / LANES_SCRATCH。プロンプト先頭に置き場所の指示あり）"
   print -- "[dry-run] cd ${(q)wt} && TMPDIR=${(q)scratch}/ LANES_SCRATCH=${(q)scratch} ${(q)cmd[@]} < ${(q)final} > ${(q)json} 2> ${(q)err}"
   exit 0
 fi
@@ -124,7 +124,7 @@ LANES_CHILD=""
 elapsed=$(( ($(date +%s) - t0) / 60 ))
 head_after="$(git rev-parse --short=12 HEAD)"
 # 最終テキストを log 末尾へ（result イベントがあれば）
-"$LANES_PY" -I - "$json" "$log" <<'PY' || true
+"$LANES_PY" -I -X utf8 - "$json" "$log" <<'PY' || true
 import json, pathlib, sys
 src, dst = sys.argv[1], sys.argv[2]
 raw = pathlib.Path(src).read_text(encoding="utf-8", errors="replace")
@@ -143,14 +143,14 @@ PY
 changed="$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
 untracked="$(git status --porcelain | grep -c '^??' || true)"
 {
-  print -- "## Claude 実装証跡（$label）"
+  print -- "## Claude 実装証跡（${label}）"
   print -- "- 結果: EXIT:$rc"
   lanes_model_effort_evidence claude
   print -- "- 対象: $(lanes_git_summary "$wt")"
   print -- "- HEAD: $head_before → $head_after / tracked 変更 $changed / 未追跡 $untracked"
   print -- "- 実行: $started 開始 / 約 ${elapsed} 分"
   print -- "- ログ: $log / $json / $final"
-  print -- "- 作業場所（scratch）: $scratch（${LANES_BASE_BRANCH:-develop} へのマージ後の cleanup で削除）"
+  print -- "- 作業場所（scratch）: ${scratch}（${LANES_BASE_BRANCH:-develop} へのマージ後の cleanup で削除）"
 } > "$evidence"
 { print -- "----"; cat "$evidence"; print -- "finished: $(lanes_now)"; print -- "EXIT:$rc"; } >> "$log"
 cat "$evidence"
