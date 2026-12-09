@@ -344,7 +344,7 @@ If you added `<kit>/lanes` to `PATH` in `~/.zshrc`, remove that line as well.
 
 See [docs/README.md](docs/README.md) for a map of all documents. The files under `docs/` and `lanes/README.md` are in Japanese.
 
-- Configuration: [docs/config.md](docs/config.md) / Tool profiles and roles: [docs/roles.md](docs/roles.md) / Operating rules: [docs/operating-rules.md](docs/operating-rules.md)
+- Configuration: [docs/config.md](docs/config.md) / Tool profiles and roles: [docs/roles.md](docs/roles.md) / Operating rules: [docs/operating-rules.md](docs/operating-rules.md) / Compatibility contract (1.x): [docs/compatibility.md](docs/compatibility.md)
 - Commander: [external bot](docs/commander-grok.md) / [Claude desktop Code tab](docs/commander-claude.md)
 - Launcher reference (arguments, outputs, exit codes, safety details): [lanes/README.md](lanes/README.md)
 - Security: [SECURITY.md](SECURITY.md) / Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) / Changelog: [CHANGELOG.md](CHANGELOG.md)
