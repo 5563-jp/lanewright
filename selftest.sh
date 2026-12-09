@@ -20,7 +20,7 @@
 # 終了コード: 0 = 全部緑か対象外 / 1 = 赤がある / 2 = 使い方の誤りか、回せない環境（キットのリポを git が読めない・リポの一部を読めないなど。テストは始めない）
 # 一時領域は mktemp -d（$TMPDIR の下）に作る。全部緑なら消し、赤があればログを残して場所を出す。
 # テストが本物のリポを書き換えていないことも確かめる: 実行前後でキットの HEAD・いまの枝・ref（リモート追跡の refs/remotes/ と、前か後のどちらかで
-# ほかの worktree が checkout 中の枝は除く）・stash・worktree（この作業ツリーの消失と、テストの一時領域の下にできたもの。ほかの場所の増減は除く）・
+# 実在するほかの worktree〔prunable でなく状態を確認できたもの〕が checkout 中の枝は除く）・stash・worktree（この作業ツリーの消失と、テストの一時領域の下にできたもの。ほかの場所の増減は除く）・
 # git status（無視対象を含む）・ファイルの中身と索引の指紋・git の設定ファイル（共通の .git/config は無害な [branch "<名前>"] 節を除いた残り）・
 # info/ と objects/info/alternates と hooks（下のフォルダも）を比べ、変わっていたら赤にする（比べるものの詳しい範囲は下の kit_state の説明）。
 # キット自身をレーンで直すときは、レーンごとに別の clone から worktree を分け、確認が回っている clone では fetch しない（checkout されていない枝の更新やタグの取得は赤になる）。
@@ -91,10 +91,10 @@ export GIT_CONFIG_NOSYSTEM=1
 # キットのリポの状態。種類ごとに 1 つの文字列を返し、前後で比べる。値そのもの（設定の中身・ファイルの中身）は出さず、指紋だけにする
 #   head      HEAD の commit
 #   symref    いまの枝（同じ commit のまま枝だけ切り替えたのを見つける）
-#   refs      枝・タグなど ref の一覧（作った・消した・動かした）。リモート追跡（refs/remotes/）と、前か後のどちらかでほかの worktree が
-#             checkout 中の枝（テストの一時領域の下にできた worktree は除く。この作業ツリーの枝は常に比べる）は比べない
+#   refs      枝・タグなど ref の一覧（作った・消した・動かした）。リモート追跡（refs/remotes/）と、前か後のどちらかで実在するほかの worktree
+#             （prunable でなく状態を確認できたもの。テストの一時領域の下にできた worktree は除く。この作業ツリーの枝は常に比べる）が checkout 中の枝は比べない
 #   stash     stash の一覧
-#   worktrees この作業ツリーが一覧に残っていることと、テストの一時領域（${work} と ${socket_root}）の下に worktree ができていないこと
+#   worktrees この作業ツリーが一覧に残っていることと、テストの一時領域（${work} と ${socket_root}、親をたどった実体で判定）の下に worktree ができていないこと
 #             （ほかの場所の worktree の増減は比べない）
 #   status    未保存の変更と未追跡・無視対象のファイルの一覧（git status --ignored。無視対象の logs/ や .lanes/ への新しい書き込みも見る）
 #   content   追跡・未追跡・無視対象のファイルの中身の指紋（同じ「M」のまま中身が上書きされたのを見つける）。
@@ -112,7 +112,8 @@ export GIT_CONFIG_NOSYSTEM=1
 #   （HEAD そのものを読めないリポは、git がリポとして見つけられず、下の「git が読めない」の確かめで止まる）
 kit_kinds=(head symref refs stash worktrees status content index config hooks)
 kit_fp() { shasum -a 256 < "$1" | cut -d' ' -f1; }   # ファイルの指紋。読めなければ 0 以外（pipefail）
-# 共通の .git/config から無害な [branch "<名前>"] 節（lanes/_common.sh の LANES_GIT_COMMON_CONFIG_PY と同じ決まり）を除いた残りの指紋。
+# 共通の .git/config から無害な [branch "<名前>"] 節を除いた残りの指紋。
+# lanes/_common.sh の同じ判定（LANES_GIT_COMMON_CONFIG_PY の common_config_filtered_bytes）と合わせる（tests/test-selftest-guard.sh で確かめている）。
 # 読めないときは理由（パスまで。中身は出さない）を標準エラーへ出して 0 以外で終わる
 kit_common_config_fp() {
   python3 -I - "$1" <<'PY_COMMON_CFG'
@@ -398,13 +399,13 @@ _h.update(common_config_filtered_bytes(_raw))
 print(_h.hexdigest())
 PY_COMMON_CFG
 }
-# refs と worktrees が共有する git worktree list --porcelain の読み取り（迷う形は 0 以外で止める）
+# refs と worktrees が共有する git worktree list --porcelain -z の読み取り（状態不明・迷う形は 0 以外で止める）
 kit_wt_refs() {   # <refs|worktrees> <before|after>
-  python3 -I - "$1" "$2" "$KIT" "${kit_top_id:-}" "${work:-}" "${socket_root:-}" "${sock_root_raw:-}" <<'PY_WT_REFS'
-import hashlib, os, re, subprocess, sys
+  python3 -I - "$1" "$2" "$KIT" "${kit_top_id:-}" "${tmp_root_ids:-}" "${work:-}" "${socket_root:-}" "${sock_root_raw:-}" <<'PY_WT_REFS'
+import hashlib, os, re, stat, subprocess, sys
 
-mode, phase, kit, kit_top_id = sys.argv[1:5]
-tmp_args = sys.argv[5:]
+mode, phase, kit, kit_top_id, pre_root_ids = sys.argv[1:6]
+tmp_args = sys.argv[6:]
 
 def bad(msg):
     sys.stderr.buffer.write(msg.encode("utf-8", "surrogateescape") + b"\n")
@@ -438,7 +439,7 @@ if kit_top_id:
         if phase == "before":
             sys.exit(1)
     else:
-        cur_top = p_top.stdout.rstrip(b"\r\n")
+        cur_top = p_top.stdout[:-1] if p_top.stdout.endswith(b"\n") else p_top.stdout
         try:
             st = os.stat(cur_top)
             top_matches = f"{st.st_dev}:{st.st_ino}" == kit_top_id
@@ -448,18 +449,18 @@ if kit_top_id:
 
 try:
     wt_out = subprocess.run(
-        ["git", "-C", kit, "worktree", "list", "--porcelain"],
+        ["git", "-C", kit, "worktree", "list", "--porcelain", "-z"],
         stdout=subprocess.PIPE, check=True
     ).stdout
 except subprocess.CalledProcessError:
     sys.exit(1)
 
-if b"\x00" in wt_out or b"\r" in wt_out:
+if not wt_out or not wt_out.endswith(b"\x00"):
     bad("git worktree list の出力を解釈できない")
 
 blocks = []
 cur = []
-for raw_ln in wt_out.split(b"\n"):
+for raw_ln in wt_out.split(b"\x00"):
     if raw_ln == b"":
         if cur:
             blocks.append(cur)
@@ -471,23 +472,33 @@ if cur:
 if not blocks:
     bad("git worktree list が空")
 
-roots = set()
+root_ids = set(pre_root_ids.split())
 for r in tmp_args:
     if r:
-        rb = os.fsencode(r).rstrip(b"/")
-        if rb:
-            roots.add(rb)
-        rr = os.path.realpath(os.fsencode(r)).rstrip(b"/")
-        if rr:
-            roots.add(rr)
+        try:
+            st = os.stat(os.fsencode(r))
+            root_ids.add(f"{st.st_dev}:{st.st_ino}")
+        except OSError:
+            pass
 
 def in_test_tmp(p):
-    cp = p.rstrip(b"/")
-    rp = os.path.realpath(p).rstrip(b"/")
-    for cand in (cp, rp):
-        for r in roots:
-            if cand == r or cand.startswith(r + b"/"):
-                return True
+    if not root_ids:
+        return False
+    seen = set()
+    for start in (os.path.abspath(p), os.path.realpath(p)):
+        cur = start.rstrip(b"/") or b"/"
+        while cur not in seen:
+            seen.add(cur)
+            try:
+                st = os.stat(cur)
+                if f"{st.st_dev}:{st.st_ino}" in root_ids:
+                    return True
+            except OSError:
+                pass
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
     return False
 
 oid_re = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -503,6 +514,7 @@ for blk in blocks:
     seen_head = 0
     seen_state = 0
     is_bare = False
+    is_prunable = False
     br = None
     for ln in blk[1:]:
         if ln == b"bare":
@@ -514,34 +526,39 @@ for blk in blocks:
             seen_head += 1
         elif ln.startswith(b"branch "):
             cand = ln[7:]
-            if not cand.startswith(b"refs/heads/") or len(cand) <= 11:
+            if (not cand.startswith(b"refs/heads/") or len(cand) <= 11
+                    or any(c < 32 or c == 127 for c in cand)):
                 bad("git worktree list の branch 行を解釈できない")
             br = cand
             seen_state += 1
-        elif ln == b"locked" or ln.startswith(b"locked ") or ln == b"prunable" or ln.startswith(b"prunable "):
+        elif ln == b"locked" or ln.startswith(b"locked "):
             pass
+        elif ln == b"prunable" or ln.startswith(b"prunable "):
+            is_prunable = True
         else:
             bad("git worktree list の出力を解釈できない")
     if is_bare:
         if seen_head != 0 or seen_state != 1:
             bad("git worktree list の bare エントリが不正")
     else:
-        if seen_head != 1 or seen_state > 1:
-            bad("git worktree list のエントリが不正")
-    is_self = False
-    if top_matches and not is_bare:
+        if seen_head != 1 or seen_state != 1:
+            bad("git worktree list の状態が不明")
+    wt_dir_id = None
+    if not is_bare:
         try:
             st = os.stat(wt_path)
-            is_self = f"{st.st_dev}:{st.st_ino}" == kit_top_id
+            if stat.S_ISDIR(st.st_mode):
+                wt_dir_id = f"{st.st_dev}:{st.st_ino}"
         except OSError:
-            is_self = False
+            wt_dir_id = None
+    is_self = top_matches and not is_bare and not is_prunable and wt_dir_id is not None and wt_dir_id == kit_top_id
     if is_self:
         self_count += 1
         if br is not None:
             self_branches.add(br)
     elif in_test_tmp(wt_path):
         temp_wts.append(wt_path)
-    else:
+    elif not is_bare and not is_prunable and wt_dir_id is not None:
         if br is not None:
             other_branches.add(br)
 
@@ -784,6 +801,20 @@ TMPPREFIX="$work/zsh"
 if [[ -n "$sock_root_in" ]]; then socket_root="$sock_root_in"; else socket_root="$work"; fi
 red=0
 trap 'if (( red )); then print -r -- "ログ: $work"; else rm -rf -- "$work"; fi' EXIT
+tmp_root_ids="$(python3 -I -c '
+import os, sys
+ids = []
+for p in sys.argv[1:]:
+    if p:
+        s = os.stat(os.fsencode(p))
+        k = f"{s.st_dev}:{s.st_ino}"
+        if k not in ids:
+            ids.append(k)
+print(" ".join(ids))
+' "$work" "$socket_root" "$sock_root_raw")" || {
+  print -u2 -r -- "ERROR: 一時領域の状態を取れない"
+  exit 2
+}
 typeset -A kit_before
 # テストの前に読めない種類が 1 つでもあれば（索引・packed-refs・キットの中のファイル・info や hooks のフォルダなど、リポの一部だけを読めない）、その部分は前後を比べられない。
 # 比べずに「変化なし」と言わないよう、テストを始めずに理由（その種類の答え）と直し方を出して止める（git が警告だけ出して飛ばすもの（読めないフォルダ・読めない枝の ref・stash の記録）は見分けない）
