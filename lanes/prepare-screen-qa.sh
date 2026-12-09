@@ -27,7 +27,7 @@ done
 [[ -n "$label" ]] || label="screen-qa"
 lanes_require_label "$label"
 [[ -e "$wt/.git" ]] && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-lanes_python_root "$wt"; lanes_python_require "$REPLY"
+lanes_python_require "$wt"
 
 # URL から認証情報やクエリを除き、接続先名（host/owner/repo 等）だけを取り出す
 sanitize_origin_name() {

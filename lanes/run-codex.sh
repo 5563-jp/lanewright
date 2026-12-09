@@ -27,7 +27,7 @@ done
 wt="${wt:A}"
 [[ -n "$label" ]] || { lanes_default_label "$prompt"; label="$REPLY"; }
 lanes_require_label "$label"
-lanes_python_root "$wt"; lanes_python_require "$REPLY"
+lanes_python_require "$wt"
 logdir="$wt/logs"
 lanes_require_prompt_name "$logdir" "$label" "$prompt" last.md
 prompt="$REPLY"

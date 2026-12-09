@@ -110,20 +110,63 @@ if [[ -n "$QA_PROMPT" ]]; then
   QA_PROMPT="${QA_PROMPT:A}"
   lanes_require_prompt "$QA_PROMPT"
 fi
+_adm_git_common() {
+  local out
+  out="$(_lanes_git_no_env -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null && print -n .)" || return 1
+  out="${out%.}"
+  typeset -g REPLY="${out%$'\n'}"
+}
+
+_adm_resolve_main_checkout() {
+  local feat_wt="$1" feat_common="$2" raw rec first_wt="" first_bare=0 inside="" top=""
+  local -a recs
+  raw="$(_lanes_git_no_env -C "$feat_wt" worktree list --porcelain -z 2>/dev/null)" \
+    || lanes_die "本体の作業ツリーを確かめられないため停止（--main-checkout <path> を渡す）"
+  recs=("${(@0)raw}")
+  for rec in "${recs[@]}"; do
+    [[ -n "$rec" ]] || break
+    if [[ -z "$first_wt" && "$rec" == "worktree "* ]]; then
+      first_wt="${rec#worktree }"
+    elif [[ "$rec" == "bare" ]]; then
+      first_bare=1
+    fi
+  done
+  if (( first_bare )) || [[ -z "$first_wt" || ! -d "$first_wt" ]]; then
+    lanes_die "本体の作業ツリーを確かめられないため停止（--main-checkout <path> を渡す）"
+  fi
+  inside="$(_lanes_git_no_env -C "$first_wt" rev-parse --is-inside-work-tree 2>/dev/null || true)"
+  if top="$(_lanes_git_no_env -C "$first_wt" rev-parse --path-format=absolute --show-toplevel 2>/dev/null && print -n .)"; then
+    top="${top%.}"
+    top="${top%$'\n'}"
+  else
+    top=""
+  fi
+  if [[ "$inside" != "true" || -z "$top" || ! -d "$top" ]] || ! _adm_git_common "$top" || [[ "${REPLY:A}" != "${feat_common:A}" ]]; then
+    lanes_die "本体の作業ツリーを確かめられないため停止（--main-checkout <path> を渡す）"
+  fi
+  typeset -g MAIN_CHECKOUT="$top"
+}
+
 if [[ -d "$FEATURE_WT" ]]; then
   lanes_python_root "$FEATURE_WT"; FEATURE_WT="$REPLY"
-  lanes_git_abs_dir "$FEATURE_WT" --git-common-dir || lanes_die "git の管理フォルダを確かめられない: $FEATURE_WT"
-  MAIN_CHECKOUT="${REPLY:h}"
+  _adm_git_common "$FEATURE_WT" || lanes_die "git の管理フォルダを確かめられない: $FEATURE_WT"
+  _feat_common="$REPLY"
   if [[ -n "$MAIN_OVERRIDE" ]]; then
-    lanes_python_root "$MAIN_OVERRIDE"
-    [[ "$REPLY" == "$MAIN_CHECKOUT" || "${MAIN_OVERRIDE:A}" == "$MAIN_CHECKOUT" ]] || lanes_die "--main-checkout が対象リポジトリと一致しない"
+    [[ -d "$MAIN_OVERRIDE" ]] || lanes_die "worktree が無い: ${MAIN_OVERRIDE:A}"
+    lanes_python_root "$MAIN_OVERRIDE"; MAIN_CHECKOUT="$REPLY"
+    _adm_git_common "$MAIN_CHECKOUT" && [[ "${REPLY:A}" == "${_feat_common:A}" ]] \
+      || lanes_die "--main-checkout が対象リポジトリと一致しない"
+  else
+    _adm_resolve_main_checkout "$FEATURE_WT" "$_feat_common"
   fi
+  unset _feat_common
   lanes_python_require "$FEATURE_WT" "$MAIN_CHECKOUT"
   lanes_require_worktree "$FEATURE_WT"
   FEATURE_HEAD="$(git -C "$FEATURE_WT" rev-parse HEAD)"
   [[ -z "$HEAD_OVERRIDE" || "$HEAD_OVERRIDE" == "$FEATURE_HEAD" ]] || lanes_die "--feature-head が実際の HEAD と一致しない"
 else
   [[ -n "$MAIN_OVERRIDE" && "$HEAD_OVERRIDE" =~ '^[0-9a-fA-F]{40}$' ]] || lanes_die "削除済み feature は --main-checkout と --feature-head（40桁）が必要"
+  [[ -d "$MAIN_OVERRIDE" ]] || lanes_die "worktree が無い: ${MAIN_OVERRIDE:A}"
   lanes_python_root "$MAIN_OVERRIDE"; MAIN_CHECKOUT="$REPLY"
   lanes_python_require "$FEATURE_WT" "$MAIN_CHECKOUT"
   lanes_require_worktree "$MAIN_CHECKOUT"

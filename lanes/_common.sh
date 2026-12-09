@@ -353,8 +353,8 @@ lanes_now() { date '+%Y-%m-%d %H:%M:%S %Z'; }
 # 起動前点検（lanes-doctor.sh）・必須検証の問い合わせ（chk-run.sh --query）へ LANES_PY_FIXED で渡す（設定キーではない）。
 # 渡されたら PATH から選び直さず、作業ツリーの外の実在する実行ファイルであることだけ確かめる（作業ツリーの中・実行できないなら
 # 使わずに止める）。受け取ったらすぐ環境から外す（CLI の子にも、chk-run.sh の環境の指紋にも入れない）
-unset LANES_PY _LANES_PY_PINNED
-typeset -g +x LANES_PY="" _LANES_PY_PINNED=0
+unset LANES_PY _LANES_PY_PINNED _LANES_INIT_GIT
+typeset -g +x LANES_PY="" _LANES_PY_PINNED=0 _LANES_INIT_GIT="$(command -v git 2>/dev/null || true)"
 typeset -g +x LANES_PY_GIVEN="${LANES_PY_FIXED:-}"
 unset LANES_PY_FIXED
 # <python3 のパス> <末尾 / を除いた実パスの最上位...>: 親フォルダまたは実体がどれかの最上位の中なら 0（中）、すべて外なら 1（外）
@@ -365,6 +365,16 @@ _lanes_py_in_roots() {
   done
   return 1
 }
+# Git の参照先を変える環境変数を外して git を呼ぶ（問い合わせの中だけ外し、呼び出し元の環境は変えない）
+_lanes_git_no_env() {
+  local gbin
+  gbin="$(command -v git 2>/dev/null || true)"
+  [[ -n "$gbin" ]] || gbin="${_LANES_INIT_GIT:-git}"
+  /usr/bin/env \
+    -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+    -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE \
+    "$gbin" "$@"
+}
 # <パス>: Python 除外用の最上位を Git だけで求めて REPLY に入れる（Python は使わない）。
 # フォルダは在るのに最上位を求められないときは候補の Python を起動する前に lanes_die で止め、フォルダが無いときは絶対パスを使う。
 lanes_python_root() {
@@ -374,7 +384,7 @@ lanes_python_root() {
     typeset -g REPLY="${target:A}"
     return 0
   fi
-  if top="$(git -C "$target" rev-parse --path-format=absolute --show-toplevel 2>/dev/null && print -n .)"; then
+  if top="$(_lanes_git_no_env -C "$target" rev-parse --path-format=absolute --show-toplevel 2>/dev/null && print -n .)"; then
     top="${top%.}"
     top="${top%$'\n'}"
   else
@@ -439,11 +449,13 @@ lanes_python_pin() {   # [worktree...] → 0 = LANES_PY を固定した / 1 = �
   return 1
 }
 lanes_python_require() {   # <worktree> [<worktree>...]: 作業ツリーの外の python3 に固定する（固定済み・入口指定時は外にあることだけ確かめる）
+  (( $# )) || lanes_die "作業ツリーのパスが空"
   local arg prev_py="$LANES_PY" label_wt="${(j:, :)@}"
-  local -aU roots
+  local -aU resolved roots
   for arg in "$@"; do
-    [[ -n "$arg" ]] || continue
-    roots+=("${${arg:A}%/}")
+    lanes_python_root "$arg"
+    resolved+=("$REPLY")
+    roots+=("${${REPLY:A}%/}")
   done
   if (( _LANES_PY_PINNED )) && [[ -n "$prev_py" ]]; then
     if [[ "$prev_py" == /* && -f "$prev_py" && -x "$prev_py" ]] && { (( ! ${#roots} )) || ! _lanes_py_in_roots "$prev_py" "${roots[@]}"; }; then
@@ -454,7 +466,7 @@ lanes_python_require() {   # <worktree> [<worktree>...]: 作業ツリーの外�
     [[ -z "$LANES_PY_GIVEN" ]] || lanes_die "入口から渡された python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: ${LANES_PY_GIVEN}（作業ツリー: ${label_wt}）"
     lanes_die "固定済みの python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: ${prev_py}（作業ツリー: ${label_wt}）"
   fi
-  lanes_python_pin "$@" && return 0
+  lanes_python_pin "${resolved[@]}" && return 0
   [[ -z "$LANES_PY_GIVEN" ]] || lanes_die "入口から渡された python3 が、作業ツリーの外の実行ファイルではない（選び直さずに止める）: ${LANES_PY_GIVEN}（作業ツリー: ${label_wt}）"
   lanes_die "作業ツリーの外に python3 が無い（作業ツリーの中の python3 は親の補助処理に使わない。PATH の、作業ツリーの外の絶対パスのフォルダに python3 を置く）: ${label_wt}"
 }

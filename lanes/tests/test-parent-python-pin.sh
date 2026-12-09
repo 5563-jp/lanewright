@@ -55,6 +55,9 @@ if [[ "${1:-}" == "auth" && "${2:-}" == "status" ]]; then
 fi
 if (( $@[(Ie)-p] || $@[(Ie)--print] )); then
   cat >/dev/null
+  if [[ -n "${FAKE_QA_MID_TOUCH:-}" && ! -e "$FAKE_QA_MID_TOUCH" ]]; then
+    print -r -- "touched" > "$FAKE_QA_MID_TOUCH"
+  fi
   print -r -- '{"type":"system","subtype":"init"}'
   print -r -- '{"type":"result","result":"スタブ完了\n\nVERDICT: CLEAN","is_error":false,"duration_ms":5,"total_cost_usd":0,"num_turns":1,"session_id":"stub"}'
   exit 0
@@ -99,13 +102,13 @@ SH
 
 cat > "$STUBS/gh" <<'SH'
 #!/bin/zsh -f
-if [[ -n "${FAKE_GH_RAW_HEX:-}" ]]; then
-  "$FAKE_GH_HEX_PY" -I -X utf8 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))' "$FAKE_GH_RAW_HEX"
-  exit 0
-fi
 pr_title="${FAKE_PR_TITLE:-Test PR}"
 pr_url="${FAKE_PR_URL:-https://example.com/pull/11}"
 if [[ "${1:-}" == "api" ]]; then
+  if [[ "${FAKE_GH_API_BAD_UTF8:-0}" == "1" ]]; then
+    "$FAKE_GH_BAD_PY" -I -X utf8 -c 'import sys; sys.stdout.buffer.write(b"[{\"title\":\"\xa4\xa2\"}]\n")'
+    exit 0
+  fi
   if [[ "${FAKE_GH_API_HIT:-0}" == "1" ]]; then
     printf '[{"number":11,"title":"%s","html_url":"%s","merged_at":"2026-01-01T00:00:00Z","base":{"ref":"develop","sha":""},"head":{"sha":"%s"},"merge_commit_sha":"%s"}]\n' \
       "$pr_title" "$pr_url" "${FAKE_HEAD_SHA:-}" "${FAKE_MERGE_SHA:-}"
@@ -116,6 +119,10 @@ if [[ "${1:-}" == "api" ]]; then
   exit 0
 fi
 if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+  if [[ "${FAKE_GH_LIST_BAD_UTF8:-0}" == "1" ]]; then
+    "$FAKE_GH_BAD_PY" -I -X utf8 -c 'import sys; sys.stdout.buffer.write(b"[{\"title\":\"\xa4\xa2\"}]\n")'
+    exit 0
+  fi
   printf '[{"number":11,"title":"%s","url":"%s","headRefOid":"%s","mergeCommit":{"oid":"%s"},"baseRefOid":""}]\n' \
     "$pr_title" "$pr_url" "${FAKE_HEAD_SHA:-}" "${FAKE_MERGE_SHA:-}"
   exit 0
@@ -459,6 +466,26 @@ setup_merged_worktree "mut6"
 check_red_when_unpinned "after-develop-merge.sh" "$CASE_WT" zsh -f "$MUT_DIR/after-develop-merge.sh" "$CASE_WT" --repo fixture/repo --no-deps --label mut-a
 
 # ---- 8. サブフォルダ指定時の最上位除外と、実在非 Git フォルダでの候補起動前停止 ----
+# 8a-0. 通常の入口 run-impl.sh に <wt>/sub を渡しても最上位の .venv/bin/python3 が一度も起動せず、sub/logs に記録される（P1 回帰）
+setup_merged_worktree "sub-impl"
+m8id="$T/mark-sub-impl-dry"; pm8id="$T/pypath-sub-impl-dry"; rc=0
+LANES_TOOLS="claude codex" run_with_venv_path "$CASE_WT" "$m8id" "$pm8id" \
+  zsh -f "$SOURCE_DIR/run-impl.sh" "$CASE_WT/sub" "$PROMPT_FILE" impl-sub-ed --dry-run > "$T/sub-impl-dry.out" 2>&1 || rc=$?
+if [[ $rc -eq 0 && ! -e "$m8id" && ! -e "$pm8id" && -f "$CASE_WT/sub/logs/impl-sub-ed.dry-run.prompt.md" ]]; then
+  ok "run-impl.sh（サブフォルダ指定・--dry-run）: 最上位の .venv/bin/python3 を一度も起動せず sub/logs に出力する"
+else
+  ng "run-impl.sh（サブフォルダ指定・--dry-run）: rc=${rc} venv_mark=$([[ -e "$m8id" ]] && echo yes || echo no) prompt=$([[ -f "$CASE_WT/sub/logs/impl-sub-ed.dry-run.prompt.md" ]] && echo yes || echo no)"
+fi
+
+m8i="$T/mark-sub-impl"; pm8i="$T/pypath-sub-impl"; rc=0
+LANES_TOOLS="claude codex" run_with_venv_path "$CASE_WT" "$m8i" "$pm8i" \
+  zsh -f "$SOURCE_DIR/run-impl.sh" "$CASE_WT/sub" "$PROMPT_FILE" impl-sub-e > "$T/sub-impl.out" 2>&1 || rc=$?
+if [[ ! -e "$m8i" && ! -e "$pm8i" && -f "$CASE_WT/sub/logs/impl-sub-e.done" ]] && { (( have_ps )) && [[ $rc -eq 0 ]] || { (( ! have_ps )) && [[ $rc -eq 3 ]]; }; }; then
+  ok "run-impl.sh（サブフォルダ指定・本実行）: 最上位の .venv/bin/python3 を一度も起動せず sub/logs に記録する"
+else
+  ng "run-impl.sh（サブフォルダ指定・本実行）: rc=${rc} venv_mark=$([[ -e "$m8i" ]] && echo yes || echo no) done=$([[ -f "$CASE_WT/sub/logs/impl-sub-e.done" ]] && echo yes || echo no)"
+fi
+
 # 8a. 各入口に <wt>/sub（削除済み feature は --main-checkout <repo>/sub）を渡しても最上位の .venv/bin/python3 が起動せず、ログ保存先も変わらない
 setup_merged_worktree "sub-claude"
 m8c="$T/mark-sub-claude"; pm8c="$T/pypath-sub-claude"; rc=0
@@ -530,6 +557,7 @@ setup_merged_worktree "nongit-ref"
 nongit_bad=0
 for bad_dir in "$T/not-a-git-dir" "$CASE_REPO/.git"; do
   for entry_spec in \
+    "run-impl.sh|$bad_dir|$PROMPT_FILE|ng-i|--dry-run" \
     "run-claude.sh|$bad_dir|$PROMPT_FILE|ng-c" \
     "run-codex.sh|$bad_dir|$PROMPT_FILE|ng-x|--dry-run" \
     "run-qa.sh|$bad_dir|$PROMPT_FILE|ng-q|--dry-run" \
@@ -550,7 +578,56 @@ for bad_dir in "$T/not-a-git-dir" "$CASE_REPO/.git"; do
     fi
   done
 done
-(( nongit_bad )) || ok "実在する非 Git フォルダ・.git フォルダ指定時: 全 6 入口が候補の Python を一度も起動せず exit 2 で停止する"
+(( nongit_bad )) || ok "実在する非 Git フォルダ・.git フォルダ指定時: run-impl.sh を含む全入口が候補の Python を一度も起動せず exit 2 で停止する"
+
+# 8c. GIT_WORK_TREE 等の Git 参照先環境変数が別の作業ツリーを指していても、渡した作業ツリー自身の最上位を除外し呼び出し元の環境も変えない
+setup_merged_worktree "gitenv-other"
+OTHER_REPO="$CASE_REPO"
+OTHER_WT="$CASE_WT"
+setup_merged_worktree "gitenv-target"
+gitenv_unit="$(GIT_DIR="$OTHER_REPO/.git" GIT_WORK_TREE="$OTHER_WT" zsh -fc '
+  set -euo pipefail
+  LANES_DIR="$1"; source "$LANES_DIR/_common.sh"
+  lanes_python_root "$2/sub"
+  print -r -- "reply=${REPLY}|wt=${GIT_WORK_TREE:-}|gd=${GIT_DIR:-}"
+' _ "$SOURCE_DIR" "$CASE_WT" 2>&1 || true)"
+if [[ "$gitenv_unit" == "reply=${CASE_WT}|wt=${OTHER_WT}|gd=${OTHER_REPO}/.git" ]]; then
+  ok "lanes_python_root（GIT_DIR + GIT_WORK_TREE 混入）: 呼び出し元の環境を変えず渡したパス自身の最上位を返す"
+else
+  ng "lanes_python_root（GIT_DIR + GIT_WORK_TREE 混入）: out=[${gitenv_unit}]"
+fi
+
+gitenv_bad=0
+for ge_spec in \
+  "run-impl.sh|$CASE_WT/sub|$PROMPT_FILE|ge-impl|--dry-run" \
+  "run-claude.sh|$CASE_WT|$PROMPT_FILE|ge-claude|--dry-run" \
+  "run-codex.sh|$CASE_WT|$PROMPT_FILE|ge-codex|--dry-run" \
+  "run-qa.sh|$CASE_WT|$PROMPT_FILE|ge-qa|--dry-run" \
+  "prepare-screen-qa.sh|$CASE_WT/sub|ge-screen|--url|https://example.com/p" \
+  "cleanup-after-merge.sh|$CASE_WT" \
+  "after-develop-merge.sh|$CASE_WT/sub|--no-deps"; do
+  ge_parts=("${(@s:|:)ge_spec}")
+  ge_name="${ge_parts[1]}"
+  ge_args=("${ge_parts[@]:1}")
+  ge_mark="$T/mark-ge-${ge_name%.sh}"
+  rm -f -- "$ge_mark"
+  ( cd "$T" && LANES_TOOLS="claude codex" GIT_DIR="$OTHER_REPO/.git" GIT_WORK_TREE="$OTHER_WT" \
+      PATH="$CASE_WT/.venv/bin:$STUBS:$BASE_PATH" FAKE_VENV_MARK="$ge_mark" \
+      zsh -f "$SOURCE_DIR/$ge_name" "${ge_args[@]}" ) > "$T/gitenv-${ge_name}.out" 2>&1 || true
+  if [[ -e "$ge_mark" ]]; then
+    gitenv_bad=1
+    ng "${ge_name}（GIT_DIR + GIT_WORK_TREE 別ツリー指定）: 渡した作業ツリー内の .venv/bin/python3 が起動した"
+  fi
+  rm -f -- "$ge_mark"
+  ( cd "$T" && LANES_TOOLS="claude codex" GIT_WORK_TREE="$OTHER_WT" \
+      PATH="$CASE_WT/.venv/bin:$STUBS:$BASE_PATH" FAKE_VENV_MARK="$ge_mark" \
+      zsh -f "$SOURCE_DIR/$ge_name" "${ge_args[@]}" ) > "$T/gitenv-wt-only-${ge_name}.out" 2>&1 || true
+  if [[ -e "$ge_mark" ]]; then
+    gitenv_bad=1
+    ng "${ge_name}（GIT_WORK_TREE 単独別ツリー指定）: 渡した作業ツリー内の .venv/bin/python3 が起動した"
+  fi
+done
+(( gitenv_bad )) || ok "GIT_WORK_TREE（単独および GIT_DIR 併用）に別作業ツリーがある状態: 全入口で渡した作業ツリー内の python3 が起動されない"
 
 # ---- 9. after-develop-merge.sh で本体 checkout の .venv/bin を PATH 先頭に置いて別の feature を指定 + 複数最上位の除外 ----
 setup_merged_worktree "after-both-venv"
@@ -587,16 +664,137 @@ else
   ng "lanes_python_pin（複数最上位）: out=[${multi_out}] venv_mark=$([[ -e "$m9b" ]] && echo yes || echo no)"
 fi
 
-# ---- 10. 切り離して起動する QA（LANES_DETACH_QA=1）で子の完了記録まで待って偽 python3 の印が無いことを確認 ----
-wait_for_done_file() {
-  local df="$1" i=0
-  while (( i < 200 )); do
-    [[ -s "$df" ]] && return 0
+# 9c. 管理フォルダを本体と別の場所に置いた構成（git init --separate-git-dir / bare）での本体の決め方と Python 選択前停止
+sep_case="$T/sep-case"
+sep_git="$sep_case/git-store/common-dir.git"
+sep_main="$sep_case/work/main-wt"
+sep_feat="$sep_case/work/feat-wt"
+sep_origin="$sep_case/origin.git"
+mkdir -p "$sep_case/git-store" "$sep_case/work"
+git init -q -b develop --separate-git-dir="$sep_git" "$sep_main"
+lanes_test_assert_repo "$sep_main"
+git -C "$sep_main" config user.name "Test User"
+git -C "$sep_main" config user.email "you@example.com"
+printf 'logs/\n.venv/\n' > "$sep_main/.gitignore"
+print -r -- "init" > "$sep_main/a.txt"
+git -C "$sep_main" add .gitignore a.txt
+git -C "$sep_main" commit -qm "test: 初期化"
+git init -q --bare "$sep_origin"
+git -C "$sep_main" remote add origin "$sep_origin"
+git -C "$sep_main" checkout -qb feat-sep
+print -r -- "sep-feature" > "$sep_main/f.txt"
+git -C "$sep_main" add f.txt
+git -C "$sep_main" commit -qm "test: 機能追加"
+sep_head="$(git -C "$sep_main" rev-parse HEAD)"
+git -C "$sep_main" checkout -q develop
+git -C "$sep_main" merge -q --no-ff feat-sep -m "test: マージ"
+sep_merge="$(git -C "$sep_main" rev-parse HEAD)"
+git -C "$sep_main" push -q origin develop feat-sep
+git -C "$sep_main" worktree add -q "$sep_feat" feat-sep
+lanes_test_assert_repo "$sep_feat"
+install_venv_python "$sep_main"
+install_venv_python "$sep_feat"
+
+m9c1="$T/mark-sep-nomain"; c9c1="$T/cand-sep-nomain"; rm -f -- "$m9c1" "$c9c1"; rc=0
+( cd "$T" && FAKE_HEAD_SHA="$sep_head" FAKE_MERGE_SHA="$sep_merge" \
+    PATH="$sep_main/.venv/bin:$sep_feat/.venv/bin:$CAND_BIN:$STUBS:$BASE_PATH" \
+    FAKE_VENV_MARK="$m9c1" FAKE_CAND_MARK="$c9c1" \
+    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$sep_feat" --repo fixture/repo --no-deps --label qa-sep ) > "$T/sep-nomain.out" 2>&1 || rc=$?
+if [[ $rc -eq 2 && ! -e "$m9c1" && ! -e "$c9c1" ]] && grep -q -- '--main-checkout' "$T/sep-nomain.out" 2>/dev/null; then
+  ok "after-develop-merge.sh（--separate-git-dir・--main-checkout 省略）: Python を選ぶ前に exit 2 で止まり --main-checkout を案内する"
+else
+  ng "after-develop-merge.sh（--separate-git-dir・--main-checkout 省略）: rc=${rc} venv_mark=$([[ -e "$m9c1" ]] && echo yes || echo no) cand_mark=$([[ -e "$c9c1" ]] && echo yes || echo no)"
+fi
+
+m9c2="$T/mark-sep-withmain"; rm -f -- "$m9c2"; rc=0
+( cd "$T" && FAKE_HEAD_SHA="$sep_head" FAKE_MERGE_SHA="$sep_merge" \
+    PATH="$sep_main/.venv/bin:$sep_feat/.venv/bin:$STUBS:$BASE_PATH" \
+    FAKE_VENV_MARK="$m9c2" \
+    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$sep_feat" --main-checkout "$sep_main" --repo fixture/repo --no-deps --label qa-sep-ok ) > "$T/sep-withmain.out" 2>&1 || rc=$?
+if [[ $rc -eq 0 && ! -e "$m9c2" ]] && grep -q 'PR: 11 /' "$T/sep-withmain.out" 2>/dev/null; then
+  ok "after-develop-merge.sh（--separate-git-dir・--main-checkout 指定）: 本体の .venv/bin/python3 を一度も起動せず計画表示まで進む"
+else
+  ng "after-develop-merge.sh（--separate-git-dir・--main-checkout 指定）: rc=${rc} venv_mark=$([[ -e "$m9c2" ]] && echo yes || echo no)"
+fi
+
+bare_case="$T/bare-case"
+bare_hub="$bare_case/hub.git"
+bare_wt="$bare_case/bfeat"
+mkdir -p "$bare_case"
+git init -q --bare "$bare_hub"
+git -C "$sep_main" push -q "$bare_hub" develop feat-sep
+git -C "$bare_hub" worktree add -q "$bare_wt" feat-sep
+lanes_test_assert_repo "$bare_wt"
+install_venv_python "$bare_wt"
+m9c3="$T/mark-bare-nomain"; c9c3="$T/cand-bare-nomain"; rm -f -- "$m9c3" "$c9c3"; rc=0
+( cd "$T" && FAKE_HEAD_SHA="$sep_head" FAKE_MERGE_SHA="$sep_merge" \
+    PATH="$bare_wt/.venv/bin:$CAND_BIN:$STUBS:$BASE_PATH" \
+    FAKE_VENV_MARK="$m9c3" FAKE_CAND_MARK="$c9c3" \
+    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$bare_wt" --repo fixture/repo --no-deps --label qa-bare ) > "$T/bare-nomain.out" 2>&1 || rc=$?
+if [[ $rc -eq 2 && ! -e "$m9c3" && ! -e "$c9c3" ]] && grep -q -- '--main-checkout' "$T/bare-nomain.out" 2>/dev/null; then
+  ok "after-develop-merge.sh（bare リポジトリ派生 worktree・--main-checkout 省略）: Python を選ぶ前に exit 2 で止まり --main-checkout を案内する"
+else
+  ng "after-develop-merge.sh（bare リポジトリ派生 worktree・--main-checkout 省略）: rc=${rc} venv_mark=$([[ -e "$m9c3" ]] && echo yes || echo no) cand_mark=$([[ -e "$c9c3" ]] && echo yes || echo no)"
+fi
+
+# 9c-4. worktree list の先頭項目が不在、または別リポジトリ（--git-common-dir 不一致）のときも Python 選択前に止まり --main-checkout を案内する
+WT_LIST_GIT_BIN="$T/wtlist-git-bin"
+mkdir -p "$WT_LIST_GIT_BIN"
+REAL_GIT_BIN="$(command -v git)"
+cat > "$WT_LIST_GIT_BIN/git" <<SH
+#!/bin/zsh -f
+if [[ "\$*" == *"worktree list --porcelain"* ]]; then
+  printf 'worktree %s\0HEAD %s\0branch refs/heads/develop\0\0' "\$FAKE_FIRST_WT" "\$FAKE_MERGE_SHA"
+  exit 0
+fi
+exec ${(q)REAL_GIT_BIN} "\$@"
+SH
+chmod +x "$WT_LIST_GIT_BIN/git"
+
+for bad_first_spec in "missing|$T/no-such-main-wt" "other-repo|$OTHER_REPO"; do
+  bf_kind="${bad_first_spec%%|*}"
+  bf_path="${bad_first_spec#*|}"
+  m9c4="$T/mark-bf-${bf_kind}"; c9c4="$T/cand-bf-${bf_kind}"; rm -f -- "$m9c4" "$c9c4"; rc=0
+  ( cd "$T" && FAKE_FIRST_WT="$bf_path" FAKE_HEAD_SHA="$sep_head" FAKE_MERGE_SHA="$sep_merge" \
+      PATH="$WT_LIST_GIT_BIN:$sep_main/.venv/bin:$sep_feat/.venv/bin:$CAND_BIN:$STUBS:$BASE_PATH" \
+      FAKE_VENV_MARK="$m9c4" FAKE_CAND_MARK="$c9c4" \
+      zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$sep_feat" --repo fixture/repo --no-deps --label "qa-bf-${bf_kind}" ) > "$T/bf-${bf_kind}.out" 2>&1 || rc=$?
+  if [[ $rc -eq 2 && ! -e "$m9c4" && ! -e "$c9c4" ]] && grep -q -- '--main-checkout' "$T/bf-${bf_kind}.out" 2>/dev/null; then
+    ok "after-develop-merge.sh（worktree list 先頭が ${bf_kind}）: Python を選ぶ前に exit 2 で止まり --main-checkout を案内する"
+  else
+    ng "after-develop-merge.sh（worktree list 先頭が ${bf_kind}）: rc=${rc} venv_mark=$([[ -e "$m9c4" ]] && echo yes || echo no) cand_mark=$([[ -e "$c9c4" ]] && echo yes || echo no)"
+  fi
+done
+
+# ---- 10. 切り離して起動する QA（LANES_DETACH_QA=1）で子の完了記録（期待する EXIT: と VERDICT: の両方）まで待って偽 python3 の印が無いことを確認 ----
+wait_for_qa_done() {
+  local df="$1" max_sec="${2:-30}" want_exit="0" want_verdict="VERDICT: CLEAN"
+  if (( ! have_ps )); then
+    want_exit="3"
+    want_verdict="VERDICT: NONE"
+  fi
+  local deadline=$(( SECONDS + max_sec ))
+  while (( SECONDS < deadline )); do
+    if [[ -s "$df" ]] \
+       && grep -qx "EXIT:${want_exit}" "$df" 2>/dev/null \
+       && grep -qxF "$want_verdict" "$df" 2>/dev/null; then
+      return 0
+    fi
     sleep 0.1
-    i=$(( i + 1 ))
   done
   return 1
 }
+
+# 10-0. 待機関数の単体確認: 1 行だけの途中書き込みや想定外の EXIT:2 では戻らず上限秒数超過で失敗すること
+partial_done="$T/partial.done"
+bad_exit_done="$T/bad-exit.done"
+print -r -- "EXIT:0" > "$partial_done"
+printf 'EXIT:2\nVERDICT: NONE\n' > "$bad_exit_done"
+if ! wait_for_qa_done "$partial_done" 1 && ! wait_for_qa_done "$bad_exit_done" 1; then
+  ok "wait_for_qa_done: 途中書き込み（VERDICT 欠落）や想定外の EXIT:2 では成功扱いせず上限超過で赤にする"
+else
+  ng "wait_for_qa_done: 不完全な .done または想定外の EXIT:2 を成功扱いした"
+fi
 
 # 10a. 本体 checkout 指定 + LANES_DETACH_QA=1
 setup_merged_worktree "after-detach-main"
@@ -607,10 +805,9 @@ m10a="$T/mark-detach-main"; pm10a="$T/pypath-detach-main"; rc=0
     zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$CASE_REPO" --repo fixture/repo --apply --no-deps --label qa-detach-main ) > "$T/detach-main.out" 2>&1 || rc=$?
 detach_main_qa="$LANES_SCRATCH_ROOT/repo/qa-detach-main-checkout"
 if [[ $rc -eq 0 ]] && grep -q 'QA 起動要求 pid=' "$T/detach-main.out" 2>/dev/null \
-   && wait_for_done_file "$detach_main_qa/logs/qa-detach-main.done" \
-   && [[ ! -e "$m10a" && ! -e "$pm10a" ]] \
-   && { (( ! have_ps )) || grep -q '^VERDICT: CLEAN$' "$detach_main_qa/logs/qa-detach-main.done" 2>/dev/null; }; then
-  ok "after-develop-merge.sh（本体指定 + LANES_DETACH_QA=1）: 切り離した QA の完了まで本体の .venv/bin/python3 を一度も起動しない"
+   && wait_for_qa_done "$detach_main_qa/logs/qa-detach-main.done" \
+   && [[ ! -e "$m10a" && ! -e "$pm10a" ]]; then
+  ok "after-develop-merge.sh（本体指定 + LANES_DETACH_QA=1）: 切り離した QA の EXIT/VERDICT 記録完了まで本体の .venv/bin/python3 を一度も起動しない"
 else
   ng "after-develop-merge.sh（本体指定 + LANES_DETACH_QA=1）: rc=${rc} done=$([[ -s "$detach_main_qa/logs/qa-detach-main.done" ]] && echo yes || echo no) venv_mark=$([[ -e "$m10a" ]] && echo yes || echo no)"
 fi
@@ -624,10 +821,9 @@ m10b="$T/mark-detach-feat"; pm10b="$T/pypath-detach-feat"; rc=0
     zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$CASE_WT" --repo fixture/repo --apply --no-deps --label qa-detach-feat ) > "$T/detach-feat.out" 2>&1 || rc=$?
 detach_feat_qa="$LANES_SCRATCH_ROOT/repo/qa-detach-feat-checkout"
 if [[ $rc -eq 0 ]] && grep -q 'QA 起動要求 pid=' "$T/detach-feat.out" 2>/dev/null \
-   && wait_for_done_file "$detach_feat_qa/logs/qa-detach-feat.done" \
-   && [[ ! -e "$m10b" && ! -e "$pm10b" ]] \
-   && { (( ! have_ps )) || grep -q '^VERDICT: CLEAN$' "$detach_feat_qa/logs/qa-detach-feat.done" 2>/dev/null; }; then
-  ok "after-develop-merge.sh（別 feature 指定 + 本体 .venv/bin + LANES_DETACH_QA=1）: 切り離した QA 完了まで偽 python3 を起動しない"
+   && wait_for_qa_done "$detach_feat_qa/logs/qa-detach-feat.done" \
+   && [[ ! -e "$m10b" && ! -e "$pm10b" ]]; then
+  ok "after-develop-merge.sh（別 feature 指定 + 本体 .venv/bin + LANES_DETACH_QA=1）: 切り離した QA の EXIT/VERDICT 記録完了まで偽 python3 を起動しない"
 else
   ng "after-develop-merge.sh（別 feature 指定 + 本体 .venv/bin + LANES_DETACH_QA=1）: rc=${rc} done=$([[ -s "$detach_feat_qa/logs/qa-detach-feat.done" ]] && echo yes || echo no) venv_mark=$([[ -e "$m10b" ]] && echo yes || echo no)"
 fi
@@ -646,14 +842,16 @@ setup_merged_worktree "mut-detach"
 install_venv_python "$CASE_REPO"
 export FAKE_HEAD_SHA="$FAKE_MERGE_SHA"
 m10m="$T/mark-mut-detach"; rm -f -- "$m10m"
+mut_detach_rc=0
 ( cd "$T" && env -u PYTHONPATH LANES_DETACH_QA=1 PATH="$CASE_REPO/.venv/bin:$STUBS:$BASE_PATH" FAKE_VENV_MARK="$m10m" \
-    zsh -f "$MUT_DIR/after-develop-merge.sh" "$CASE_REPO" --repo fixture/repo --apply --no-deps --label qa-mut-detach ) > "$T/mut-detach.out" 2>&1 || true
-wait_for_done_file "$LANES_SCRATCH_ROOT/repo/qa-mut-detach-checkout/logs/qa-mut-detach.done" || true
+    zsh -f "$MUT_DIR/after-develop-merge.sh" "$CASE_REPO" --repo fixture/repo --apply --no-deps --label qa-mut-detach ) > "$T/mut-detach.out" 2>&1 || mut_detach_rc=$?
+wait_10c=0
+wait_for_qa_done "$LANES_SCRATCH_ROOT/repo/qa-mut-detach-checkout/logs/qa-mut-detach.done" && wait_10c=1
 cp "$SOURCE_DIR/after-develop-merge.sh" "$MUT_DIR/after-develop-merge.sh"
-if [[ -s "$m10m" ]]; then
-  ok "逆検証（LANES_DETACH_QA=1 引き継ぎ）: detach-run.sh への LANES_PY_FIXED を外すと切り離し QA で本体の偽 python3 が起動して赤を検出できる"
+if [[ $mut_detach_rc -eq 0 && $wait_10c -eq 1 && -s "$m10m" ]]; then
+  ok "逆検証（LANES_DETACH_QA=1 引き継ぎ）: detach-run.sh への LANES_PY_FIXED を外すと切り離し QA 完了後に本体の偽 python3 の印を検出できる"
 else
-  ng "逆検証（LANES_DETACH_QA=1 引き継ぎ）: LANES_PY_FIXED を外しても印が残らない"
+  ng "逆検証（LANES_DETACH_QA=1 引き継ぎ）: rc=${mut_detach_rc} wait_ok=${wait_10c} mark=$([[ -s "$m10m" ]] && echo yes || echo no)"
 fi
 
 # ---- 11. 非 UTF-8 ロケール（LC_ALL=C・利用可能なら ja_JP.eucJP）での日本語題名・URL・出力と文字読み取り誤りの停止 ----
@@ -722,18 +920,113 @@ for loc in "${test_locales[@]}"; do
   else
     ng "cleanup-after-merge.sh（LC_ALL=${loc}）: rc=${rc} UTF-8 日本語メッセージが出ない"
   fi
+
+  # 11d. run-qa.sh の変更一覧（前後スナップショット比較）に日本語ファイル名が出る経路で UTF-8 出力を保持すること
+  if [[ ! -x "${QA_TOUCH_BIN:-}/shasum" ]]; then
+    QA_TOUCH_BIN="$T/qa-touch-bin"
+    mkdir -p "$QA_TOUCH_BIN"
+    cat > "$QA_TOUCH_BIN/shasum" <<'SH'
+#!/bin/zsh -f
+if [[ -n "${FAKE_QA_MID_TOUCH:-}" && ! -e "$FAKE_QA_MID_TOUCH" ]]; then
+  print -r -- "touched" > "$FAKE_QA_MID_TOUCH"
+fi
+exec /usr/bin/shasum "$@"
+SH
+    chmod +x "$QA_TOUCH_BIN/shasum"
+  fi
+  setup_merged_worktree "loc-qa-diff-${loc_tag}"
+  jp_changed_name="日本語の変更ファイル.txt"
+  rc=0
+  ( cd "$T" && LC_ALL="$loc" FAKE_QA_MID_TOUCH="$CASE_WT/$jp_changed_name" \
+      PATH="$CASE_WT/.venv/bin:$QA_TOUCH_BIN:$LOCALE_PY_BIN:$STUBS:$BASE_PATH" \
+      zsh -f "$SOURCE_DIR/run-qa.sh" "$CASE_WT" "$PROMPT_FILE" "qa-diff-${loc_tag}" ) > "$T/loc-qa-diff-${loc_tag}.out" 2>&1 || rc=$?
+  qa_ev="$CASE_WT/logs/qa-diff-${loc_tag}.evidence.md"
+  if [[ -f "$qa_ev" ]] \
+     && { (( have_ps )) && [[ $rc -eq 4 ]] || { (( ! have_ps )) && [[ $rc -eq 3 ]]; }; } \
+     && "$REAL_PY" -I -X utf8 -c 'import pathlib, sys; sys.exit(0 if ("  内容変更: \"" + sys.argv[2] + "\"\n").encode("utf-8") in pathlib.Path(sys.argv[1]).read_bytes() else 1)' "$qa_ev" "$jp_changed_name"; then
+    ok "run-qa.sh（LC_ALL=${loc} / 変更一覧）: 日本語ファイル名の変更一覧が UTF-8 で出力される"
+  else
+    ng "run-qa.sh（LC_ALL=${loc} / 変更一覧）: rc=${rc} 証跡の UTF-8 変更一覧が一致しない"
+  fi
 done
 
-# 11d. PR 情報の文字読み取り誤り（不正 UTF-8 バイト列）を空結果に変えて黙って進まず、エラーで止まること
-setup_merged_worktree "bad-utf8-pr"
+# 11d-mut. 逆検証: run-qa.sh の変更一覧比較だけ -X utf8 を外すと、非 UTF-8 エンコーディングの Python 環境（ja_JP.eucJP）で UTF-8 照合が赤になる
+if (( ${test_locales[(Ie)ja_JP.eucJP]} )) \
+   && [[ "$(LC_ALL=ja_JP.eucJP "$LOCALE_PY" -I -c 'import sys; print(sys.stdout.encoding.lower())' 2>/dev/null || true)" != "utf-8" ]]; then
+  cp "$SOURCE_DIR"/{_common.sh,_strip-env.zsh,lanes.env,lanes-roles.sh,review-dedup.zsh,run-qa.sh} "$MUT_DIR/"
+  "$REAL_PY" -I -X utf8 - "$MUT_DIR/run-qa.sh" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+old = 'touched="$("$LANES_PY" -I -X utf8 - "$before" "$after" <<\'COMPARE\''
+new = 'touched="$("$LANES_PY" -I - "$before" "$after" <<\'COMPARE\''
+assert old in src, "run-qa COMPARE -X utf8 call not found"
+p.write_text(src.replace(old, new, 1), encoding="utf-8")
+PY
+  setup_merged_worktree "mut-qa-diff-euc"
+  ( cd "$T" && LC_ALL=ja_JP.eucJP FAKE_QA_MID_TOUCH="$CASE_WT/日本語の変更ファイル.txt" \
+      PATH="$QA_TOUCH_BIN:$LOCALE_PY_BIN:$STUBS:$BASE_PATH" \
+      zsh -f "$MUT_DIR/run-qa.sh" "$CASE_WT" "$PROMPT_FILE" qa-mut-euc ) > "$T/mut-qa-euc.out" 2>&1 || true
+  cp "$SOURCE_DIR/run-qa.sh" "$MUT_DIR/run-qa.sh"
+  mut_qa_ev="$CASE_WT/logs/qa-mut-euc.evidence.md"
+  if [[ -f "$mut_qa_ev" ]] \
+     && ! "$REAL_PY" -I -X utf8 -c 'import pathlib, sys; sys.exit(0 if "  内容変更: \"日本語の変更ファイル.txt\"\n".encode("utf-8") in pathlib.Path(sys.argv[1]).read_bytes() else 1)' "$mut_qa_ev"; then
+    ok "逆検証（run-qa.sh 変更一覧 -X utf8）: 比較呼び出しの -X utf8 を外すと ja_JP.eucJP で文字化けを赤として検出できる"
+  else
+    ng "逆検証（run-qa.sh 変更一覧 -X utf8）: -X utf8 を外しても UTF-8 と一致した"
+  fi
+fi
+
+# 11e. PR 情報の文字読み取り誤り（1 段目 gh api と 2 段目 gh pr list 予備検索の両方）で決まった文字コードエラー（exit 2）で止まること
+setup_merged_worktree "bad-utf8-pr-api"
 rc=0
-( cd "$T" && unset LANES_DETACH_QA && FAKE_GH_HEX_PY="$REAL_PY" FAKE_GH_RAW_HEX="5b7b227469746c65223a22a4a2227d5d0a" \
+( cd "$T" && unset LANES_DETACH_QA && FAKE_GH_BAD_PY="$REAL_PY" FAKE_GH_API_BAD_UTF8=1 \
     PATH="$LOCALE_PY_BIN:$STUBS:$BASE_PATH" \
-    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$CASE_WT" --repo fixture/repo --no-deps --label qa-bad-utf8 ) > "$T/bad-utf8-pr.out" 2>&1 || rc=$?
-if [[ $rc -ne 0 ]] && ! grep -q 'PR: 未特定' "$T/bad-utf8-pr.out" 2>/dev/null; then
-  ok "after-develop-merge.sh（不正 UTF-8 入力）: ValueError で黙って未特定に進まずエラーで停止する（rc=${rc}）"
+    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$CASE_WT" --repo fixture/repo --no-deps --label qa-bad-utf8-api ) > "$T/bad-utf8-pr-api.out" 2>&1 || rc=$?
+if [[ $rc -eq 2 ]] \
+   && grep -qF 'PR 情報の文字コード（UTF-8）を読み取れない' "$T/bad-utf8-pr-api.out" 2>/dev/null \
+   && ! grep -q 'PR: 未特定' "$T/bad-utf8-pr-api.out" 2>/dev/null; then
+  ok "after-develop-merge.sh（1 段目 gh api 不正 UTF-8 入力）: 文字コードエラーの固定文言と exit 2 で停止する"
 else
-  ng "after-develop-merge.sh（不正 UTF-8 入力）: rc=${rc}（黙って進んだ）"
+  ng "after-develop-merge.sh（1 段目 gh api 不正 UTF-8 入力）: rc=${rc} 期待する文字コードエラー停止にならない"
+fi
+
+setup_merged_worktree "bad-utf8-pr-list"
+rc=0
+( cd "$T" && unset LANES_DETACH_QA && FAKE_GH_BAD_PY="$REAL_PY" FAKE_GH_LIST_BAD_UTF8=1 \
+    PATH="$LOCALE_PY_BIN:$STUBS:$BASE_PATH" \
+    zsh -f "$SOURCE_DIR/after-develop-merge.sh" "$CASE_WT" --repo fixture/repo --no-deps --label qa-bad-utf8-list ) > "$T/bad-utf8-pr-list.out" 2>&1 || rc=$?
+if [[ $rc -eq 2 ]] \
+   && grep -qF 'PR 情報の文字コード（UTF-8）を読み取れない' "$T/bad-utf8-pr-list.out" 2>/dev/null \
+   && ! grep -q 'PR: 未特定' "$T/bad-utf8-pr-list.out" 2>/dev/null; then
+  ok "after-develop-merge.sh（1 段目空配列 + 2 段目 gh pr list 予備検索のみ不正 UTF-8 入力）: 文字コードエラーの固定文言と exit 2 で停止する"
+else
+  ng "after-develop-merge.sh（2 段目 gh pr list 予備検索のみ不正 UTF-8 入力）: rc=${rc} 期待する文字コードエラー停止にならない"
+fi
+
+# 11e-mut. 逆検証: 予備検索（2 段目）の文字コードエラー処理だけを旧来の無視（sys.exit(0)）に戻すと赤になること
+cp "$SOURCE_DIR"/{_common.sh,_strip-env.zsh,lanes.env,lanes-roles.sh,after-develop-merge.sh} "$MUT_DIR/"
+"$REAL_PY" -I -X utf8 - "$MUT_DIR/after-develop-merge.sh" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+anchor = src.index("gh pr list")
+needle = "except UnicodeError: sys.exit(1)"
+idx = src.find(needle, anchor)
+assert idx != -1, "fallback UnicodeError handler not found"
+mut = src[:idx] + "except UnicodeError: sys.exit(0)" + src[idx + len(needle):]
+p.write_text(mut, encoding="utf-8")
+PY
+setup_merged_worktree "mut-bad-utf8-list"
+mut_pr_rc=0
+( cd "$T" && unset LANES_DETACH_QA && FAKE_GH_BAD_PY="$REAL_PY" FAKE_GH_LIST_BAD_UTF8=1 \
+    PATH="$LOCALE_PY_BIN:$STUBS:$BASE_PATH" \
+    zsh -f "$MUT_DIR/after-develop-merge.sh" "$CASE_WT" --repo fixture/repo --no-deps --label qa-mut-bad-list ) > "$T/mut-bad-utf8-list.out" 2>&1 || mut_pr_rc=$?
+cp "$SOURCE_DIR/after-develop-merge.sh" "$MUT_DIR/after-develop-merge.sh"
+if [[ $mut_pr_rc -eq 0 ]] && grep -q 'PR: 未特定' "$T/mut-bad-utf8-list.out" 2>/dev/null; then
+  ok "逆検証（PR 予備検索の文字コードエラー）: 2 段目だけエラー処理を戻すと未特定へ素通りし、上の検査が赤になることを確認"
+else
+  ng "逆検証（PR 予備検索の文字コードエラー）: mut_rc=${mut_pr_rc}"
 fi
 
 # ---- 12. 一度選んだら選び直さないこと（実体確認プローブ起動回数 = 1・新しい最上位に含まれる固定済み LANES_PY は停止）----
@@ -787,6 +1080,10 @@ check_probe_once "after-develop-merge.sh" "$T/probe-after.log" \
 
 # 12b. 一度固定した LANES_PY が、後から渡された新しい最上位の中にあるときは、後ろの候補へ選び直さずに止める
 mkdir -p "$T/recheck-wt1" "$T/recheck-wt2/bin" "$T/recheck-fallback"
+git init -q "$T/recheck-wt1"
+git init -q "$T/recheck-wt2"
+lanes_test_assert_repo "$T/recheck-wt1"
+lanes_test_assert_repo "$T/recheck-wt2"
 ln -sf "$REAL_PY" "$T/recheck-fallback/python3"
 cat > "$T/recheck-wt2/bin/python3" <<SH
 #!/bin/zsh -f
