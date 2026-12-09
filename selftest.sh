@@ -20,9 +20,9 @@
 # 終了コード: 0 = 全部緑か対象外 / 1 = 赤がある / 2 = 使い方の誤りか、回せない環境（キットのリポを git が読めない・リポの一部を読めないなど。テストは始めない）
 # 一時領域は mktemp -d（$TMPDIR の下）に作る。全部緑なら消し、赤があればログを残して場所を出す。
 # テストが本物のリポを書き換えていないことも確かめる: 実行前後でキットの HEAD・いまの枝・ref（リモート追跡の refs/remotes/ と、前か後のどちらかで
-# 実在するほかの worktree〔prunable でなく状態を確認できたもの〕が checkout 中の枝は除く）・stash・worktree（この作業ツリーの消失と、テストの一時領域の下にできたもの。ほかの場所の増減は除く）・
+# 実在するほかの worktree〔prunable でなく同じ共通の管理フォルダを使う作業ツリーと状態を確認できたもの〕が checkout 中の枝は除く）・stash・worktree（この作業ツリーの消失と、テストの一時領域の下にできたもの、および開始時の一時領域の消失。ほかの場所の増減は除く）・
 # git status（無視対象を含む）・ファイルの中身と索引の指紋・git の設定ファイル（共通の .git/config は無害な [branch "<名前>"] 節を除いた残り）・
-# info/（自動の片付けが書く共通の info/refs は除く）と objects/info/alternates と hooks（下のフォルダも）を比べ、変わっていたら赤にする（比べるものの詳しい範囲は下の kit_state の説明）。
+# info/（自動の片付けが書く共通の info/refs は除き、共通の info/ が無い状態と info/refs だけの状態は同じ扱い）と objects/info/alternates と hooks（下のフォルダも）を比べ、変わっていたら赤にする（比べるものの詳しい範囲は下の kit_state の説明）。
 # キット自身をレーンで直すときは、レーンごとに別の clone から worktree を分け、確認が回っている clone では fetch しない（checkout されていない枝の更新やタグの取得は赤になる）。
 # テストへ渡す環境では git の通信を file（ローカルのパスどうし）だけにし（GIT_ALLOW_PROTOCOL=file）、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1。各テストも同じ値を置き直す）。
 # selftest.sh 自身の git（前後比較の git status など）も、git のシステム設定を読まない（GIT_CONFIG_NOSYSTEM=1）。
@@ -92,9 +92,9 @@ export GIT_CONFIG_NOSYSTEM=1
 #   head      HEAD の commit
 #   symref    いまの枝（同じ commit のまま枝だけ切り替えたのを見つける）
 #   refs      枝・タグなど ref の一覧（作った・消した・動かした）。リモート追跡（refs/remotes/）と、前か後のどちらかで実在するほかの worktree
-#             （prunable でなく状態を確認できたもの。テストの一時領域の下にできた worktree は除く。この作業ツリーの枝は常に比べる）が checkout 中の枝は比べない
+#             （prunable でなく同じ共通の管理フォルダを使う作業ツリーと状態を確認できたもの。テストの一時領域の下にできた worktree は除く。この作業ツリーの枝は常に比べる）が checkout 中の枝は比べない
 #   stash     stash の一覧
-#   worktrees この作業ツリーが一覧に残っていることと、テストの一時領域（${work} と ${socket_root}、親をたどった実体で判定）の下に worktree ができていないこと
+#   worktrees この作業ツリーが一覧に残っていること、開始時に確認した一時領域が読めるままであること、テストの一時領域（${work} と ${socket_root}、親をたどった実体で判定）の下に worktree ができていないこと
 #             （ほかの場所の worktree の増減は比べない）
 #   status    未保存の変更と未追跡・無視対象のファイルの一覧（git status --ignored。無視対象の logs/ や .lanes/ への新しい書き込みも見る）
 #   content   追跡・未追跡・無視対象のファイルの中身の指紋（同じ「M」のまま中身が上書きされたのを見つける）。
@@ -103,7 +103,7 @@ export GIT_CONFIG_NOSYSTEM=1
 #   index     索引（git ls-files --stage と変更検知の省略の印）の指紋
 #   config    共通の .git/config（無害な [branch "<名前>"] の節〔remote と merge だけ〕を除いた残り）と worktree 用の config.worktree の指紋
 #             （鍵入りの URL などを表示しない）
-#   hooks     info/ の下（exclude = 手元だけの無視の設定、attributes = 手元だけの属性 など。自動の片付けが書く共通の info/refs は除く）・
+#   hooks     info/ の下（exclude = 手元だけの無視の設定、attributes = 手元だけの属性 など。自動の片付けが書く共通の info/refs は除き、共通の info/ が無い状態と info/refs だけの状態は同じ扱い）・
 #             objects/info/alternates（別の場所の中身を借りる設定）・hooks（git の操作で動くスクリプト。下のフォルダも）の指紋
 #   読み取りに失敗した種類は、決まった文字列を返さずに 0 以外で終わる（前後とも同じ失敗の文字列になって、比べずに「変化なし」と
 #   言わないため。判定は呼び出し側の 1 か所: テストの前なら止め、後なら赤）。失敗の理由は標準エラーへ出す。
@@ -411,12 +411,37 @@ def bad(msg):
     sys.stderr.buffer.write(msg.encode("utf-8", "surrogateescape") + b"\n")
     sys.exit(1)
 
+git_loc_vars = {
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+    "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE",
+    "GIT_NO_REPLACE_OBJECTS", "GIT_QUARANTINE_PATH",
+    "GIT_INTERNAL_SUPER_PREFIX", "GIT_TEMPLATE_DIR",
+}
+git_env = {k: v for k, v in os.environ.items() if k not in git_loc_vars}
+
 refs_lines = []
+kit_common_id = None
 if mode == "refs":
+    p_cmn = subprocess.run(
+        ["git", "-C", kit, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        stdout=subprocess.PIPE,
+        stderr=(None if phase == "before" else subprocess.DEVNULL),
+        env=git_env
+    )
+    if p_cmn.returncode != 0 or not p_cmn.stdout:
+        sys.exit(1)
+    cmn_path = p_cmn.stdout[:-1] if p_cmn.stdout.endswith(b"\n") else p_cmn.stdout
+    try:
+        st_cmn = os.stat(cmn_path)
+        kit_common_id = f"{st_cmn.st_dev}:{st_cmn.st_ino}"
+    except OSError as e:
+        bad(f"{e.strerror}: {os.fsdecode(cmn_path)}")
     try:
         refs_out = subprocess.run(
             ["git", "-C", kit, "for-each-ref", "--format=%(refname) %(objectname)"],
-            stdout=subprocess.PIPE, check=True
+            stdout=subprocess.PIPE, check=True, env=git_env
         ).stdout
     except subprocess.CalledProcessError:
         sys.exit(1)
@@ -433,7 +458,8 @@ if kit_top_id:
     p_top = subprocess.run(
         ["git", "-C", kit, "rev-parse", "--show-toplevel"],
         stdout=subprocess.PIPE,
-        stderr=(None if phase == "before" else subprocess.DEVNULL)
+        stderr=(None if phase == "before" else subprocess.DEVNULL),
+        env=git_env
     )
     if p_top.returncode != 0:
         if phase == "before":
@@ -450,7 +476,7 @@ if kit_top_id:
 try:
     wt_out = subprocess.run(
         ["git", "-C", kit, "worktree", "list", "--porcelain", "-z"],
-        stdout=subprocess.PIPE, check=True
+        stdout=subprocess.PIPE, check=True, env=git_env
     ).stdout
 except subprocess.CalledProcessError:
     sys.exit(1)
@@ -472,16 +498,34 @@ if cur:
 if not blocks:
     bad("git worktree list が空")
 
-root_ids = set(pre_root_ids.split())
+pre_ids = set(pre_root_ids.split())
+cur_root_ids = set()
+lost_prefixes = []
+tmp_roots_lost = False
 for r in tmp_args:
     if r:
+        rb = os.fsencode(r)
         try:
-            st = os.stat(os.fsencode(r))
-            root_ids.add(f"{st.st_dev}:{st.st_ino}")
+            st = os.stat(rb)
+            if not stat.S_ISDIR(st.st_mode):
+                tmp_roots_lost = True
+            else:
+                cur_root_ids.add(f"{st.st_dev}:{st.st_ino}")
         except OSError:
-            pass
+            tmp_roots_lost = True
+            lost_prefixes.append(os.path.abspath(rb).rstrip(b"/") or b"/")
+if pre_ids and not pre_ids.issubset(cur_root_ids):
+    tmp_roots_lost = True
+if tmp_roots_lost and phase == "before":
+    bad("テストの一時領域を確認できない")
+root_ids = pre_ids | cur_root_ids
 
 def in_test_tmp(p):
+    for start in (os.path.abspath(p), os.path.realpath(p)):
+        cur = start.rstrip(b"/") or b"/"
+        for lp in lost_prefixes:
+            if cur == lp or cur.startswith(b"/" if lp == b"/" else lp + b"/"):
+                return True
     if not root_ids:
         return False
     seen = set()
@@ -500,6 +544,25 @@ def in_test_tmp(p):
                 break
             cur = parent
     return False
+
+def is_same_repo_wt(wt_path, wt_dir_id):
+    if not kit_common_id or not wt_dir_id:
+        return False
+    for flag, want_id in ((b"--show-toplevel", wt_dir_id), (b"--git-common-dir", kit_common_id)):
+        p = subprocess.run(
+            [b"git", b"-C", wt_path, b"rev-parse", b"--path-format=absolute", flag],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=git_env
+        )
+        if p.returncode != 0 or not p.stdout:
+            return False
+        out = p.stdout[:-1] if p.stdout.endswith(b"\n") else p.stdout
+        try:
+            st = os.stat(out)
+        except OSError:
+            return False
+        if f"{st.st_dev}:{st.st_ino}" != want_id:
+            return False
+    return True
 
 oid_re = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
 self_count = 0
@@ -558,8 +621,8 @@ for blk in blocks:
             self_branches.add(br)
     elif in_test_tmp(wt_path):
         temp_wts.append(wt_path)
-    elif not is_bare and not is_prunable and wt_dir_id is not None:
-        if br is not None:
+    elif not tmp_roots_lost and not is_bare and not is_prunable and wt_dir_id is not None:
+        if mode == "refs" and br is not None and is_same_repo_wt(wt_path, wt_dir_id):
             other_branches.add(br)
 
 if self_count > 1:
@@ -570,6 +633,9 @@ if self_count == 0 and phase == "before":
 if mode == "worktrees":
     if self_count == 0:
         print("self:missing")
+    elif tmp_roots_lost:
+        d = hashlib.sha256(b"\0".join(sorted(set(temp_wts))) + b"\0").hexdigest() if temp_wts else "lost-root"
+        print(f"self:ok temp:{d}")
     elif temp_wts:
         d = hashlib.sha256(b"\0".join(sorted(set(temp_wts))) + b"\0").hexdigest()
         print(f"self:ok temp:{d}")
@@ -579,7 +645,7 @@ if mode == "worktrees":
 
 sym = subprocess.run(
     ["git", "-C", kit, "symbolic-ref", "-q", "HEAD"],
-    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=git_env
 )
 if sym.returncode == 0:
     s = sym.stdout.rstrip(b"\r\n")
@@ -710,7 +776,8 @@ PY_CONTENT
         f="$gd/config.worktree"
         if [[ -f "$f" ]]; then h="$(kit_fp "$f")" || return 1; print -r -- "${f:t} $h"; else print -r -- "${f:t} (無し)"; fi
       else
-        # info/・hooks/ そのものも並べる（読めないフォルダは中身を並べられないので、失敗にする。git の自動の片付けが書く共通の info/refs は除く）
+        # info/・hooks/ そのものも並べる（読めないフォルダは中身を並べられないので、失敗にする。git の自動の片付けが書く共通の info/refs は除き、
+        # 共通の info/ が無い状態と中身が info/refs だけの状態も同じに扱う）
         for f in "$common/info" "$common/info"/**/*(DN) "$common/objects/info/alternates" "$common/hooks" "$common/hooks"/**/*(DN) \
                  "$gd/info" "$gd/info"/**/*(DN); do
           if [[ -L "$f" ]]; then print -r -- "${f#$common/} -> $(readlink "$f")"
@@ -719,6 +786,7 @@ PY_CONTENT
             h="$(kit_fp "$f")" || return 1; print -r -- "${f#$common/} $(stat -f '%p' "$f") $h"
           elif [[ -d "$f" ]]; then
             [[ -r "$f" && -x "$f" ]] || { print -u2 -r -- "読めないフォルダ: ${f#$common/}"; return 1; }
+            [[ "$f" == "$common/info" ]] && continue
             print -r -- "${f#$common/} (フォルダ)"
           elif [[ -e "$f" ]]; then print -r -- "${f#$common/} (ファイルではない)"
           fi
