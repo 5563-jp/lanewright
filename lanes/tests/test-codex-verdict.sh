@@ -883,7 +883,11 @@ severity_case 'issue143-なしの見出し'       CLEAN     '0 0 0 0' "### P1：
 severity_case 'issue143-なしと注記'         CLEAN     '0 0 0 0' "- P1：なし（前回の 2 件は解消）${nl}VERDICT: CLEAN"
 severity_case 'issue143-なしの各語と飾り'   CLEAN     '0 0 0 0' "### P0: 無し。${nl}### P1: 該当なし${nl}### P2: 指摘なし${nl}### P3: None.${nl}- P1: none (resolved).${nl}- P2: 0 件（前回の 1 件は解消）${nl}- P3: 0件${nl}- **P1**: なし${nl}- **P1:** なし${nl}- **P1: なし**${nl}- **[P2]** なし${nl}### [P1: なし]${nl}### ［P2：該当なし］${nl}### 【P3 なし】${nl}- [P1・指摘なし]${nl}- [P2: なし]（解消）${nl}- [P2-1: 0件]${nl}- \`P1\`: なし${nl}VERDICT: CLEAN"
 severity_case 'issue143-まとめ見出し下になしと実指摘' NEEDS_FIX '0 1 0 0' "### P1：まとめ${nl}- [P1] なし${nl}- [P1] 実指摘${nl}VERDICT: NEEDS_FIX"
-severity_case 'issue143-子がなしのみなら親見出しを数える' NEEDS_FIX '0 1 0 0' "### P1：まとめ${nl}### P1：なし${nl}VERDICT: CLEAN"
+severity_case 'issue143-子見出しがなしのみなら親見出しを数える' NEEDS_FIX '0 1 0 0' "### P1：まとめ${nl}#### P1：なし${nl}VERDICT: CLEAN"
+severity_case 'issue143-子箇条書きがなしのみなら親見出しを数える' NEEDS_FIX '0 1 0 0' "### P1：まとめ${nl}- [P1] なし${nl}VERDICT: CLEAN"
+severity_case 'issue143-句点の後ろに丸括弧注記' CLEAN '0 0 0 0' "- P1：なし。（前回の2件は解消済み）${nl}VERDICT: CLEAN"
+severity_case 'issue143-注記の中に関数名の対括弧' CLEAN '0 0 0 0' "- [P1] None (fixed in parse())${nl}VERDICT: CLEAN"
+severity_case 'issue143-対の強調のなし'     CLEAN     '0 0 0 0' "- [P1] **なし**${nl}VERDICT: CLEAN"
 followup_case 'issue143-まとめ見出しは塊に入らず子のP2のみ' 0 "- [P2] 指摘3" "${issue143_group_body}"
 followup_case 'issue143-前のP2塊をまとめ見出しで終え子のP2だけ別塊' 0 \
   "- [P2] 先の指摘${nl}  補足1${nl}${nl}- [P2] 子の指摘${nl}  補足2" \
@@ -892,7 +896,11 @@ followup_case 'issue143-なしのP2P3は塊を始めない' 1 '' \
   "### P2：なし${nl}- P3：なし（解消）${nl}- [P2: なし]${nl}VERDICT: CLEAN"
 followup_case 'issue143-なしの見出しで前のP2塊を終える' 0 "- [P2] 残件${nl}  補足" \
   "- [P2] 残件${nl}  補足${nl}### P3：なし${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
-# Issue #143 対照（直す前も後も変わらない形）
+followup_case 'issue143-なしの箇条書きで前のP2塊を終える' 0 "- [P2] 入力例を更新する" \
+  "- [P2] 入力例を更新する${nl}- [P1] なし${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue143-なしのP2箇条書きでも前のP2塊を終える' 0 "- [P2] 入力例を更新する" \
+  "- [P2] 入力例を更新する${nl}- [P2] なし（前回分は解消）${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
+# Issue #143 対照（直す前も後も変わらない形・守りを外すと赤になる境界）
 severity_case 'issue143-対照-なしの後ろに別の文'   NEEDS_FIX '0 1 0 0' "### P1：なしの時に落ちる${nl}VERDICT: CLEAN"
 severity_case 'issue143-対照-文末がなしの指摘'     NEEDS_FIX '0 0 1 0' "- [P2] 再試行の上限なし${nl}VERDICT: CLEAN"
 severity_case 'issue143-対照-違う重さの子のみ'     NEEDS_FIX '0 1 1 0' "### P1：重い${nl}- [P2] 軽い指摘${nl}VERDICT: CLEAN"
@@ -908,6 +916,15 @@ severity_case 'issue143-対照-括弧内項目名で後ろなし' NEEDS_FIX '0 0
 severity_case 'issue143-対照-二重コロン識別子'     NEEDS_FIX '0 1 0 0' "- P1::None${nl}VERDICT: CLEAN"
 severity_case 'issue143-対照-2つの丸括弧間の文'    NEEDS_FIX '0 1 0 0' "- P1: なし（前回分）だが（別経路で）落ちる${nl}VERDICT: CLEAN"
 severity_case 'issue143-対照-丸括弧注記2つ'        NEEDS_FIX '0 1 0 0' "- P1: なし（解消）（別注記）${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-アンダースコア始まり識別子' NEEDS_FIX '0 1 0 0' "- [P1] _none(value)${nl}  空文字を渡すと例外になる${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-太字行内のアンダースコア識別子' NEEDS_FIX '0 1 0 0' "- **P1: _none(value)**${nl}  不具合の説明${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-前後アンダースコア識別子呼び出し' NEEDS_FIX '0 1 0 0' "- [P1] __none__(value)${nl}  不具合の説明${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-空括弧の関数呼び出し' NEEDS_FIX '0 1 0 0' "- [P1] none()${nl}  不具合の説明${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-閉じの無い強調'       NEEDS_FIX '0 1 0 0' "- [P1] **なし${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-閉じの足りない丸括弧' NEEDS_FIX '0 1 0 0' "- [P1] なし（解消${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-注記内の未閉鎖半角括弧' NEEDS_FIX '0 1 0 0' "- [P1] なし（前回の parse( は解消）${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-種類違いと閉じ余りの丸括弧' NEEDS_FIX '0 2 0 0' "- [P1] なし (resolved）${nl}- [P1] なし（解消））${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-句点2つと括弧内外の注記2つ' NEEDS_FIX '0 2 0 0' "- [P1] なし。。${nl}- [P1: なし（前回分）]（別注記）${nl}VERDICT: CLEAN"
 # 長い区切り線（* 5000 個など）で行の長さに比例する時間で終わること（旧式の総当たりでは 20 秒以上かかり超過する一方、線形時間なら数ミリ秒で終わる）
 "$LANES_PY" -I -c 'import pathlib, sys
 lines = ["*" * 5000, "_" * 5000] + ["*" * 50000] * 10 + ["- __P2" + "_" * 30000 + "a"] * 5 + ["- [P2" + " " * 25000 + "a" * 25000, "- [P2・" + "a" * 30000] + ["VERDICT: CLEAN"]
