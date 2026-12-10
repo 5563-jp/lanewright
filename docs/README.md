@@ -4,6 +4,7 @@
 |---|---|
 | 何ができるか・導入・最初の 1 本 / Overview, install, first lane | [README.md](../README.md)（日本語） / [README.en.md](../README.en.md)（English） |
 | 設定キーの一覧と既定値 / All configuration keys and defaults | [config.md](config.md) |
+| 1.x で変えない互換性の約束（設定・入口・終了コード・記録）/ 1.x compatibility contract | [compatibility.md](compatibility.md) |
 | 4 つの構成と、誰が実装・レビューするか / Tool profiles and role assignment | [roles.md](roles.md) |
 | 守る運用ルール（重大度・再レビュー・本番の GO）/ Operating rules | [operating-rules.md](operating-rules.md) |
 | 司令塔を外の Bot にする / Using an external bot as the commander | [commander-grok.md](commander-grok.md) |

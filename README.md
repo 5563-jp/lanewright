@@ -276,7 +276,7 @@ cd <kit>
 
 全体の地図は [docs/README.md](docs/README.md) にあります。
 
-- 設定: [docs/config.md](docs/config.md) ／ 構成と役割: [docs/roles.md](docs/roles.md) ／ 運用ルール: [docs/operating-rules.md](docs/operating-rules.md)
+- 設定: [docs/config.md](docs/config.md) ／ 構成と役割: [docs/roles.md](docs/roles.md) ／ 運用ルール: [docs/operating-rules.md](docs/operating-rules.md) ／ 互換性の約束（1.x）: [docs/compatibility.md](docs/compatibility.md)
 - 司令塔: [外の Bot](docs/commander-grok.md) ／ [Claude の Code タブ](docs/commander-claude.md)
 - ランチャの詳しい説明（引数・出力・終了コード・安全策）: [lanes/README.md](lanes/README.md)
 - 脆弱性の報告: [SECURITY.md](SECURITY.md) ／ 開発に参加する: [CONTRIBUTING.md](CONTRIBUTING.md) ／ 変更履歴: [CHANGELOG.md](CHANGELOG.md)
