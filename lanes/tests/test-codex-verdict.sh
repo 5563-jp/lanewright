@@ -874,6 +874,40 @@ followup_case 'issue95-3-番号付きとタブ記号の箇条書き指摘でも�
 followup_case 'issue95-3-対照-空行なしの浅い行と見出し形・非箇条書き形は従来どおり写す' 0 \
   "- [P2] 空行なしの指摘${nl}${skip_line}${nl}${nl}### [P2] 見出しの指摘${nl}本文${nl}${nl}前回 P2: 解消済み${nl}| unit | PASS |${nl}${nl}[P3] 箇条書きでない指摘${nl}${nl}後始末の行" \
   "- [P2] 空行なしの指摘${nl}${skip_line}${nl}### [P2] 見出しの指摘${nl}本文${nl}${nl}前回 P2: 解消済み${nl}| unit | PASS |${nl}[P3] 箇条書きでない指摘${nl}${nl}後始末の行${nl}VERDICT: NEEDS_FIX"
+# Issue #143: まとめの見出し（範囲内に同じ重さの指摘行がほかにある見出し）と「なし」の印は件数に数えず、followups の塊も始めない
+issue143_group_body="### P1：誤った約束${nl}- [P1] 指摘1${nl}- [P1] 指摘2${nl}### P2：軽い${nl}- [P2] 指摘3${nl}VERDICT: NEEDS_FIX"
+severity_case 'issue143-まとめの見出し'     NEEDS_FIX '0 2 1 0' "${issue143_group_body}"
+severity_case 'issue143-入れ子の見出し'     NEEDS_FIX '0 2 0 0' "## P1：重い指摘${nl}### [P1] A${nl}本文A${nl}### [P1] B${nl}本文B${nl}VERDICT: NEEDS_FIX"
+severity_case 'issue143-三段入れ子の見出し' NEEDS_FIX '0 1 0 0' "# P1：大まとめ${nl}## P1：中まとめ${nl}### [P1] 個別指摘${nl}本文${nl}VERDICT: NEEDS_FIX"
+severity_case 'issue143-なしの見出し'       CLEAN     '0 0 0 0' "### P1：なし${nl}### P2：なし${nl}問題は見つからなかった${nl}VERDICT: CLEAN"
+severity_case 'issue143-なしと注記'         CLEAN     '0 0 0 0' "- P1：なし（前回の 2 件は解消）${nl}VERDICT: CLEAN"
+severity_case 'issue143-なしの各語と飾り'   CLEAN     '0 0 0 0' "### P0: 無し。${nl}### P1: 該当なし${nl}### P2: 指摘なし${nl}### P3: None.${nl}- P1: none (resolved).${nl}- P2: 0 件（前回の 1 件は解消）${nl}- P3: 0件${nl}- **P1**: なし${nl}- **P1:** なし${nl}- **P1: なし**${nl}- **[P2]** なし${nl}### [P1: なし]${nl}### ［P2：該当なし］${nl}### 【P3 なし】${nl}- [P1・指摘なし]${nl}- [P2: なし]（解消）${nl}- [P2-1: 0件]${nl}- \`P1\`: なし${nl}VERDICT: CLEAN"
+severity_case 'issue143-まとめ見出し下になしと実指摘' NEEDS_FIX '0 1 0 0' "### P1：まとめ${nl}- [P1] なし${nl}- [P1] 実指摘${nl}VERDICT: NEEDS_FIX"
+severity_case 'issue143-子がなしのみなら親見出しを数える' NEEDS_FIX '0 1 0 0' "### P1：まとめ${nl}### P1：なし${nl}VERDICT: CLEAN"
+followup_case 'issue143-まとめ見出しは塊に入らず子のP2のみ' 0 "- [P2] 指摘3" "${issue143_group_body}"
+followup_case 'issue143-前のP2塊をまとめ見出しで終え子のP2だけ別塊' 0 \
+  "- [P2] 先の指摘${nl}  補足1${nl}${nl}- [P2] 子の指摘${nl}  補足2" \
+  "- [P2] 先の指摘${nl}  補足1${nl}### P2：軽い${nl}前置き文${nl}- [P2] 子の指摘${nl}  補足2${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue143-なしのP2P3は塊を始めない' 1 '' \
+  "### P2：なし${nl}- P3：なし（解消）${nl}- [P2: なし]${nl}VERDICT: CLEAN"
+followup_case 'issue143-なしの見出しで前のP2塊を終える' 0 "- [P2] 残件${nl}  補足" \
+  "- [P2] 残件${nl}  補足${nl}### P3：なし${nl}ここは入らない${nl}VERDICT: NEEDS_FIX"
+# Issue #143 対照（直す前も後も変わらない形）
+severity_case 'issue143-対照-なしの後ろに別の文'   NEEDS_FIX '0 1 0 0' "### P1：なしの時に落ちる${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-文末がなしの指摘'     NEEDS_FIX '0 0 1 0' "- [P2] 再試行の上限なし${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-違う重さの子のみ'     NEEDS_FIX '0 1 1 0' "### P1：重い${nl}- [P2] 軽い指摘${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-囲みの中は子にしない' NEEDS_FIX '0 1 0 0' "### P1：例${nl}${fence}${nl}- [P1] 例${nl}${fence}${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-引用字下げ表は子にしない' NEEDS_FIX '0 1 0 0' "### P1：例${nl}> - [P1] 引用例${nl}    - [P1] 字下げ例${nl}| - [P1] 表例 | 値 |${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-浅い見出しで範囲終了' NEEDS_FIX '0 2 0 0' "### P1：まとめ${nl}## 次の節${nl}- [P1] A${nl}VERDICT: NEEDS_FIX"
+severity_case 'issue143-対照-同じ深さの見出しで範囲終了' NEEDS_FIX '0 2 0 0' "### P1：まとめ${nl}### 次の節${nl}- [P1] A${nl}VERDICT: NEEDS_FIX"
+severity_case 'issue143-対照-区切り線で範囲終了'   NEEDS_FIX '0 0 2 0' "### P2：まとめ${nl}----${nl}- [P2] A${nl}VERDICT: NEEDS_FIX"
+severity_case 'issue143-対照-判定行で範囲終了'     NEEDS_FIX '0 0 2 0' "### P2：まとめ${nl}VERDICT: NEEDS_FIX${nl}- [P2] A${nl}VERDICT: NEEDS_FIX"
+severity_case 'issue143-対照-括弧またぎ0件は非該当' NEEDS_FIX '0 1 0 0' "- [P1: 0] 件${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-括弧内なしでも後ろに文' NEEDS_FIX '0 1 0 0' "- [P1: なし] なしの時に落ちる${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-括弧内項目名で後ろなし' NEEDS_FIX '0 0 1 0' "- [P2: 再試行の上限] なし${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-二重コロン識別子'     NEEDS_FIX '0 1 0 0' "- P1::None${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-2つの丸括弧間の文'    NEEDS_FIX '0 1 0 0' "- P1: なし（前回分）だが（別経路で）落ちる${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-丸括弧注記2つ'        NEEDS_FIX '0 1 0 0' "- P1: なし（解消）（別注記）${nl}VERDICT: CLEAN"
 # 長い区切り線（* 5000 個など）で行の長さに比例する時間で終わること（旧式の総当たりでは 20 秒以上かかり超過する一方、線形時間なら数ミリ秒で終わる）
 "$LANES_PY" -I -c 'import pathlib, sys
 lines = ["*" * 5000, "_" * 5000] + ["*" * 50000] * 10 + ["- __P2" + "_" * 30000 + "a"] * 5 + ["- [P2" + " " * 25000 + "a" * 25000, "- [P2・" + "a" * 30000] + ["VERDICT: CLEAN"]

@@ -1661,12 +1661,26 @@ code_sev_re = re.compile(r"^(?P<tick>`+)(?P<pad> ?)" + sev_pat + r"(?P=pad)(?P=t
 plain_sev_re = re.compile(r"^" + sev_pat)
 wrap_re = re.compile(r"^[*_]*")
 alnum_re = re.compile(r"^[A-Za-z0-9]")
-# 合格の候補（CLEAN・PASS）は、元の行に空白とタブ以外の空白類（\v・\f・U+2028・U+2029 などの行区切り文字や、
-# 全角空白・ノーブレークスペースなど）があれば採用しない（「VERDICT:」と「CLEAN」の間・行頭・行末・飾りの前後と内側のどれでも、
-# 同じ 1 つの条件で外し、review 経路の空白規則と揃える）。ただし「候補があった」事実は元の行番号とともに残し（None）、
-# 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
-# 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
-for line, at in zip(lines, accepted_at):
+in_sev_re = re.compile(r"^P[0-3](?:-[0-9]+)?")
+none_word = r"(?:なし|無し|該当なし|指摘なし|None|none|0 ?件)"
+none_post = r"[*_]*(?:\s*(?:\(\s*[^()\s][^()]*\)|（\s*[^（）\s][^（）]*）)[*_]*)?(?:[。.][*_]*)?"
+none_post_re = re.compile(rf"^{none_post}$")
+none_tail_re = re.compile(rf"^[*_\s]*(?:[:：][*_\s]*)?{none_word}{none_post}$")
+none_in_re = re.compile(rf"^(?:・[*_\s]*|[*_\s]*(?:[:：][*_\s]*)?){none_word}({none_post})$")
+head_re = re.compile(r"^(#{1,6})\s+")
+end_scope_re = re.compile(r"^(?:[-*+]\s+)?(?:VERDICT:|----)")
+# 各行の重大度を決めたうえで、「なし」の印（語と任意の丸括弧注記 1 つ・句点・強調の閉じだけの行）と、
+# まとめの見出し（同じか浅い見出し・VERDICT:・----・本文末尾までの範囲に同じ重大度として数える行が他にある見出し）を除外する。
+levels = []
+active_headings = []
+for idx, line in enumerate(lines):
+    hm = head_re.match(line)
+    if hm:
+        depth = len(hm[1])
+        while active_headings and active_headings[-1][1] >= depth:
+            active_headings.pop()
+    elif end_scope_re.match(line):
+        active_headings.clear()
     # 箇条書き・番号・見出し（#〜######）を外した行頭から強調の開き（*・_）を 1 回だけ切り出し、続けて ` があれば、開きと同じ長さの
     # バッククォートの並びで閉じるまでを行内コードとして文字どおりに扱う（中身がちょうど P0〜P3 または括弧つき重大度のときだけ採用し、
     # `P2*`・`_P1`・`[P2]``field` などの型名や識別子は数えない）。
@@ -1681,8 +1695,10 @@ for line, at in zip(lines, accepted_at):
     level = None
     if tag:
         mark, tail = tag["mark"], rest[tag.end():]
+        inner = ""
         if len(mark) > 2:
             level = int(mark[2])
+            inner = mark[1 + in_sev_re.match(mark[1:-1]).end():-1]
         else:
             close = wrap_re.match(tail)[0]
             after = tail[len(close):]
@@ -1690,6 +1706,27 @@ for line, at in zip(lines, accepted_at):
                     or ("**" in lead and "**" in close)
                     or ("__" in lead and "__" in close and ("*" in close or not alnum_re.match(after)))):
                 level = int(mark[1])
+        if level is not None:
+            if inner:
+                nm = none_in_re.fullmatch(inner)
+                is_none = nm is not None and none_post_re.fullmatch(nm[1] + tail) is not None
+            else:
+                is_none = none_tail_re.fullmatch(tail) is not None
+            if is_none:
+                level = None
+    if level is not None:
+        for h_idx, _, h_level in active_headings:
+            if h_level == level:
+                levels[h_idx] = None
+    levels.append(level)
+    if hm and level is not None:
+        active_headings.append((idx, len(hm[1]), level))
+# 合格の候補（CLEAN・PASS）は、元の行に空白とタブ以外の空白類（\v・\f・U+2028・U+2029 などの行区切り文字や、
+# 全角空白・ノーブレークスペースなど）があれば採用しない（「VERDICT:」と「CLEAN」の間・行頭・行末・飾りの前後と内側のどれでも、
+# 同じ 1 つの条件で外し、review 経路の空白規則と揃える）。ただし「候補があった」事実は元の行番号とともに残し（None）、
+# 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
+# 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
+for line, at, level in zip(lines, accepted_at, levels):
     if level is not None:
         findings[level] += 1
         if block is not None:
