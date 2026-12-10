@@ -1661,12 +1661,134 @@ code_sev_re = re.compile(r"^(?P<tick>`+)(?P<pad> ?)" + sev_pat + r"(?P=pad)(?P=t
 plain_sev_re = re.compile(r"^" + sev_pat)
 wrap_re = re.compile(r"^[*_]*")
 alnum_re = re.compile(r"^[A-Za-z0-9]")
-# 合格の候補（CLEAN・PASS）は、元の行に空白とタブ以外の空白類（\v・\f・U+2028・U+2029 などの行区切り文字や、
-# 全角空白・ノーブレークスペースなど）があれば採用しない（「VERDICT:」と「CLEAN」の間・行頭・行末・飾りの前後と内側のどれでも、
-# 同じ 1 つの条件で外し、review 経路の空白規則と揃える）。ただし「候補があった」事実は元の行番号とともに残し（None）、
-# 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
-# 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
-for line, at in zip(lines, accepted_at):
+in_sev_re = re.compile(r"^P[0-3](?:-[0-9]+)?")
+none_words = ("該当なし", "指摘なし", "なし", "無し", "None", "none", "0 件", "0件")
+def skip_ws(s, pos):
+    n = len(s)
+    while pos < n and s[pos].isspace():
+        pos += 1
+    return pos
+def read_paren(s, pos):
+    # 開き丸括弧（半角 (・全角 （）から同じ種類の閉じまでをスタックで 1 回だけ読む。
+    # 対にならない場合や、中に空白・丸括弧以外の文字が無い空括弧（none() など）は注記としない。
+    stack = [")" if s[pos] == "(" else "）"]
+    has_body = False
+    i = pos + 1
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "(":
+            stack.append(")")
+        elif ch == "（":
+            stack.append("）")
+        elif ch in (")", "）"):
+            if stack[-1] != ch:
+                return None
+            stack.pop()
+            if not stack:
+                return i + 1 if has_body else None
+        elif not ch.isspace():
+            has_body = True
+        i += 1
+    return None
+def read_none_post(s, pos, has_dot=False, has_note=False):
+    # 語の後ろの句点（。・.）高々 1 個と丸括弧の注記高々 1 個を順不同で読む。
+    n = len(s)
+    for _ in range(2):
+        if not has_dot and pos < n and s[pos] in ("。", "."):
+            pos += 1
+            has_dot = True
+            continue
+        j = skip_ws(s, pos)
+        if not has_note and j < n and s[j] in ("(", "（"):
+            end = read_paren(s, j)
+            if end is None:
+                return None
+            pos = end
+            has_note = True
+            continue
+        break
+    return pos, has_dot, has_note
+def consume_close(s, pos, close_need):
+    # 未閉鎖の強調（内側から外側の順）のうち現在位置で閉じた内側の対だけを消費し、残りの開きを後ろへ引き継ぐ。
+    # ただし末尾に消費した _ の連続の直後が ASCII 英数字（_none など）のときは識別子の一部として消費しない。
+    n = len(s)
+    k = 0
+    limit = min(len(close_need), n - pos)
+    while k < limit and s[pos + k] == close_need[k]:
+        k += 1
+    if k > 0 and s[pos + k - 1] == "_":
+        u = pos + k
+        while u < n and s[u] == "_":
+            u += 1
+        if u < n and alnum_re.match(s[u]):
+            while k > 0 and s[pos + k - 1] == "_":
+                k -= 1
+    return pos + k, close_need[k:]
+def parse_none_body(s, pos, lead_close, allow_dot_sep=False):
+    # 区切り → 語の前の強調開き → 語 → 句点・注記（順不同で各々高々 1 個）→ 残りの対の強調閉じ → 空白 → 終端を 1 回で読む。
+    n = len(s)
+    if allow_dot_sep and pos < n and s[pos] == "・":
+        pos = skip_ws(s, pos + 1)
+    else:
+        pos = skip_ws(s, pos)
+        if pos < n and s[pos] in (":", "："):
+            pos, lead_close = consume_close(s, pos + 1, lead_close)
+            pos = skip_ws(s, pos)
+    em_start = pos
+    while pos < n and s[pos] in ("*", "_"):
+        pos += 1
+    word_open = s[em_start:pos]
+    matched = ""
+    for w in none_words:
+        if s.startswith(w, pos):
+            matched = w
+            break
+    if not matched:
+        return None
+    pos += len(matched)
+    res = read_none_post(s, pos, False, False)
+    if res is None:
+        return None
+    pos, has_dot, has_note = res
+    need_close = word_open[::-1] + lead_close
+    if not s.startswith(need_close, pos):
+        return None
+    pos = skip_ws(s, pos + len(need_close))
+    return (has_dot, has_note) if pos == n else None
+def is_none_marker(lead, inner, tail):
+    lead_close = lead[::-1]
+    if inner:
+        res = parse_none_body(inner, 0, "", allow_dot_sep=True)
+        if res is None:
+            return False
+        has_dot, has_note = res
+        pos, lead_close = consume_close(tail, 0, lead_close)
+        res2 = read_none_post(tail, pos, has_dot, has_note)
+        if res2 is None:
+            return False
+        pos, _, _ = res2
+        if not tail.startswith(lead_close, pos):
+            return False
+        return skip_ws(tail, pos + len(lead_close)) == len(tail)
+    pos, lead_close = consume_close(tail, 0, lead_close)
+    return parse_none_body(tail, pos, lead_close, allow_dot_sep=False) is not None
+head_re = re.compile(r"^(#{1,6})\s+")
+end_scope_re = re.compile(r"^(?:[-*+]\s+)?(?:VERDICT:|----)")
+# 各行の重大度を決めたうえで、「重大度の印があった」事実（markeds）は残したまま、「なし」の印（語と高々 1 個ずつの句点・丸括弧注記・
+# 対の強調閉じだけの行）と、まとめの見出し（同じか浅い見出し・VERDICT:・----・本文末尾までの範囲に同じ重大度として数える行が他にある見出し）を
+# 件数と新しい後回し塊の開始（levels）から除外する。
+levels = []
+markeds = []
+active_headings = []
+for idx, line in enumerate(lines):
+    hm = head_re.match(line)
+    if hm:
+        depth = len(hm[1])
+        while active_headings and active_headings[-1][1] >= depth:
+            active_headings.pop()
+    elif end_scope_re.match(line):
+        active_headings.clear()
     # 箇条書き・番号・見出し（#〜######）を外した行頭から強調の開き（*・_）を 1 回だけ切り出し、続けて ` があれば、開きと同じ長さの
     # バッククォートの並びで閉じるまでを行内コードとして文字どおりに扱う（中身がちょうど P0〜P3 または括弧つき重大度のときだけ採用し、
     # `P2*`・`_P1`・`[P2]``field` などの型名や識別子は数えない）。
@@ -1679,10 +1801,13 @@ for line, at in zip(lines, accepted_at):
     rest = content[len(lead):]
     tag = (code_sev_re if rest.startswith("`") else plain_sev_re).match(rest)
     level = None
+    marked = False
     if tag:
         mark, tail = tag["mark"], rest[tag.end():]
+        inner = ""
         if len(mark) > 2:
             level = int(mark[2])
+            inner = mark[1 + in_sev_re.match(mark[1:-1]).end():-1]
         else:
             close = wrap_re.match(tail)[0]
             after = tail[len(close):]
@@ -1690,6 +1815,24 @@ for line, at in zip(lines, accepted_at):
                     or ("**" in lead and "**" in close)
                     or ("__" in lead and "__" in close and ("*" in close or not alnum_re.match(after)))):
                 level = int(mark[1])
+        if level is not None:
+            marked = True
+            if is_none_marker(lead, inner, tail):
+                level = None
+    if level is not None:
+        for h_idx, _, h_level in active_headings:
+            if h_level == level:
+                levels[h_idx] = None
+    levels.append(level)
+    markeds.append(marked)
+    if hm and level is not None:
+        active_headings.append((idx, len(hm[1]), level))
+# 合格の候補（CLEAN・PASS）は、元の行に空白とタブ以外の空白類（\v・\f・U+2028・U+2029 などの行区切り文字や、
+# 全角空白・ノーブレークスペースなど）があれば採用しない（「VERDICT:」と「CLEAN」の間・行頭・行末・飾りの前後と内側のどれでも、
+# 同じ 1 つの条件で外し、review 経路の空白規則と揃える）。ただし「候補があった」事実は元の行番号とともに残し（None）、
+# 成功文からの CLEAN 推定と末尾の照合をすり抜けさせない。
+# 候補の検出自体は line.strip() で行い、NEEDS_FIX は行区切りの文字や全角空白等で囲まれていても今までどおり拾う（厳しい側の仕様）。
+for line, at, level, marked in zip(lines, accepted_at, levels, markeds):
     if level is not None:
         findings[level] += 1
         if block is not None:
@@ -1699,7 +1842,7 @@ for line, at in zip(lines, accepted_at):
             blocks.append(block)
         else:
             block = None
-    elif block is not None and re.match(r"^(?:[-*+]\s+)?(?:VERDICT:|#{1,6}\s|----)", line):
+    elif block is not None and (marked or re.match(r"^(?:[-*+]\s+)?(?:VERDICT:|#{1,6}\s|----)", line)):
         block[1] = at
         block = None
     # 番号付きリストの判定例は採用しない。従来の箇条書き・太字・行内コードは許可する。
