@@ -888,6 +888,9 @@ severity_case 'issue143-子箇条書きがなしのみなら親見出しを数�
 severity_case 'issue143-句点の後ろに丸括弧注記' CLEAN '0 0 0 0' "- P1：なし。（前回の2件は解消済み）${nl}VERDICT: CLEAN"
 severity_case 'issue143-注記の中に関数名の対括弧' CLEAN '0 0 0 0' "- [P1] None (fixed in parse())${nl}VERDICT: CLEAN"
 severity_case 'issue143-対の強調のなし'     CLEAN     '0 0 0 0' "- [P1] **なし**${nl}VERDICT: CLEAN"
+severity_case 'issue143-入れ子強調のなし-太字と斜体' CLEAN '0 0 0 0' "- _**P1**: なし_${nl}VERDICT: CLEAN"
+severity_case 'issue143-入れ子強調のなし-括弧内斜体と太字' CLEAN '0 0 0 0' "- **_[P2]_：なし**${nl}VERDICT: CLEAN"
+severity_case 'issue143-入れ子強調のなし-コロン直後と括弧内説明' CLEAN '0 0 0 0' "- _**P1:** なし_${nl}- _**P1**:_ なし${nl}- _P1: **なし**_${nl}- _**[P1: なし]**（解消）_${nl}VERDICT: CLEAN"
 followup_case 'issue143-まとめ見出しは塊に入らず子のP2のみ' 0 "- [P2] 指摘3" "${issue143_group_body}"
 followup_case 'issue143-前のP2塊をまとめ見出しで終え子のP2だけ別塊' 0 \
   "- [P2] 先の指摘${nl}  補足1${nl}${nl}- [P2] 子の指摘${nl}  補足2" \
@@ -900,6 +903,10 @@ followup_case 'issue143-なしの箇条書きで前のP2塊を終える' 0 "- [P
   "- [P2] 入力例を更新する${nl}- [P1] なし${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
 followup_case 'issue143-なしのP2箇条書きでも前のP2塊を終える' 0 "- [P2] 入力例を更新する" \
   "- [P2] 入力例を更新する${nl}- [P2] なし（前回分は解消）${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
+followup_case 'issue143-入れ子強調のなしP2は塊を始めない' 1 '' \
+  "- **_[P2]_：なし**${nl}VERDICT: CLEAN"
+followup_case 'issue143-入れ子強調のなしで前のP2塊を終える' 0 "- [P2] 入力例を更新する" \
+  "- [P2] 入力例を更新する${nl}- **_[P2]_：なし**${nl}${skip_line}${nl}VERDICT: NEEDS_FIX"
 # Issue #143 対照（直す前も後も変わらない形・守りを外すと赤になる境界）
 severity_case 'issue143-対照-なしの後ろに別の文'   NEEDS_FIX '0 1 0 0' "### P1：なしの時に落ちる${nl}VERDICT: CLEAN"
 severity_case 'issue143-対照-文末がなしの指摘'     NEEDS_FIX '0 0 1 0' "- [P2] 再試行の上限なし${nl}VERDICT: CLEAN"
@@ -925,6 +932,12 @@ severity_case 'issue143-対照-閉じの足りない丸括弧' NEEDS_FIX '0 1 0 
 severity_case 'issue143-対照-注記内の未閉鎖半角括弧' NEEDS_FIX '0 1 0 0' "- [P1] なし（前回の parse( は解消）${nl}VERDICT: CLEAN"
 severity_case 'issue143-対照-種類違いと閉じ余りの丸括弧' NEEDS_FIX '0 2 0 0' "- [P1] なし (resolved）${nl}- [P1] なし（解消））${nl}VERDICT: CLEAN"
 severity_case 'issue143-対照-句点2つと括弧内外の注記2つ' NEEDS_FIX '0 2 0 0' "- [P1] なし。。${nl}- [P1: なし（前回分）]（別注記）${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-太字印の後ろに片側斜体のなし' NEEDS_FIX '0 1 0 0' "- **P1**: _なし${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-入れ子強調の外側閉じ欠落' NEEDS_FIX '0 1 0 0' "- _**P1**: なし${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-入れ子強調の外側と識別子アンダースコア' NEEDS_FIX '0 1 0 0' "- _**P1**_none(value)${nl}  不具合の説明${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-斜体印とコロン直結の識別子アンダースコア' NEEDS_FIX '0 1 0 0' "- _[P1]:_none(value)${nl}  不具合の説明${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-入れ子強調の閉じ過剰と括弧つき外側閉じ欠落' NEEDS_FIX '0 2 0 0' "- _**P1**: なし__${nl}- _**[P1: なし]**${nl}VERDICT: CLEAN"
+severity_case 'issue143-対照-交差した強調は非対' NEEDS_FIX '0 1 0 0' "- _*P1_: なし*${nl}VERDICT: CLEAN"
 # 長い区切り線（* 5000 個など）で行の長さに比例する時間で終わること（旧式の総当たりでは 20 秒以上かかり超過する一方、線形時間なら数ミリ秒で終わる）
 "$LANES_PY" -I -c 'import pathlib, sys
 lines = ["*" * 5000, "_" * 5000] + ["*" * 50000] * 10 + ["- __P2" + "_" * 30000 + "a"] * 5 + ["- [P2" + " " * 25000 + "a" * 25000, "- [P2・" + "a" * 30000] + ["VERDICT: CLEAN"]

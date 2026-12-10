@@ -1709,18 +1709,31 @@ def read_none_post(s, pos, has_dot=False, has_note=False):
             continue
         break
     return pos, has_dot, has_note
+def consume_close(s, pos, close_need):
+    # 未閉鎖の強調（内側から外側の順）のうち現在位置で閉じた内側の対だけを消費し、残りの開きを後ろへ引き継ぐ。
+    # ただし末尾に消費した _ の連続の直後が ASCII 英数字（_none など）のときは識別子の一部として消費しない。
+    n = len(s)
+    k = 0
+    limit = min(len(close_need), n - pos)
+    while k < limit and s[pos + k] == close_need[k]:
+        k += 1
+    if k > 0 and s[pos + k - 1] == "_":
+        u = pos + k
+        while u < n and s[u] == "_":
+            u += 1
+        if u < n and alnum_re.match(s[u]):
+            while k > 0 and s[pos + k - 1] == "_":
+                k -= 1
+    return pos + k, close_need[k:]
 def parse_none_body(s, pos, lead_close, allow_dot_sep=False):
-    # 区切り → 語の前の強調開き → 語 → 句点・注記（順不同で各々高々 1 個）→ 対の強調閉じ → 空白 → 終端を 1 回で読む。
+    # 区切り → 語の前の強調開き → 語 → 句点・注記（順不同で各々高々 1 個）→ 残りの対の強調閉じ → 空白 → 終端を 1 回で読む。
     n = len(s)
     if allow_dot_sep and pos < n and s[pos] == "・":
         pos = skip_ws(s, pos + 1)
     else:
         pos = skip_ws(s, pos)
         if pos < n and s[pos] in (":", "："):
-            pos += 1
-            if lead_close and s.startswith(lead_close, pos):
-                pos += len(lead_close)
-                lead_close = ""
+            pos, lead_close = consume_close(s, pos + 1, lead_close)
             pos = skip_ws(s, pos)
     em_start = pos
     while pos < n and s[pos] in ("*", "_"):
@@ -1750,23 +1763,15 @@ def is_none_marker(lead, inner, tail):
         if res is None:
             return False
         has_dot, has_note = res
-        pos = 0
-        if lead_close and tail.startswith(lead_close, pos):
-            pos += len(lead_close)
-            lead_close = ""
+        pos, lead_close = consume_close(tail, 0, lead_close)
         res2 = read_none_post(tail, pos, has_dot, has_note)
         if res2 is None:
             return False
         pos, _, _ = res2
-        if lead_close:
-            if not tail.startswith(lead_close, pos):
-                return False
-            pos += len(lead_close)
-        return skip_ws(tail, pos) == len(tail)
-    pos = 0
-    if lead_close and tail.startswith(lead_close, pos):
-        pos += len(lead_close)
-        lead_close = ""
+        if not tail.startswith(lead_close, pos):
+            return False
+        return skip_ws(tail, pos + len(lead_close)) == len(tail)
+    pos, lead_close = consume_close(tail, 0, lead_close)
     return parse_none_body(tail, pos, lead_close, allow_dot_sep=False) is not None
 head_re = re.compile(r"^(#{1,6})\s+")
 end_scope_re = re.compile(r"^(?:[-*+]\s+)?(?:VERDICT:|----)")
