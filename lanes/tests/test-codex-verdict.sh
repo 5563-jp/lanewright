@@ -949,6 +949,137 @@ if [[ "$sep_got" == 0 ]] && (( sep_sec < 10.0 )); then
 else
   fail=$(( fail + 1 )); print -- "FAIL long-separator → P2=$sep_got (${sep_sec}s, 期待 0 かつ < 10.0s)"
 fi
+# Issue #108: Codex CLI が判定行の後ろへ自分で付ける指摘一覧（見出しは、指摘が 1 件だけなら「Review comment:」、2 件以上なら
+# 「Full review comments:」）は、完了証明と一致した本文で、判定行が VERDICT: CLEAN の 1 行だけ・後ろが決まった形の P3 だけの一覧で終わり、
+# 見出しが項目の数と合うときに限り、CLEAN のまま認める。形が少しでも違えば今までどおり通さない。
+list_form=""
+codex_list_case() {   # <名前> <期待 VERDICT> <本文>
+  local f="$T/list.md" pf="$T/list.proof.json" got name="${list_form:+$list_form・}$1"
+  print -rn -- "$3" > "$f"; make_proof "$f" "$pf"
+  got="$(lanes_codex_verdict "$f" "$pf")"
+  if [[ "$got" == "VERDICT: $2" ]]; then pass=$(( pass + 1 )); print -- "ok   issue108($name) → $got"
+  else fail=$(( fail + 1 )); print -- "FAIL issue108($name) → $got（期待 VERDICT: $2）"; fi
+}
+# 実例 4 件の形を写した見本（行の種類の並びは実例と同じ・名前とパスは一般的なものに置き換え）。
+# one（指摘が 1 件だけの実例）は、重さごとの件数を並べたまとめの行（P0:0 / P1:0 / …）だけを除いてある。
+# その行は見出しとは関係なく P0 の指摘 1 件に数えられ（件数の数え方は全レビュー共通）、NEEDS_FIX になるため
+for list_name list_sev in report '0 0 0 4' three '0 0 0 3' two '0 0 0 2' one '0 0 0 2'; do
+  list_fx="codex-list-p3-$list_name.log"; list_body="$(<"$F/$list_fx")"
+  codex_list_case "見本-$list_name" CLEAN "$list_body"
+  LANES_REVIEW_CHECKS_REUSED=1 codex_list_case "見本-$list_name-必須検証の使い回し" CLEAN "$list_body"
+  # 完了証明を渡さない codex・extract・review・infer は今までどおり判定なし。件数の数え方も変えない
+  check "$list_fx" NONE "$list_sev"
+  for list_mode in extract review infer; do parse_case "$list_mode" 'VERDICT: NONE' "$list_body"; done
+done
+# 完了証明が未完了・SHA-256 違い・壊れている・無いときは通さない
+for list_fx in one two; do
+  list_f="$F/codex-list-p3-$list_fx.log"; list_sha="$("$LANES_PY" -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$list_f")"
+  for list_name list_proof in 未完了 "{\"completed\": false, \"sha256\": \"$list_sha\"}" completedが文字列 "{\"completed\": \"true\", \"sha256\": \"$list_sha\"}" \
+      SHA違い "{\"completed\": true, \"sha256\": \"${list_sha//[0-9]/0}\"}" SHAなし '{"completed": true}' 壊れたJSON '{"completed": true' 空 '' ファイルなし -; do
+    print -rn -- "$list_proof" > "$T/list-bad.json"; [[ "$list_name" != ファイルなし ]] || rm -f -- "$T/list-bad.json"
+    list_got="$(lanes_codex_verdict "$list_f" "$T/list-bad.json")"
+    if [[ "$list_got" == 'VERDICT: NONE' ]]; then pass=$(( pass + 1 )); print -- "ok   issue108(証明-$list_fx-$list_name) → $list_got"
+    else fail=$(( fail + 1 )); print -- "FAIL issue108(証明-$list_fx-$list_name) → $list_got（期待 VERDICT: NONE）"; fi
+  done
+done
+list_one="Review comment:"; list_many="Full review comments:"; list_loc=" — /workspace/example-app/src/parse.ts:10-12"
+list_top="確認した。${nl}VERDICT: CLEAN${nl}${nl}"
+list_a="- [P3] 見出しの説明を補う${list_loc}${nl}  \`parse\` の説明が足りない。${nl}  **例**を 1 つ足す。"; list_b="- [P3] 名前をそろえる${list_loc}${nl}  表記が 2 通りある。"
+# 見出しは項目の数で 1 つに決まる（1 件だけ → Review comment:・2 件以上 → Full review comments:）。合わない組み合わせは、一覧が欠けた疑いとして通さない
+codex_list_case '1件用の見出しに1項目' CLEAN "${list_top}${list_one}${nl}${nl}${list_a}"
+codex_list_case '1件用の見出しに2項目' NONE "${list_top}${list_one}${nl}${nl}${list_a}${nl}${nl}${list_b}"
+codex_list_case '2件以上用の見出しに1項目' NONE "${list_top}${list_many}${nl}${nl}${list_a}"
+codex_list_case '2件以上用の見出しに2項目' CLEAN "${list_top}${list_many}${nl}${nl}${list_a}${nl}${nl}${list_b}"
+# レビュー役が自分で書いた 1 件の一覧の後ろに、CLI の一覧が続く形
+codex_list_case '1件の一覧の後ろに1件の一覧' NONE "${list_top}${list_one}${nl}${nl}${list_a}${nl}${nl}${list_one}${nl}${nl}${list_b}"
+codex_list_case '1件の一覧の後ろに2件の一覧' NONE "${list_top}${list_one}${nl}${nl}${list_a}${nl}${nl}${list_many}${nl}${nl}${list_a}${nl}${nl}${list_b}"
+codex_list_case '1件の一覧の後ろにP1の一覧' NEEDS_FIX "${list_top}${list_one}${nl}${nl}${list_a}${nl}${nl}${list_one}${nl}${nl}${list_b/\[P3\]/[P1]}"
+codex_list_case '後ろが文章だけ' NONE "${list_top}ただし、もう一度見る。"
+codex_list_case '2件のうち先頭が印なし' NONE "${list_top}${list_many}${nl}${nl}${list_b/\[P3\] /}${nl}${nl}${list_a}"
+for k in P0 P1 P2; do codex_list_case "2件のうち先頭が$k" NEEDS_FIX "${list_top}${list_many}${nl}${nl}${list_b/\[P3\]/[$k]}${nl}${nl}${list_a}"; done
+# ここからは同じ形を 2 通りの土台（1 件だけの一覧と、正しい 1 件目の後ろに続く 2 件目）で確かめる。どちらの土台も、崩さなければ CLEAN になる
+for list_form list_h list_first in 1件用 "$list_one" '' 2件以上用 "$list_many" "${list_b}${nl}${nl}"; do
+  list_rest="${list_h}${nl}${nl}${list_first}"; list_pre="${list_top}${list_rest}"
+  # 認める形（末尾の改行・CRLF・途中のファイル名に verdict の語があるだけ）
+  codex_list_case '崩していない土台' CLEAN "${list_pre}${list_a}"
+  codex_list_case '末尾の改行' CLEAN "${list_pre}${list_a}${nl}"
+  list_crlf=$'\r\n'; list_body="${list_pre}${list_a}"
+  codex_list_case 'CRLF' CLEAN "${list_body//$nl/$list_crlf}"
+  codex_list_case 'ファイル名のverdict' CLEAN "${list_pre}- [P3] 題 — /workspace/example-app/tests/test-codex-verdict.sh:11-12${nl}  説明。"
+  # レビュー不能・中断の文言、閉じていないコードの囲み、必須検証の不足は、一覧の前でも中でも今までの扱いのまま
+  codex_list_case '不能の文言が前' NONE "レビューを完了できませんでした。${nl}${list_pre}${list_a}"
+  codex_list_case '中断の文言が一覧の中' NONE "${list_pre}${list_a}${nl}  Review was interrupted."
+  codex_list_case '前で囲みが閉じていない' NONE "${fence}${nl}例${nl}${list_pre}${list_a}"
+  codex_list_case '一覧の中で囲みが閉じていない' NONE "${list_pre}${list_a}${nl}  ${fence}${nl}  例"
+  codex_list_case '必須検証の未実施' NEEDS_FIX "lint: 未実施${nl}${list_pre}${list_a}"
+  codex_list_case '必須検証の失敗' NEEDS_FIX "CHECKS: typecheck=PASS lint=FAIL unit=PASS build=SKIP${nl}${list_pre}${list_a}"
+  # 判定行の矛盾・飾り・一覧の中の判定行
+  codex_list_case '前にNEEDS_FIX' NONE "VERDICT: NEEDS_FIX${nl}${list_pre}${list_a}"
+  codex_list_case '前に却下された候補' NONE "VERDICT: CLEAN${u2028}${nl}${list_pre}${list_a}"
+  codex_list_case '前にもCLEAN' NONE "VERDICT: CLEAN${nl}この判定は取り消す。${nl}${list_pre}${list_a}"
+  codex_list_case '一覧の中にNEEDS_FIX' NONE "${list_pre}${list_a}${nl}  VERDICT: NEEDS_FIX${nl}  続き。"
+  codex_list_case '一覧の中にCLEAN' NONE "${list_pre}${list_a}${nl}  VERDICT: CLEAN${nl}  続き。"
+  codex_list_case '一覧の文中に判定' NONE "${list_pre}${list_a}${nl}  判定は VERDICT: NEEDS_FIX に変える。"
+  codex_list_case '一覧の文中に飾り付きの判定' NONE "${list_pre}${list_a}${nl}  判定は **Verdict**：NEEDS_FIX に変える。"
+  codex_list_case '題に判定' NONE "${list_pre}- [P3] VERDICT: NEEDS_FIX に変える${list_loc}${nl}  説明。"
+  codex_list_case '太字の判定行' NONE "確認した。${nl}**VERDICT: CLEAN**${nl}${nl}${list_rest}${list_a}"
+  codex_list_case 'PASSの判定行' NONE "確認した。${nl}VERDICT: PASS${nl}${nl}${list_rest}${list_a}"
+  codex_list_case '判定行が囲みの中' NONE "${fence}${nl}VERDICT: CLEAN${nl}${fence}${nl}${nl}${list_rest}${list_a}"
+  codex_list_case 'NEEDS_FIXの後ろのP3だけの一覧' NONE "確認した。${nl}VERDICT: NEEDS_FIX${nl}${nl}${list_rest}${list_a}"
+  codex_list_case 'NEEDS_FIXの後ろのP2の一覧' NEEDS_FIX "確認した。${nl}VERDICT: NEEDS_FIX${nl}${nl}${list_rest}${list_a/\[P3\]/[P2]}"
+  # 一覧の説明に書かれた宣言の例を、前回の指摘の解消や検証の成功として読ませない
+  codex_list_case '一覧の中に解消宣言' NONE "${list_pre}${list_a}${nl}  RESOLVED_PREVIOUS_FINDINGS: YES"
+  codex_list_case '一覧の中に検証の成功行' NONE "${list_pre}${list_a}${nl}  CHECKS: typecheck=PASS lint=PASS unit=PASS build=SKIP"
+  # 決まった形の一覧ではない文章（判定行と見出しの間・見出しの違い・一覧の後ろ・空行の後ろ・空行の数）
+  codex_list_case '後ろが見出しだけ' NONE "${list_top}${list_h}"
+  codex_list_case '見出しの前に文章' NONE "${list_top}ただし、もう一度見る。${nl}${nl}${list_rest}${list_a}"
+  codex_list_case '見出しと項目の間に文章' NONE "${list_top}${list_h}${nl}${nl}次のとおり。${nl}${nl}${list_first}${list_a}"
+  for list_bad in 'Other comments:' 'Review comments:' 'Full review comment:' "## $list_h" "${(L)list_h}"; do
+    codex_list_case "見出しが「$list_bad」" NONE "${list_top}${list_bad}${nl}${nl}${list_first}${list_a}"
+  done
+  codex_list_case '見出しが無い' NONE "${list_top}${list_first}${list_a}"
+  codex_list_case '判定行の直後に見出し' NONE "確認した。${nl}VERDICT: CLEAN${nl}${list_rest}${list_a}"
+  codex_list_case '見出しの直後に項目' NONE "${list_top}${list_h}${nl}${list_first}${list_a}"
+  codex_list_case '見出しの前の空行が2つ' NONE "${list_top}${nl}${list_rest}${list_a}"
+  codex_list_case '見出しの後ろの空行が2つ' NONE "${list_top}${list_h}${nl}${nl}${nl}${list_first}${list_a}"
+  codex_list_case '一覧の後ろに文章' NONE "${list_pre}${list_a}${nl}${nl}ただし、もう一度見る。"
+  codex_list_case '項目の直後に字下げなしの文章' NONE "${list_pre}${list_a}${nl}ただし、もう一度見る。"
+  codex_list_case '空行の後ろに字下げした文章' NONE "${list_pre}${list_a}${nl}${nl}  ただし、もう一度見る。"
+  codex_list_case '次の項目との間の空行が2つ' NONE "${list_pre}${list_a}${nl}${nl}${nl}${list_b}"
+  codex_list_case '次の項目との間に空行が無い' NONE "${list_pre}${list_a}${nl}${list_b}"
+  # 重さを読めない項目・位置の無い項目・説明の無い項目
+  for list_name list_bad in 印なし '- 名前をそろえる' 別の語 '- [High] 名前をそろえる' P4 '- [P4] 名前をそろえる' 太字の印 '- **[P3]** 名前をそろえる' 印の直後に空白なし '- [P3]名前をそろえる' \
+      角括弧なし '- P3: 名前をそろえる' 番号の項目 '1. [P3] 名前をそろえる' 二重の印 '- [P3] [P1] 名前をそろえる'; do
+    codex_list_case "$list_name" NONE "${list_pre}${list_bad}${list_loc}${nl}  説明。"
+  done
+  codex_list_case '位置が無い' NONE "${list_pre}- [P3] 名前をそろえる${nl}  説明。"
+  codex_list_case '位置が1行だけの形' NONE "${list_pre}- [P3] 名前をそろえる — src/parse.ts:10${nl}  説明。"
+  codex_list_case '説明が無い' NONE "${list_pre}- [P3] 名前をそろえる${list_loc}"
+  # 一覧に P0〜P2 があれば、説明の中の字下げした項目でも合格にしない
+  for k in P0 P1 P2; do codex_list_case "一覧に$k" NEEDS_FIX "${list_pre}${list_a/\[P3\]/[$k]}"; done
+  codex_list_case '説明の中の箇条書きのP1' NEEDS_FIX "${list_pre}${list_a}${nl}  - [P1] 認可の漏れ"
+  codex_list_case '説明の文中のP1' NONE "${list_pre}${list_a}${nl}  こちらは［P1］として直す。"
+  # 解析器が読み飛ばす行（囲み・引用・表・字下げ 4 以上）に重い指摘や判定が隠れる形と、実例に無い形の説明
+  codex_list_case '説明に閉じた囲み' NONE "${list_pre}${list_a}${nl}  ${fence}${nl}  認可の漏れ${nl}  ${fence}"
+  codex_list_case '説明にチルダの囲み' NONE "${list_pre}${list_a}${nl}  ~~~${nl}  認可の漏れ${nl}  ~~~"
+  codex_list_case '説明に引用' NONE "${list_pre}${list_a}${nl}  > 認可の漏れ"
+  codex_list_case '説明に表' NONE "${list_pre}${list_a}${nl}  | 認可の漏れ | 重い |"
+  codex_list_case '説明に字下げ4' NONE "${list_pre}${list_a}${nl}    認可の漏れ"
+  codex_list_case '説明にタブ' NONE "${list_pre}${list_a}${nl}"$'\t'"認可の漏れ"
+  codex_list_case '説明に空白だけの行' NONE "${list_pre}${list_a}${nl}  ${nl}  認可の漏れ"
+  codex_list_case '説明に箇条書き' NONE "${list_pre}${list_a}${nl}  - 認可の漏れ"
+  codex_list_case '説明に番号' NONE "${list_pre}${list_a}${nl}  1. 認可の漏れ"
+  codex_list_case '説明に見出し' NONE "${list_pre}${list_a}${nl}  ### 認可の漏れ"
+done
+list_form=""
+# 長い題・長い説明でも、行の長さに比例する時間で終わる
+"$LANES_PY" -I -c 'import pathlib, sys
+body = "VERDICT: CLEAN\n\nReview comment:\n\n- [P3] 題" + " — a:1" * 40000 + "\n  説明" + "。:1-" * 40000 + "\n" + "  説明 - x\n" * 20000 + "末尾"
+pathlib.Path(sys.argv[1]).write_text(body, encoding="utf-8")' "$T/long-list.md"
+make_proof "$T/long-list.md" "$T/long-list.json"
+list_out="$(typeset -F SECONDS=0; g="$(lanes_codex_verdict "$T/long-list.md" "$T/long-list.json")"; print -r -- "$g|$SECONDS")"
+if [[ "${list_out%%|*}" == 'VERDICT: NONE' ]] && (( ${list_out#*|} < 10.0 )); then pass=$(( pass + 1 )); print -- "ok   issue108(長い行) → ${list_out#*|}s"
+else fail=$(( fail + 1 )); print -- "FAIL issue108(長い行) → $list_out（期待 VERDICT: NONE かつ < 10.0s）"; fi
 # Issue #103: item.completed の error 項目は警告として扱い completed を壊さず、件数と種類（固定語）だけを残し、
 # 未完了時は既知一覧の固定語の理由だけを残し、run-codex-review.sh は証跡と .done に理由・警告を出す（パスや自由文は非転記）。
 issue103_rc=0
@@ -1394,6 +1525,22 @@ rc, ev, dn, _ = run_review('curwrite-r3', jlines(
     {'type': 'turn.completed'},
 ), round_num=3)
 assert rc == 3 and 'EXIT:3\nVERDICT: NONE\n' in dn and 'reason=followups-write-failed' in dn and '- 判定なしの理由: followups-write-failed\n' in ev, (rc, dn, ev)
+# 7. Issue #108: 判定行の後ろに CLI が付けた P3 だけの一覧（1 件だけ・2 件）がある本文 → ランチャを通しても EXIT:0・VERDICT: CLEAN。
+#    同じ形で P2 が混ざれば NEEDS_FIX、一覧の後ろに別の文章があれば今までどおり EXIT:3・no-verdict-in-body
+list_body = (lanes / 'tests/fixtures/codex-verdict/codex-list-p3-two.log').read_text(encoding='utf-8')
+list_one = (lanes / 'tests/fixtures/codex-verdict/codex-list-p3-one.log').read_text(encoding='utf-8')
+for name, text, want_rc, want in (
+    ('list-one-r1', list_one, 0, 'EXIT:0\nVERDICT: CLEAN\n'),
+    ('list-p3-r1', list_body, 0, 'EXIT:0\nVERDICT: CLEAN\n'),
+    ('list-p2-r1', list_body.replace('- [P3] mapHeader', '- [P2] mapHeader'), 0, 'EXIT:0\nVERDICT: NEEDS_FIX\n'),
+    ('list-tail-r1', list_body + '\n\nただし、もう一度見る。', 3, 'EXIT:3\nVERDICT: NONE\n'),
+):
+    rc, ev, dn, _ = run_review(name, jlines(
+        {'type': 'turn.started'},
+        {'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': text}},
+        {'type': 'turn.completed'},
+    ))
+    assert rc == want_rc and want in dn and ('reason=no-verdict-in-body' in dn) == (want_rc == 3), (name, rc, dn)
 PY_ISSUE103
 if (( issue103_rc == 0 )); then
   pass=$(( pass + 1 )); print -- "ok   issue103-codex-warning-and-reasons"

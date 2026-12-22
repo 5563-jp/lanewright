@@ -29,7 +29,7 @@ Mac に入れた Claude Code・Codex・Gemini（Antigravity CLI `agy`）の CLI�
 - **止まったら分かる**: 各レーンは `logs/<label>.pid`（起動の記録）と `logs/<label>.done`（終了の記録）を必ず残す。
   `lanes-status.sh` が `RUNNING` / `STALLED`（止まっている疑い）/ `DONE` / `FAILED` / `DEAD`（落ちた）を 1 行で返す。
 - **レビューを飛ばせない**: 実装とは別のレーンが読み取り専用でレビューし、最終行の `VERDICT: CLEAN`（指摘なし）/ `VERDICT: NEEDS_FIX`（直しが要る）で判定する。
-  途中で切れた出力や曖昧な文は「CLEAN」と見なさない。
+  途中で切れた出力や曖昧な文は「CLEAN」と見なさない。判定行の後ろには何も書かない約束で、例外は、Codex の CLI が自分で付ける決まった形の指摘一覧（軽い指摘 P3 だけ）が続くときだけ（[lanes/README.md](lanes/README.md) の「VERDICT のきまり」）。
 - **同じ確認を繰り返さない**: 2 回目からのレビューは前回からの差分だけを見る（Codex・Claude どちらのレビューも `--mode auto`）。親が同じ中身で確認コマンド（`chk-run.sh`）を通していれば、レビューは型検査・lint・単体テストを回し直さずにその記録を使う（`LANES_REVIEW_REUSE_CHECKS`）。
 - **事故を起こしにくい**: API キーではなくサブスク（月額契約）のログインでだけ起動する。全レーンで MCP（外部サービスへ AI が直接つながる仕組み）を読み込まない。
   同じ label の二重起動は拒否する。マージ後の後片付けは未保存の変更があれば止まる。
@@ -253,7 +253,7 @@ zsh "$L/cleanup-after-merge.sh" ~/dev/_runs/my-app/hello --apply
 | 起動したのにすぐ DEAD | 起動元のシェルが終わって巻き添えで止まった。親を残してバックグラウンドで起動する（Bot の短い Shell なら `lanes/detach-run.sh <log> <コマンド...>`） |
 | ずっと STALLED | 許可待ち・CLI の固まり・利用上限の待ちの疑い。`--tail` で末尾を見る。子の CPU 時間が増えていればビルド中などで動いている。原因が分かれば `kill <ランチャの pid>`（`kill -9` はしない）して起動し直す |
 | 同じ label で起動できない（exit 2） | 前回のランチャか子がまだ生きている。`lanes-status.sh` で確かめ、FAILED / DEAD の行に「子 pid=N 生存」と出たときだけ `kill N` |
-| レビューが `VERDICT: NONE` | 出力が途中で切れた・判定行が無い。失敗扱いなので、もう一度レビューを回す |
+| レビューが `VERDICT: NONE` | 出力が途中で切れた・判定行が無い・判定行の後ろに文章が続いた。失敗扱いなので、もう一度レビューを回す |
 | プロンプトが大きすぎると止まる | 指示書に diff を貼っている。「自分で読め」と書き換える（上限は `LANES_PROMPT_MAX_BYTES`） |
 | cleanup が止まる | 未保存の変更・未追跡のファイル・実行中のレーンがある。表示された退避先と理由を見て片付けてから `--apply`（git が無視している `dist/` `build/` `out/` `.cloudflare/` などの生成物は、退避してそのまま続ける） |
 | 設定ファイルに書いた effort で動かない | 起動元のシェルが `CLAUDE_EFFORT` などを環境変数として持っている（アプリから起動したシェルに多い）。環境変数が設定ファイルより勝つ。ランチャは起動時に「注意: CLAUDE_EFFORT は環境変数の値「…」で動く …」を 1 行出す。設定の値に固定するなら、設定ファイルに `CLAUDE_EFFORT="xhigh"` と値をそのまま書く（[docs/config.md](docs/config.md)） |

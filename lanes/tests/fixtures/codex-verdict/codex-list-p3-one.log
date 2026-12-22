@@ -1,0 +1,33 @@
+前回P1① 送信記録の失効：直った（20260101000000…sql:232–252、scenarios.sql:683–743・803–806）
+前回P1② 旧関数への切り替え：直った（complete-notify.ts:187–203、同テスト:770–784）
+前回P3③ 完了前の直接追加：直った（scenarios.sql:744–760・807–812）
+前回P3④ 適用前の制約の書き漏れ：直った（docs/ROADMAP.md:42）
+
+RESOLVED_PREVIOUS_FINDINGS: YES
+
+### 指摘一覧
+#### critical / high（P0 / P1）
+なし（0 件）。
+#### minor（P2 / P3）
+- [P3] 送信記録の書き込み経路の説明漏れ。ブロックしない。
+
+### 検証結果
+| 項目・コマンド | 結果 |
+|---|---|
+| typecheck / lint / unit | 親の chk-run で実施済み（使い回し） |
+| build | 未実施（最終検証で担保） |
+| git diff 1111111…HEAD / git diff --check | 全9ファイル確認・問題なし |
+| git show --stat / git check-ignore | 混入なし・日本語件名・作者の相違は対象外 |
+| bash -n scripts/verify-notify-local.sh | 成功 |
+| Node.jsによる完了処理の小規模再現 | 通常の通知・まとめ通知とも関数不在時の停止、再試行、競合時の処理を確認 |
+| 一時DB・全migration・DBテスト | 未実施。検証スクリプトが一時領域の作成を拒否され停止（EPERM） |
+| E2E（画面の通し試験） | 未実施。CI=1での事前確認でローカルサーバーの起動を拒否（EPERM） |
+
+後始末：一時DB・生成物なし、作業ツリーの変更なし。
+
+VERDICT: CLEAN
+
+Review comment:
+
+- [P3] 送信記録の書き込み経路に送信解除トリガーを追記する — /workspace/example-app/20260101-review/db/migrations/20260101000000_recheck_notify.sql:232-235
+  今回追加した `clear_notify_confirmations` も送信記録を更新しますが、同じファイルの174〜175行にある仕様コメントでは、既存の2関数だけが書き込むと説明しています。権限の確認時に、状態の変更による間接更新を見落とさないよう、`docs/SCHEMA.md:3040` と同じく3つ目の書き込み経路も明記してください。動作への影響はなく、ブロックしません。[AGENTS.md:536](AGENTS.md#L536)

@@ -1,0 +1,14 @@
+前回P1の項目番号・値の取り違えは解消済み（parse.ts:165–174、回帰テスト:729–756、1556–1586）。前回P3のBOM二重除去と区切り判定不能時のエラーも解消済み（parse.ts:48–59、133–146、回帰テスト:758–786）。旧版の判定規則を再現した比較では現行6経路のデータとエラーに差はなく、残る指摘はブロックしないP3のみです。
+RESOLVED_PREVIOUS_BLOCKING: YES
+VERDICT: CLEAN
+
+Full review comments:
+
+- [P3] 改名がない場合の renamed を null に保つ — /workspace/example-app/20260101-review/lib/csv/parse.ts:190-190
+  今回の `toRecords` は、重複見出しがない場合にも `meta.renamed` を `undefined` で上書きします。例えば `a,b\n1,2` では従来の `null` と異なり、JSON（データの文字列表現）に変換すると項目自体が消えます。現行の呼び出し側はこの項目を参照しないため、ブロックしません。
+
+- [P3] mapHeader に従来どおり列番号を渡す — /workspace/example-app/20260101-review/lib/csv/parse.ts:174-174
+  今回の見出し処理では174行目と207行目の両方で `mapHeader` の第2引数が失われています。例えば `left,left\nA,B` で2列目だけを `right` に変換する関数を渡すと、従来の `right` ではなく `left_1` に値が入ります。現行の利用箇所は空白除去だけなのでブロックしません。
+
+- [P3] 欠損列の全走査を検知する回帰テストを追加する — /workspace/example-app/20260101-review/lib/csv/__tests__/parse-regression.test.ts:845-855
+  前回の指摘が残っています。追加された欠損列のケースは値とエラーだけを確認しており、各行で全見出しを走査する実装に戻っても通ります。処理回数が実在するセル数に比例することを時間に依存せず検査してください。現実装に性能退行はなく、ブロックしません。[AGENTS.md:10–11](./AGENTS.md#L10-L11)

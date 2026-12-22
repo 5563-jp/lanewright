@@ -1,0 +1,36 @@
+前回 P1「未送信の通知が残留」：直った。notify-queue.ts:110–123 で送信開始時の行を使い、追加の読み取りを廃止。
+前回 P2「同期例外の捕捉漏れ」：直った。notify-delivery.ts:85–91 で同期・非同期の例外を捕捉。
+前回 P3「引用内のロック文を誤検出」：一部だけ直った。notify-migration.test.ts:79,462 で通常の引用は除外できるが、改行で続く文字列に検出漏れあり。
+前回 P3「日本語の引用タグ」：直った。同ファイル:35–40,99–106 で日本語タグと直前の識別子に対応。
+RESOLVED_PREVIOUS_BLOCKING: YES
+
+### 指摘一覧
+#### critical / high（P0 / P1）
+なし（0 件）。
+#### minor（P2 / P3）
+- [P3] notify-migration.test.ts:79：継続する文字列の判定（ブロックしない）。
+- [P3] 20260101000000_recheck_notify.sql:133–137：メッセージ ID 保存分岐のテスト不足（ブロックしない）。
+
+通知処理にブロック対象の退行は見つからず、送信開始時の最新の本文、重複送信防止用の識別子、旧方式の通知との互換性を確認。
+
+| 検証 | 結果 |
+|---|---|
+| git diff 1111111 / git diff 1111111...HEAD / git diff --check | 全 11 ファイル確認、両差分一致、形式エラーなし |
+| git show --stat / git check-ignore / git status | 禁止ファイル・未保存変更なし。件名は日本語、作者の違いは指定どおり対象外 |
+| typecheck / lint / unit | 親の chk-run で実施済み（使い回し） |
+| Node.js による修正前後のメモリ内再現 | 未送信問題・例外処理・即時通知・定期通知・既定の通知経路・引用符の判定を確認 |
+| bash -n scripts/verify-notify-local.sh | 構文確認成功。DB テストの予定 150 件と定義件数が一致 |
+| 一時 DB・全移行・DB テスト・並行処理 | 未実施。指定一時領域への書き込みが EPERM、PostgreSQL 実行コマンドも未導入 |
+| E2E（画面を通した試験） | 未実施。指定一時領域への書き込みが拒否され、使い捨て環境を作成できず |
+| build | 未実施（最終検証で担保） |
+
+後始末：一時ファイル・一時 DB の作成なし、作業ツリー変更なし。
+VERDICT: CLEAN
+
+Full review comments:
+
+- [P3] 改行で続く文字列でもエスケープ処理を引き継ぐ — /workspace/example-app/20260101-review/__tests__/integration/notify-migration.test.ts:77-79
+  前回の修正で追加した引用符の除外処理に、複数行の文字列の扱いが残っています。改行を挟んで続く文字列にも最初の `E` の指定が効きますが、現在は各引用符の直前だけで判定しています。`PERFORM E'line1'` の次行に `'it\'s true';` を置くと、後続の正しいロック文まで消えることを再現しました。両方を再発防止テストに追加してください。[AGENTS.md:10–11](AGENTS.md#L10-L11) に沿った指摘で、ブロックしません。
+
+- [P3] sending 時のメッセージ ID 保存をテストする — /workspace/example-app/20260101-review/db/migrations/20260101000000_recheck_notify.sql:133-137
+  今回追加した `_started AND p_message_id IS NOT NULL` の分岐を通るテストがありません。既存の DB テストは `sending` で全件 ID を省略し、ID を渡すのは `succeeded` のときだけです。送信開始時に ID を指定して保存される場合と、開始を断られた場合に既存 ID が変わらないことを確認してください。[AGENTS.md:12](AGENTS.md#L12) に沿った指摘で、ブロックしません。

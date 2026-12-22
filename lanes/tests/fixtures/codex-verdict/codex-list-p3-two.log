@@ -1,0 +1,11 @@
+前回のP1とFile関連のP3は解消し、現行設定の2,575通りで旧版と読み取り値・エラーが一致した。前回の欠損列の全走査を検知するテストは未追加だが、実測では処理量に問題なく、今回の指摘もP3のみでブロックしない。
+RESOLVED_PREVIOUS_FINDINGS: NO
+VERDICT: CLEAN
+
+Full review comments:
+
+- [P3] 見出しを改名していない場合も renamed の null を維持する — /workspace/example-app/20260101-review/lib/csv/parse.ts:190-190
+  今回の `toRecords` は、重複見出しがない場合に `meta.renamed` の `null` を `undefined` で上書きする。`a,b\n1,2` で旧版との差を確認した。改名がない場合は元の値を維持してほしい。現在の呼び出し側はこの項目を参照しないため、ブロックしない。
+
+- [P3] mapHeader に旧版と同じ列番号を渡す — /workspace/example-app/20260101-review/lib/csv/parse.ts:206-207
+  今回追加した174行目と207行目の呼び出しでは、旧版が渡していた第2引数の列番号が失われる。例えば `mapHeader: (h, i = 0) => h || 'col' + i` で `a,,\n1,2,3` を読むと、旧版の `col1, col2` が `col0, col0_1` に変わる。現行の変換は空白除去だけなので、ブロックしない。

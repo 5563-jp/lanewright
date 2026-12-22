@@ -2035,6 +2035,24 @@ success = re.search(
     r"|(?:修正が必要な(?:具体的な)?(?:不具合|問題)|新たな不具合|変更に問題|不具合|問題)は?"
     r"(?:確認できなかった|見つかりませんでした|見つからなかった)", text, re.I)
 explicit = bool(verdicts) and verdicts[-1][1] is not None and verdicts[-1][0] == accepted_at[-1]
+# Codex の CLI は、指摘があると、本文（判定行で終わる）の後ろへ自分で見出しと指摘一覧を付ける（Issue #108）。
+# 見出しは指摘の数で決まり、1 件だけなら「Review comment:」、2 件以上なら「Full review comments:」。
+# 完了証明と一致した本文で（completed。証明つきの codex だけ）、判定行の候補が本文全体に 1 つだけ・その元の行がちょうど VERDICT: CLEAN・その後ろが
+# 本文の終わりまで決まった形の P3 だけの一覧であるときに限り、判定行が最後の行にあるのと同じに扱う。形が少しでも違えば認めない（今までどおり NONE）。
+# - 見出し: 項目の数に合うほうだけ。合わなければ、一覧が欠けたか別の文章が混ざった疑いとして認めない
+# - 項目: 「- [P3] 題 — パス:開始-終了」の 1 行と、空白ちょうど 2 個で始まる普通の文が 1 行以上。項目の間は空行 1 つ。
+#   囲み・引用・表・字下げ 4 以上は上の解析が読み飛ばす（重い指摘や判定が隠れうる）ので認めない。箇条書き・番号・見出しで始まる説明も、別の指摘と紛れるので認めない
+# - 一覧の中に、合否の材料として読む印（VERDICT:・CHECKS:・RESOLVED_PREVIOUS_・括弧つきの P0〜P2）があれば、行の途中でも認めない
+p3_item_re = re.compile(r"- \[P3\] \S(?:[^\n]*\S)? — \S[^\n—]*:[0-9]+-[0-9]+"
+                        r"(?:\n  (?!```|~~~|[>|]|(?:[-*+]|[0-9]+[.)]|#{1,6})\s)\S[^\n]*)+")
+list_mark_re = re.compile(r"(?i:verdict)[*_`\s]*[:：]|CHECKS:|RESOLVED_PREVIOUS_|[\[［【]P[0-2]")
+listed = False
+if completed and len(verdicts) == 1:
+    head, _, rest = "\n".join(raw_lines[verdicts[0][0]:]).rstrip("\n").partition("\n\n")
+    title, _, body = rest.partition("\n\n")
+    items = body.split("\n\n")
+    listed = (head == "VERDICT: CLEAN" and title == ("Review comment:" if len(items) == 1 else "Full review comments:")
+              and list_mark_re.search(body) is None and all(p3_item_re.fullmatch(item) for item in items))
 # レビュー役（Claude・Gemini）の最終判断は、整形前の元の本文の最後の空でない行が
 # `VERDICT: CLEAN` か `VERDICT: NEEDS_FIX` そのもの（前後に付けてよいのは空白とタブだけ）であるときだけ（判定はここ 1 か所）。
 # その行は、本文解析で採用した行そのもの（行番号で照合する）でなければならない。コード例（字下げ幅 4 以上）・引用・表・
@@ -2059,7 +2077,7 @@ elif any(findings[:3]):
     verdict = "NEEDS_FIX"
 elif mode == "review":
     verdict = "NEEDS_FIX" if any(v == "NEEDS_FIX" for _, v in verdicts) else final_line[1]
-elif mode != "infer" and explicit:
+elif mode != "infer" and (explicit or listed):
     verdict = "NEEDS_FIX" if any(v == "NEEDS_FIX" for _, v in verdicts) else verdicts[-1][1]
 elif completed and success and not verdicts:
     verdict = "CLEAN"
