@@ -470,8 +470,41 @@ PY_BADLB
 [[ -n "$(print -l "$LANES_ARCHIVE_ROOT"/repo/*detached-qa-badlb-checkout*/logs/qa-real.done(N))" ]] || fail '不正な label 名を含む QA のログを退避しない'
 ok '不正な label 名は ? と要対応に出し、偽の行・ESC を出さず本物の判定と後片付けを保つ'
 
+# 準備先の判定（_qa_require_local_path）だけを取り出し、リンクの形ごとに通す・止めるを確かめる（Python の版で結果が変わらないこと）
+eval "$(sed -n '/^_qa_require_local_path() {$/,/^}$/p' "$SOURCE_DIR/after-develop-merge.sh")"
+(( ${+functions[_qa_require_local_path]} )) || fail '準備先の判定の関数を取り出せない'
+check_local_paths() {
+  local LANES_PY="$(command -v python3)" QA_WORKTREE="$T/path-check/qa" prev=safe p
+  local -a pass stop
+  mkdir -p "$T/path-check/outside" "$QA_WORKTREE/safe" "$QA_WORKTREE/config"
+  (
+    cd "$QA_WORKTREE"
+    : > file; ln -s file to-file
+    ln -s ../safe config/inside; ln -s ../outside outside
+    ln -s loop loop; ln -s pong ping; ln -s ping pong; ln -s missing dangling
+    for p in {1..50}; do ln -s "$prev" "hop$p"; prev="hop$p"; done
+  )
+  # まだ無い作成先（親も無いものを含む）と、QA 内で完結するリンクは通す
+  pass=("" /new.md /logs/qa-case.md /safe /safe/new/deep.log /file /config/inside /config/inside/new/.env.local)
+  stop=(
+    /loop /loop/.env.local /loop/deep/.env.local /ping/new            # 輪（末端・途中・2 本で回る形）
+    /dangling /dangling/.env.local /dangling/deep/.env.local          # 行き先の無いリンク（QA 内を向いていても）
+    /outside /outside/new /../outside/new /none/../../outside/new     # 領域外（まだ無い所を通って外へ出る形を含む）
+    /file/new /to-file/new                                            # 普通のファイルの下
+    /hop50 /hop50/new                                                 # OS がたどりきれない長さの鎖
+  )
+  # OS はたどれるのに行き先を読めないリンク（リンク自身の権限を外せる macOS だけ）
+  ln -s ../outside "$QA_WORKTREE/noread"
+  if chmod -h 000 "$QA_WORKTREE/noread" 2>/dev/null && ! readlink "$QA_WORKTREE/noread" > /dev/null 2>&1; then stop+=(/noread /noread/new); fi
+  for p in "${pass[@]}"; do _qa_require_local_path "$QA_WORKTREE$p" 2> "$T/out" || fail "準備先にできる場所を拒否した: ${p:-QA worktree 自身}"; done
+  for p in "${stop[@]}"; do ! _qa_require_local_path "$QA_WORKTREE$p" 2> "$T/out" || fail "危険な準備先を通した: $p"; done
+}
+check_local_paths
+ok "準備先の判定: まだ無い場所と QA 内のリンクは通し、輪・行き先なし・領域外・普通のファイルの下は止める（$(python3 --version 2>&1)）"
+
 # 固定した QA 履歴の親リンクが、本体と違う場所へ向いていても設定を領域外へ複製しない。
-for kind in absolute relative nested dangling loop internal; do
+# loop-deep は途中の親が輪、dangling-inside は QA 内を向いた行き先なし、fresh は QA 履歴にまだ無いフォルダ（複製せずに QA へ進む）。
+for kind in absolute relative nested dangling dangling-inside loop loop-deep internal fresh; do
   new_merge_case "env-link-$kind"
   git -C "$repo" worktree remove "$wt"
   qa_target="$LANES_SCRATCH_ROOT/repo/env-$kind-checkout"
@@ -481,17 +514,21 @@ for kind in absolute relative nested dangling loop internal; do
     relative) target="../${outside:t}" ;;
     nested) target="$outside"; mkdir -p "$repo/config" ;;
     dangling) target="$outside/missing" ;;
-    loop) target=config ;;
+    dangling-inside) target=missing ;;
+    loop|loop-deep) target=config ;;
     internal) target=safe; mkdir -p "$repo/safe"; print keep > "$repo/safe/keep" ;;
+    fresh) target="" ;;
   esac
-  env_parent=config
-  [[ "$kind" != nested ]] || env_parent=config/deep
-  ln -s "$target" "$repo/$env_parent"
-  git -C "$repo" add config
+  link_at=config; env_parent=config   # QA 履歴でリンクにする場所と、本体側で設定を置く場所
+  case "$kind" in
+    nested) link_at=config/deep; env_parent=config/deep ;;
+    loop-deep|dangling-inside|fresh) env_parent=config/deep ;;
+  esac
+  if [[ -n "$target" ]]; then ln -s "$target" "$repo/$link_at"; git -C "$repo" add config; fi
   [[ "$kind" != internal ]] || git -C "$repo" add safe
-  git -C "$repo" commit -qm 'test: QA 履歴の親リンク'
+  git -C "$repo" commit --allow-empty -qm 'test: QA 履歴の親リンク'
   merged_feature "env-$kind-feature" "env-$kind.txt"
-  rm "$repo/$env_parent"; mkdir -p "$repo/$env_parent"; print keep > "$repo/$env_parent/keep"
+  rm -f "$repo/$link_at"; mkdir -p "$repo/$env_parent"; print keep > "$repo/$env_parent/keep"
   git -C "$repo" add config; git -C "$repo" commit -qm 'test: 本体側の親を通常ディレクトリに変更'
   : > "$repo/$env_parent/.env.local"
   rm -f "$TEST_RECEIPT"
@@ -499,6 +536,9 @@ for kind in absolute relative nested dangling loop internal; do
   if [[ "$kind" == internal ]]; then
     [[ "$rc" == 0 && -f "$qa_target/safe/.env.local" && -f "$TEST_RECEIPT" ]] || fail 'QA 内で完結する親リンクを拒否した'
     ok 'QA 内で完結する親リンクでは設定を複製できる'
+  elif [[ "$kind" == fresh ]]; then
+    [[ "$rc" == 0 && ! -e "$qa_target/config" && -f "$TEST_RECEIPT" ]] || fail 'QA 履歴にまだ無いフォルダの設定で QA を止めた／フォルダを作った'
+    ok 'QA 履歴にまだ無いフォルダの設定は複製せずに QA へ進む'
   else
     [[ "$rc" != 0 && -d "$wt" && ! -f "$TEST_RECEIPT" ]] || fail "危険な親リンクで QA へ進んだ: $kind"
     [[ -z "$(print -l "$outside"/**/.env*(DN))" ]] || fail "QA 領域外へ設定を複製した: $kind"
