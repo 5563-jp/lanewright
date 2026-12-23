@@ -557,7 +557,26 @@ fi
 rm -rf "$strip_repo/.venv"
 
 # PATH の先頭に置いた別の bash（作業ツリーの外・印を残して /bin/bash へつなぐ）で LANES_CHECK_CMD が回り、
-# その時点で鍵は除外済みであり、作業ツリー内の偽 dirname・zsh は一度も呼ばれないこと
+# その時点で鍵は除外済みであり、作業ツリー内の偽 dirname・zsh は一度も呼ばれないこと。
+# テストする人の PATH に pyenv の shim（#!/usr/bin/env bash）があると、chk-run.sh の lanes_python_pin が shim を
+# 起動したときにカスタム bash が動いて custom-bash.log に余計な起動が混ざるため、カスタム bash の直後に本物の python3
+# へのシンボリックリンクだけを置いたフォルダを並べる
+real_python_dir="$real_root/real-python-bin"
+mkdir -p "$real_python_dir"
+real_python_bin=$(python3 -I -c 'import sys; print(sys.executable)' </dev/null 2>/dev/null || true)
+case "$real_python_bin" in
+  *$'\n'*) real_python_bin="" ;;
+  /*) [ -f "$real_python_bin" ] && [ -x "$real_python_bin" ] || real_python_bin="" ;;
+  *) real_python_bin="" ;;
+esac
+if [ -z "$real_python_bin" ] && [ -f /usr/bin/python3 ] && [ -x /usr/bin/python3 ]; then
+  real_python_bin=/usr/bin/python3
+fi
+if [ -n "$real_python_bin" ] && ln -s "$real_python_bin" "$real_python_dir/python3"; then
+  :
+else
+  ng "本物の python3 へのシンボリックリンクを用意できない (real_python_bin=${real_python_bin:-empty})"
+fi
 custom_bash_dir="$real_root/custom-bash-bin"
 mkdir -p "$custom_bash_dir" "$fake_wt_bin"
 for fake_tool in dirname zsh; do
@@ -592,7 +611,7 @@ die "exec failed: $!";
 EOF_CUSTOM_BASH
 chmod +x "$custom_bash_dir/bash"
 rm -f "$fake_mark_dir/dirname.called" "$fake_mark_dir/zsh.called" "$fake_mark_dir/bash.called" "$fake_mark_dir/custom-bash.log"
-o=$(cd "$L" && env TEST_FAKE_MARK_DIR="$fake_mark_dir" PATH="$custom_bash_dir:$fake_wt_bin:$L:$PATH" CHK_CACHE="$fake_path_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+o=$(cd "$L" && env TEST_FAKE_MARK_DIR="$fake_mark_dir" PATH="$custom_bash_dir:$real_python_dir:$fake_wt_bin:$L:$PATH" CHK_CACHE="$fake_path_cache" LANES_STRIP_ENV_FILE="$strip_list" \
   OPENAI_API_KEY="fp-fixed" DUMMY_CHK_STRIP="fp-listed" LANES_CHECK_CMD='test "${CUSTOM_PATH_BASH_ACTIVE:-}" = 1' \
   /bin/bash chk-run.sh "$strip_repo" 49998 "$real_root/out-fake-path" 2>&1); rc=$?
 if [ $rc = 0 ] && printf '%s\n' "$o" | grep -q '^recorded=' \
@@ -603,7 +622,7 @@ else
   ng "LANES_CHECK_CMD の PATH bash 検証が期待外 (rc=$rc): $o / log=$(cat "$fake_mark_dir/custom-bash.log" 2>/dev/null || true)"
 fi
 rm -f "$fake_mark_dir/custom-bash.log"
-o=$(cd "$real_root" && env TEST_FAKE_MARK_DIR="$fake_mark_dir" PATH="$custom_bash_dir:$fake_wt_bin:$L:$PATH" CHK_CACHE="$fake_path_cache" LANES_STRIP_ENV_FILE="$strip_list" \
+o=$(cd "$real_root" && env TEST_FAKE_MARK_DIR="$fake_mark_dir" PATH="$custom_bash_dir:$real_python_dir:$fake_wt_bin:$L:$PATH" CHK_CACHE="$fake_path_cache" LANES_STRIP_ENV_FILE="$strip_list" \
   OPENAI_API_KEY="fp-fixed" DUMMY_CHK_STRIP="fp-listed" LANES_CHECK_CMD='test "${CUSTOM_PATH_BASH_ACTIVE:-}" = 1' \
   /bin/bash chk-run.sh "$strip_repo" --query 2>&1); rc=$?
 if [ $rc = 0 ] && printf '%s\n' "$o" | grep -qx 'reuse=yes' && [ ! -e "$fake_mark_dir/custom-bash.log" ]; then
@@ -631,7 +650,7 @@ SH
 chmod +x "$strip_repo/.lanes/check.sh"
 git -C "$strip_repo" add .lanes/check.sh && git -C "$strip_repo" commit -qm "add check.sh"
 rm -f "$fake_mark_dir/custom-bash.log"
-o=$(env TEST_FAKE_MARK_DIR="$fake_mark_dir" PATH="$custom_bash_dir:$PATH" \
+o=$(env TEST_FAKE_MARK_DIR="$fake_mark_dir" PATH="$custom_bash_dir:$real_python_dir:$PATH" \
   LANES_CHK_ENV_LOADED=1 BASH_ENV="$revive_be" ENV="$revive_be" \
   LANES_DIR="$real_root/check-sh-lanes-dir" EXPECTED_CALLER_LANES_DIR="$real_root/check-sh-lanes-dir" \
   CHK_CACHE="$strip_cache" LANES_STRIP_ENV_FILE="$strip_list" \
