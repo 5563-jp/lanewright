@@ -6,6 +6,12 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+### 直したこと / Fixed
+- `lanes/after-develop-merge.sh`・`lanes/tests/test-cleanup-qa.sh`: Python 3.15 で、マージ後の QA 準備が、輪になったシンボリックリンク（`config -> config` など）の親を止めずに QA へ進んでいたのを直した（Python 3.15 の `pathlib` の `resolve()` は輪で例外を出さない）。輪・行き先の無いリンクかどうかを OS の `lstat` / `stat` で確かめるようにし、Python 3.9 と 3.15 で同じ結果になる。あわせて、QA の作業場所の中を向いた行き先の無いリンクと、普通のファイルの下を指す準備先も、`.env` 系の複製や書き込みの前に止める（まだ無いフォルダ・ファイルと、QA の作業場所の中で完結するリンクは今までどおり通す）。
+  / In `lanes/after-develop-merge.sh` and `lanes/tests/test-cleanup-qa.sh`, fixed post-merge QA preparation continuing into QA through a looping parent symlink (such as `config -> config`) on Python 3.15, where `pathlib`'s `resolve()` no longer raises on loops. Loops and dangling links are now detected with the OS's own `lstat` / `stat`, so Python 3.9 and 3.15 give the same result. Dangling links that point inside the QA worktree and destinations below a regular file are now also rejected before any `.env` copy or write (folders and files that do not exist yet, and links that stay inside the QA worktree, are still accepted).
+- `lanes/tests/test-chk-run.sh`: テストする人の `PATH` に `pyenv` の shim があると、`chk-run.sh` が補助処理の Python を決めるときに、`PATH` の先頭に置いたカスタム `bash` で shim が動き `custom-bash.log` に余計な起動が混ざって落ちていたのを、本物の `python3` へのシンボリックリンクだけを置いたフォルダをカスタム `bash` の直後に置いて直した（`chk-run.sh` 本体は変更なし）。
+  / In `lanes/tests/test-chk-run.sh`, fixed failures when the runner's `PATH` contained `pyenv` shims, where `chk-run.sh` resolving its helper Python ran the shim under the custom `bash` placed at the front of `PATH` and wrote extra invocations to `custom-bash.log`, by placing a directory containing only a symlink to the real `python3` executable immediately after the custom `bash` directory (`chk-run.sh` itself is unchanged).
+
 ## [0.1.23] - レビューの件数で、重さごとのまとめの見出しと「なし」の印を指摘 1 件に数えない / Stop counting severity-grouping headings and "none" markers as review findings
 
 ### 直したこと / Fixed

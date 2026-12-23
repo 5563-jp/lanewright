@@ -370,13 +370,27 @@ except (OSError, ValueError, subprocess.CalledProcessError):
 PY_PENDING
 }
 
-# 親リンクも解決し、書き込み先が QA 専用 worktree 内に収まる場合だけ準備を続ける。
+# 親リンクも解決し、書き込み先が QA 専用 worktree 内に収まる場合だけ準備を続ける。$1 はまだ無いファイル・フォルダでもよい。
+# リンクの輪・行き先の無いリンクかどうかは OS（lstat / stat）に決めさせる。pathlib の resolve() が輪で止まるかは Python の版で違う
+# （3.9 は例外、3.15 は輪のパスをそのまま返す）
 _qa_require_local_path() {
   "$LANES_PY" -I -X utf8 - "$QA_WORKTREE" "$1" <<'PY_QA_PATH' || { print -u2 -- "QA 領域外／解決不能の準備先: $1"; return 1; }
-import pathlib, sys
+import os, pathlib, sys
 try:
     root = pathlib.Path(sys.argv[1]).resolve(strict=True)
-    pathlib.Path(sys.argv[2]).resolve().relative_to(root)
+    # 実在する一番近い祖先まで上がる。上がるのは「無い」ときだけで、途中の輪・普通のファイルの下・読めない所はここで止まる
+    cur, rest = pathlib.Path(sys.argv[2]).absolute(), []
+    while True:
+        try:
+            os.lstat(cur)
+            break
+        except FileNotFoundError:
+            rest.append(cur.name)
+            cur = cur.parent
+    os.stat(cur)   # 祖先自身が輪・行き先の無いリンク・OS がたどりきれない長い鎖なら止まる
+    if ".." in rest:   # まだ無い所を通って外へ出る形
+        raise ValueError()
+    cur.resolve(strict=True).relative_to(root)   # root は実在するので、祖先が外なら残りを足しても中には入らない
 except (OSError, RuntimeError, ValueError):
     sys.exit(1)
 PY_QA_PATH
