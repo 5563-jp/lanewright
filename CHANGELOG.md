@@ -6,6 +6,8 @@ This file lists user-visible changes. The format follows [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.24] - Python 3.15 で QA 前の親リンクの輪を止めるようにし、pyenv の shim が PATH にあると chk-run のテストが落ちるのを直す / Stop looping parent symlinks before QA on Python 3.15, and fix chk-run tests failing when pyenv shims are on PATH
+
 ### 直したこと / Fixed
 - `lanes/after-develop-merge.sh`・`lanes/tests/test-cleanup-qa.sh`: Python 3.15 で、マージ後の QA 準備が、輪になったシンボリックリンク（`config -> config` など）の親を止めずに QA へ進んでいたのを直した（Python 3.15 の `pathlib` の `resolve()` は輪で例外を出さない）。輪・行き先の無いリンクかどうかを OS の `lstat` / `stat` で確かめるようにし、Python 3.9 と 3.15 で同じ結果になる。あわせて、QA の作業場所の中を向いた行き先の無いリンクと、普通のファイルの下を指す準備先も、`.env` 系の複製や書き込みの前に止める（まだ無いフォルダ・ファイルと、QA の作業場所の中で完結するリンクは今までどおり通す）。
   / In `lanes/after-develop-merge.sh` and `lanes/tests/test-cleanup-qa.sh`, fixed post-merge QA preparation continuing into QA through a looping parent symlink (such as `config -> config`) on Python 3.15, where `pathlib`'s `resolve()` no longer raises on loops. Loops and dangling links are now detected with the OS's own `lstat` / `stat`, so Python 3.9 and 3.15 give the same result. Dangling links that point inside the QA worktree and destinations below a regular file are now also rejected before any `.env` copy or write (folders and files that do not exist yet, and links that stay inside the QA worktree, are still accepted).
